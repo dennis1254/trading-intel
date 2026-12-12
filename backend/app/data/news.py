@@ -12,6 +12,8 @@ summary only, and the item records which method produced it.
 """
 from __future__ import annotations
 
+import asyncio
+
 import email.utils
 import hashlib
 import html
@@ -226,10 +228,17 @@ class NewsService:
         self.sf = session_factory
         self.feeds = feeds or [f for f in FEEDS if f.official or include_media]
         self.ai = ai
+        self._lock = asyncio.Lock()
         self.errors: dict[str, str] = {}
         self.last_refresh: datetime | None = None
 
     async def refresh(self, max_age_days: int = 7) -> int:
+        if self._lock.locked():          # a refresh is already running: don't start a second one
+            return 0
+        async with self._lock:
+            return await self._refresh(max_age_days)
+
+    async def _refresh(self, max_age_days: int) -> int:
         new = 0
         cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
         async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA}, follow_redirects=True) as c:
@@ -253,7 +262,7 @@ class NewsService:
                     a = assess_rules(it["title"], it["summary"], feed)
                     method = "rules"
                     if self.ai is not None and a.topics:
-                        refined = self.ai.assess_news(it["title"], it["summary"], feed.name, feed.official)
+                        refined = await asyncio.to_thread(self.ai.assess_news, it["title"], it["summary"], feed.name, feed.official)
                         if refined:
                             a, method = refined, self.ai.model
                     with self.sf() as db:

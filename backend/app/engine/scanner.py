@@ -15,7 +15,7 @@ from ..analysis import indicators, levels as levels_mod
 from ..analysis.mtf import analyse_frames
 from ..analysis.structure import analyse as analyse_structure
 from ..config import Settings
-from ..data.base import DataUnavailable, resample
+from ..data.base import DataUnavailable, Quote, resample
 from ..data.calendar import Calendar
 from ..data.news import news_alignment
 from ..data.service import MarketData, check_fresh, check_quote
@@ -70,6 +70,7 @@ class Scanner:
             return
         if not sessions.market_open(inst, now):
             st.status = "market_closed"
+            await self._closed_snapshot(st)
             return
         try:
             h1, d1 = await asyncio.gather(self.md.candles(inst, "H1", 600), self.md.candles(inst, "D1", 300))
@@ -86,6 +87,26 @@ class Scanner:
         if qs:
             st.status = f"stale: {qs}"
             return
+        st.frames = {"H1": h1.df, "D1": d1.df}
+        st.quote, st.provider, st.simulated = q, h1.provider, h1.simulated or d1.simulated
+
+    async def _closed_snapshot(self, st: InstState) -> None:
+        """Market closed: load the last completed candles for display and currency strength only.
+
+        Nothing from a closed market is ever turned into a setup. The price shown is the last real
+        quote (or the last candle close if the provider has none), and the row is tagged.
+        """
+        inst = st.inst
+        try:
+            h1, d1 = await asyncio.gather(self.md.candles(inst, "H1", 600), self.md.candles(inst, "D1", 300))
+        except DataUnavailable:
+            return   # keep status market_closed with no data
+        try:
+            q = await self.md.quote(inst)
+        except DataUnavailable:
+            last = h1.df.index[-1].to_pydatetime()
+            close = float(h1.df["close"].iloc[-1])
+            q = Quote(inst.symbol, close, close, last, h1.provider, tradeable=False)
         st.frames = {"H1": h1.df, "D1": d1.df}
         st.quote, st.provider, st.simulated = q, h1.provider, h1.simulated or d1.simulated
 
@@ -186,7 +207,9 @@ class Scanner:
         return analysis, setups
 
     # ---------------------------------------------------------------- run
-    async def run(self, now: datetime | None = None, force: bool = False, symbols: list[str] | None = None) -> dict:
+    async def run(self, now: datetime | None = None, force: bool = False, symbols: list[str] | None = None,
+                  setup_symbols: set[str] | None = None) -> dict:
+        """setup_symbols: if given, only these may produce setups; the rest are analysed for display."""
         now = now or datetime.now(timezone.utc)
         key = cycle_key(now) + ("-manual-" + now.strftime("%M%S") if force else "")
         with self.sf() as db:
@@ -213,12 +236,22 @@ class Scanner:
         insts = [INSTRUMENTS[s] for s in symbols] if symbols else list(INSTRUMENTS.values())
         states = {i.symbol: InstState(i) for i in insts}
         await asyncio.gather(*(self._stage1(st, now) for st in states.values()))
-        ok = {k: v for k, v in states.items() if v.status == "ok"}
+        # Instruments with data: tradeable ones plus closed markets shown from their last close.
+        have = {k: v for k, v in states.items() if v.frames}
+        ok = {k: v for k, v in states.items() if v.status == "ok"
+              and (setup_symbols is None or k in setup_symbols)}
 
-        report = strength.full_report({k: v.frames["H1"] for k, v in ok.items() if v.inst.is_fx},
-                                      [i for i in fx_pairs() if i.symbol in ok])
-        for st in ok.values():
+        report = strength.full_report({k: v.frames["H1"] for k, v in have.items() if v.inst.is_fx},
+                                      [i for i in fx_pairs() if i.symbol in have])
+        fx_closed = not any(v.inst.is_fx for v in ok.values()) and any(v.inst.is_fx for v in have.values())
+        if fx_closed and report:
+            last = max(v.frames["H1"].index[-1] for v in have.values() if v.inst.is_fx)
+            report["as_of"] = last.isoformat()
+            report["note"] = "Forex market closed: strength from the last completed candles before the close."
+        for st in have.values():
             st.row = self._scanner_row(st, report, now)
+            if st.status == "market_closed":
+                st.row["tags"] = ["market closed"] + st.row["tags"]
 
         combos = {c["symbol"] for c in strength.combinations(report, [i for i in fx_pairs() if i.symbol in ok])[:5]}
         ranked = sorted(ok.values(), key=lambda s: -s.row["pre_score"])

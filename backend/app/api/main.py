@@ -350,7 +350,8 @@ async def news(hours: int = Query(24, le=24 * 14), symbol: str | None = None, cu
          min_impact: str | None = None, limit: int = Query(100, le=500)):
     last = rt.news.last_refresh
     if last is None or (datetime.now(timezone.utc) - last).total_seconds() > 900:
-        await rt.news.refresh()
+        # Serve what is stored now; the worker also refreshes every 15 minutes.
+        _background(rt.news.refresh())
     rows = rt.news.recent(hours=hours, symbol=symbol.upper() if symbol else None, limit=500)
     order = {"low": 0, "medium": 1, "high": 2}
     out = []
@@ -366,7 +367,7 @@ async def news(hours: int = Query(24, le=24 * 14), symbol: str | None = None, cu
                     "confirmed": a.get("confirmed"), "official": a.get("official"),
                     "currency_bias": a.get("currency_bias"), "instrument_bias": a.get("instrument_bias"),
                     "explanation": a.get("explanation"), "analysed_by": r.analysed_by})
-    return {"feed_errors": rt.news.errors, "items": out[:limit],
+    return {"feed_errors": rt.news.errors, "items": out[:limit], "refreshing": rt.news._lock.locked(),
             "note": "Bias from keyword rules unless analysed_by names a Claude model. Rules are coarse."}
 
 
@@ -403,6 +404,12 @@ async def _run_backtest(run_id: int, cfg: bt.BTConfig):
 
 
 _bt_tasks: set = set()
+
+
+def _background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _bt_tasks.add(task)
+    task.add_done_callback(_bt_tasks.discard)
 
 
 @app.post("/api/backtests", dependencies=[Depends(require_token)])

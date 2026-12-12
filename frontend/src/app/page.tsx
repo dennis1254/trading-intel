@@ -43,7 +43,8 @@ export default function Overview() {
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Latest trade setups" className="lg:col-span-2" right={sc?.finished_at && <span className="text-xs text-zinc-500">{wat(sc.finished_at)}</span>}>
           <State loading={scan.loading} error={scan.error} />
-          {sc && !sc.published?.length && (
+          {sc && !sc.cycle_key && <p className="py-6 text-center text-sm text-zinc-400">No scan has run yet. The worker runs one shortly after it starts, then every hour at :01.</p>}
+          {sc?.cycle_key && !sc.published?.length && (
             <p className="py-6 text-center font-semibold text-amber-300">{sc.message ?? "NO VALID TRADE SETUP. WAIT FOR BETTER MARKET CONDITIONS."}</p>
           )}
           {sc?.published?.map((s: any) => (
@@ -105,7 +106,7 @@ export default function Overview() {
         </Card>
         <Card title="High-impact news (24h)">
           <State loading={news.loading} error={news.error} />
-          {news.data && !news.data.items.length && <p className="text-sm text-zinc-500">No high-impact items in the last 24 hours.</p>}
+          {news.data && !news.data.items.length && <p className="text-sm text-zinc-500">{news.data.refreshing ? "Fetching the latest news… refresh in a minute." : "No high-impact items in the last 24 hours."}</p>}
           <ul className="space-y-2 text-sm">
             {news.data?.items.map((n: any) => (
               <li key={n.id}>
