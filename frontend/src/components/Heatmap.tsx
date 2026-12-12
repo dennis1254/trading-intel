@@ -7,10 +7,10 @@ export function Heatmap({ strength }: { strength: any }) {
   const rows = Object.entries(scores).sort((a, b) => b[1] - a[1]);
   return (
     <div>
-      <div className="mb-2 flex gap-1">
+      <div className="mb-3 inline-flex rounded-lg border border-zinc-700 p-1">
         {["1H", "4H", "24H", "1W"].map((w) => (
           <button key={w} onClick={() => setWin(w)}
-            className={`rounded px-2 py-0.5 text-xs ${w === win ? "bg-zinc-200 text-zinc-900" : "bg-zinc-800 text-zinc-400"}`}>
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${w === win ? "bg-zinc-700 text-zinc-50" : "text-zinc-400 hover:text-zinc-100"}`}>
             {w === "24H" ? "Daily" : w === "1W" ? "Weekly" : w}
           </button>
         ))}
@@ -18,12 +18,12 @@ export function Heatmap({ strength }: { strength: any }) {
       {rows.length === 0 ? (
         <p className="text-sm text-zinc-500">No currency strength yet. It appears after the first scan that has forex data.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-2">
           {rows.map(([c, v]) => {
             const t = (v - 50) / 50;
             const bg = t >= 0 ? `rgba(16,185,129,${0.15 + 0.6 * t})` : `rgba(244,63,94,${0.15 + 0.6 * -t})`;
             return (
-              <div key={c} className="rounded p-2 text-center text-sm font-semibold" style={{ background: bg }}>
+              <div key={c} className="rounded-xl p-2.5 text-center text-sm font-semibold" style={{ background: bg }}>
                 {c}<div className="text-xs font-normal">{v.toFixed(0)}</div>
               </div>
             );
