@@ -6,7 +6,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-## What is covered (38 tests)
+## What is covered (39 tests)
 
 | Area | Tests |
 |---|---|
@@ -24,6 +24,7 @@ pytest -q
 | Backtesting | No look-ahead (only candles closed before t), cost in R for EURUSD and crypto, walk-forward fold selection, metrics, end-to-end simulated run |
 | News | RSS/Atom parsing, XML entity-expansion rejected, BoE hike reads GBP bullish, admin items give no bias, rumour flagged unconfirmed, oil not used for CAD tone, priced-in detection |
 | Journal | Executed-trade R multiple |
+| Thresholds | Crypto publishes at 80, other assets at 75 |
 
 The dashboard has no unit tests; `npm run build` and `npm run lint` pass, and every page was
 loaded in Chromium against the live API with no console errors.

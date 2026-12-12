@@ -57,6 +57,8 @@ class Settings(BaseSettings):
 
     # --- scanner ---
     publish_min_score: int = 75
+    # Crypto backtest (Jun-Dec 2026): 75-79 band lost -0.24R/trade, 80-89 made +0.35R; walk-forward chose 80.
+    publish_min_score_crypto: int = 80
     max_published_per_cycle: int = 5
     shortlist_size: int = 15
     max_spread_to_stop_ratio: float = 0.15

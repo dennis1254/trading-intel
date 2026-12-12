@@ -135,6 +135,9 @@ class Scanner:
             "tags": tags, "pre_score": round(pre, 1), "provider": st.provider, "simulated": st.simulated,
         }
 
+    def min_score(self, inst: Instrument) -> float:
+        return self.s.publish_min_score_crypto if inst.category.value == "crypto" else self.s.publish_min_score
+
     @staticmethod
     def _asset_diff(report: dict, inst: Instrument) -> float | None:
         """Metals/indices/crypto: a weak quote currency favours BUY."""
@@ -287,7 +290,7 @@ class Scanner:
             active_keys = set(db.scalars(select(Signal.dedupe_key).where(Signal.status.in_(["pending", "triggered"]))))
 
             candidates = sorted([(st, s) for st, s in all_setups
-                                 if s.rejected_reason is None and s.score >= self.s.publish_min_score],
+                                 if s.rejected_reason is None and s.score >= self.min_score(st.inst)],
                                 key=lambda x: -x[1].score)
             for st, s in candidates:
                 if len(published) >= self.s.max_published_per_cycle:

@@ -149,3 +149,12 @@ def test_executed_trade_r_multiple():
     assert _exec_r(t) == 2.0
     t.exit_price = None
     assert _exec_r(t) is None
+
+
+def test_crypto_publish_threshold_is_80():
+    from app.config import Settings
+    from app.engine.scanner import Scanner
+    from app.instruments import get
+    sc = Scanner(Settings(), md=None, calendar=None, session_factory=None)
+    assert sc.min_score(get("BTCUSD")) == 80
+    assert sc.min_score(get("EURUSD")) == 75

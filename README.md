@@ -2,7 +2,7 @@
 
 An analysis and recommendation platform for forex, metals, indices and crypto. It scans
 60 instruments (44 forex pairs, 5 metals, 6 indices, 5 crypto) every hour (WAT), ranks currency strength, runs top-down multi-timeframe
-price-action analysis, and publishes only setups that score 75/100 or higher, each with an
+price-action analysis, and publishes only setups that score 75/100 or higher (80 for crypto, from backtest calibration), each with an
 entry, stop-loss, three targets, position size and a full justification. Every published
 signal is monitored and journaled.
 

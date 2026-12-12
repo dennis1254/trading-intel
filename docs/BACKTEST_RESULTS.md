@@ -58,8 +58,9 @@ almost no relationship with outcomes on this sample.
 4. The HTF alignment weight deserves a second look once forex data is available; one asset class and
    six months is too little to reweight on.
 
-These are findings, not changes. The publish threshold stays at the specified 75 until Dennis
-decides (it is configurable: `PUBLISH_MIN_SCORE`). Sample sizes are small: 76 trades in the 80-89 band
+Decision (Dec 12, 2026): crypto now needs a score of 80 to publish (`PUBLISH_MIN_SCORE_CRYPTO`).
+Forex, metals and indices stay at 75 (`PUBLISH_MIN_SCORE`) until they can be backtested with a forex
+data provider. The session gate and ranging filter are not applied. Sample sizes are small: 76 trades in the 80-89 band
 is enough to see a direction, not to rely on a number.
 
 ## Next calibration runs
