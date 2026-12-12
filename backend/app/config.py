@@ -21,8 +21,10 @@ class Settings(BaseSettings):
     # --- data providers ---
     # Order of preference per asset class. "simulated" exists for development only and
     # every artefact produced from it is labelled SIMULATED and never notified.
-    fx_providers: list[str] = Field(default_factory=lambda: ["oanda", "twelvedata"])
+    fx_providers: list[str] = Field(default_factory=lambda: ["mt5", "oanda", "twelvedata"])
     crypto_providers: list[str] = Field(default_factory=lambda: ["binance", "twelvedata"])
+    mt5_bridge_url: str | None = None      # e.g. http://host.docker.internal:8765 (see mt5bridge/README.md)
+    mt5_bridge_token: str | None = None
     oanda_api_key: str | None = None
     oanda_account_id: str | None = None
     oanda_environment: str = "practice"  # practice | live
@@ -33,11 +35,13 @@ class Settings(BaseSettings):
 
     # --- calendar ---
     calendar_provider: str | None = "faireconomy"
+    news_media_feeds: bool = True   # FXStreet/CoinDesk RSS in addition to central-bank feeds
 
     # --- notifications ---
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     public_base_url: str = "http://localhost:3000"
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
     # --- AI ---
     anthropic_api_key: str | None = None
@@ -55,6 +59,8 @@ class Settings(BaseSettings):
 
     # --- scanner ---
     publish_min_score: int = 75
+    # Crypto backtest (Jun-Dec 2026): 75-79 band lost -0.24R/trade, 80-89 made +0.35R; walk-forward chose 80.
+    publish_min_score_crypto: int = 80
     max_published_per_cycle: int = 5
     shortlist_size: int = 15
     max_spread_to_stop_ratio: float = 0.15

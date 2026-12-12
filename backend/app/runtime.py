@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 from .config import Settings, get_settings
 from .data.calendar import Calendar
+from .data.news import NewsService
+from .data import sentiment
 from .data.service import MarketData
 from .db.models import make_session_factory
 from .engine import sessions
@@ -27,7 +29,10 @@ class Runtime:
         self.calendar = Calendar()
         self.notifier = Notifier(s.telegram_bot_token, s.telegram_chat_id, s.public_base_url)
         self.ai = AIAnalyst(s.anthropic_api_key, s.anthropic_model) if s.anthropic_api_key else None
-        self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai)
+        self.news = NewsService(self.sf, include_media=s.news_media_feeds, ai=self.ai)
+        self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai, self.news)
+        self.sentiment: dict = {}
+        self._sentiment_at: datetime | None = None
 
     async def scheduled_scan(self, now: datetime | None = None) -> dict:
         """Hourly job. Full scan in active sessions; crypto-only outside them."""
@@ -41,6 +46,13 @@ class Runtime:
     async def monitor(self) -> list[dict]:
         risk_amt = self.settings.account_balance * self.settings.risk_per_trade_pct / 100
         return await run_monitor(self.md, self.sf, self.notifier, risk_amt)
+
+    async def get_sentiment(self, max_age_s: int = 3600) -> dict:
+        now = datetime.now(timezone.utc)
+        if not self._sentiment_at or (now - self._sentiment_at).total_seconds() > max_age_s:
+            self.sentiment = await sentiment.snapshot()
+            self._sentiment_at = now
+        return self.sentiment
 
     async def aclose(self) -> None:
         await self.md.aclose()

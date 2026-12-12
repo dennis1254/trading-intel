@@ -107,14 +107,15 @@ High-impact news in the next 2 hours downgrades an actionable setup to pending a
 | Entry confirmation | 15 | Confirmed 15, pending 6 |
 | Risk-to-reward (TP2) | 15 | ≥4R 15, ≥3R 13, ≥2.5R 11, ≥2R 9 |
 | Momentum and volatility | 10 | H1 RSI in a healthy band 3, MACD histogram aligned 3, ATR 0.7-1.8× its median 4 |
-| Fundamentals and news | 10 | Currency strength differential supports direction up to 5; no high-impact event for related currencies within 2 h 5 |
+| Fundamentals and news | 10 | Currency strength differential up to 4 (unknown 1.5); event risk 3: no high-impact event for related currencies within 2 h (unknown 1.5); news alignment 3: supports 3, neutral or none 1.5, opposes 0 plus a warning |
 
 Classification: 90+ Excellent, 80-89 High quality, 75-79 Qualified, 60-74 Moderate (not
 published), below 60 Avoid. The score is a quality rating, not a probability. Calibration against
-outcomes is phase 2 (backtesting) and will use the journal's results by score band.
+outcomes uses backtests by score band (docs/BACKTEST_RESULTS.md) and the journal's live results.
 
-Phase 1 limitation: the fundamentals component uses currency strength and scheduled-event risk
-only. Headline news sentiment arrives with the news module in phase 2.
+News alignment uses recent items mentioning the instrument's currencies. Items whose move since
+publication already exceeds 1.5× H1 ATR in the news direction count as priced in and are ignored;
+unconfirmed items carry 30% weight.
 
 ## Currency strength
 

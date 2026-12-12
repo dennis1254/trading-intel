@@ -1,0 +1,304 @@
+"""Historical backtesting and walk-forward validation of the live setup engine.
+
+The backtest runs the *same* analysis, setup and scoring code as the live scanner.
+At each simulated hour t it only sees candles that had fully closed by t, so there is
+no look-ahead. Each candidate is then walked forward on M15 candles with the same
+lifecycle rules as the live monitor (entry, TP1-3 with thirds, break-even after TP1,
+stop-first on ambiguous candles, expiry, 5-day time exit). Costs (spread, slippage,
+commission) are deducted in R.
+
+Limitations (reported with every result):
+  * no historical economic calendar: event risk is scored as unknown (half credit);
+  * currency-strength differential is not reconstructed historically (neutral credit);
+  * instruments are those the data provider lists today (survivorship is not an issue
+    for FX/metals/indices but matters for crypto: only currently listed coins are tested).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+
+from ..analysis import levels as levels_mod
+from ..analysis.mtf import analyse_frames
+from ..data.base import TF_MINUTES, resample
+from ..db.models import Signal
+from ..instruments import Category, Instrument
+from . import sessions
+from .monitor import step as monitor_step
+from .risk import RiskConfig
+from .setups import Context, classify, generate
+
+# Typical retail costs (round-trip spread in pips, slippage per side in pips, commission per lot
+# round trip in USD). Conservative defaults; override per run.
+DEFAULT_COSTS = {
+    Category.MAJOR: (1.2, 0.2, 7.0), Category.MINOR: (2.5, 0.3, 7.0), Category.EXOTIC: (40.0, 5.0, 7.0),
+    Category.METAL: (3.0, 0.5, 0.0), Category.INDEX: (2.0, 0.5, 0.0), Category.CRYPTO: (0.0, 0.0, 0.0),
+}
+CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis points of price
+
+WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300}
+WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5)}
+
+
+@dataclass
+class BTConfig:
+    symbols: list[str]
+    start: datetime
+    end: datetime
+    step_hours: int = 1
+    publish_min_score: float = 75
+    record_min_score: float = 55       # also simulate weaker setups, for calibration only
+    folds: int = 4
+    risk: RiskConfig = field(default_factory=RiskConfig)
+    cost_overrides: dict = field(default_factory=dict)  # symbol -> (spread_pips, slip_pips, commission)
+
+
+@dataclass
+class BTTrade:
+    symbol: str
+    time: str
+    direction: str
+    setup_type: str
+    entry_tf: str
+    session: str
+    score: float
+    classification: str
+    breakdown: dict
+    market_condition: str
+    entry: float
+    stop: float
+    targets: list[float]
+    rr: list[float]
+    status: str = "pending"
+    triggered: bool = False
+    gross_r: float = 0.0
+    cost_r: float = 0.0
+    net_r: float = 0.0
+    mfe: float = 0.0
+    mae: float = 0.0
+    closed: str | None = None
+    reason: str = ""
+    published: bool = False
+
+
+# ------------------------------------------------------------------ helpers
+def _closed_before(df: pd.DataFrame, tf: str, t: pd.Timestamp, n: int) -> pd.DataFrame:
+    """Candles whose close time is <= t (no look-ahead), last n of them."""
+    cutoff = t - pd.Timedelta(minutes=TF_MINUTES[tf])
+    return df.loc[:cutoff].tail(n)
+
+
+def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float:
+    risk = abs(entry - stop)
+    if risk <= 0:
+        return math.inf
+    if inst.category == Category.CRYPTO and inst.symbol not in cfg.cost_overrides:
+        return (entry * CRYPTO_COST_BPS / 10_000) / risk
+    spread, slip, comm = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])
+    price_cost = (spread + 2 * slip) * inst.pip_size
+    # commission per lot in USD vs USD risk per lot
+    rate = 1.0 if inst.quote == "USD" else (1.0 / entry if inst.base == "USD" else 1.0)
+    risk_per_lot_usd = risk * inst.contract_size * rate
+    return price_cost / risk + (comm / risk_per_lot_usd if risk_per_lot_usd else 0)
+
+
+def _signal_from(tr: BTTrade, t: datetime, expires: datetime) -> Signal:
+    return Signal(symbol=tr.symbol, direction=tr.direction, order_type="limit", entry=tr.entry, stop=tr.stop,
+                  tp1=tr.targets[0], tp2=tr.targets[1], tp3=tr.targets[2], status="pending", created_at=t,
+                  expires_at=expires, max_tp_hit=0, mfe=0.0, mae=0.0, payload={})
+
+
+def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: datetime, expires: datetime) -> None:
+    sig = _signal_from(tr, t, expires)
+    sig.order_type = order_type if order_type != "market" else "limit"
+    if order_type == "market":
+        sig.status, sig.triggered_at = "triggered", t
+    monitor_step(sig, m15_after, t)
+    tr.status = sig.status
+    tr.triggered = sig.triggered_at is not None
+    tr.mfe, tr.mae = sig.mfe, sig.mae
+    if sig.outcome_r is not None:
+        tr.gross_r = sig.outcome_r
+    elif sig.status == "triggered" or sig.status.startswith("tp"):
+        # still open at the end of data: mark to market on the last close
+        last = float(m15_after["close"].iloc[-1]) if len(m15_after) else tr.entry
+        sign = 1 if tr.direction == "BUY" else -1
+        hit = sig.max_tp_hit
+        tr.gross_r = round(sum((tr.targets[i] - tr.entry) * sign / abs(tr.entry - tr.stop) for i in range(hit)) / 3
+                           + (3 - hit) / 3 * (last - tr.entry) * sign / abs(tr.entry - tr.stop), 3)
+        tr.status = "open_at_end"
+    tr.net_r = round(tr.gross_r - (tr.cost_r if tr.triggered else 0), 3)
+    tr.closed = sig.closed_at.isoformat() if sig.closed_at else None
+    tr.reason = sig.outcome_reason or tr.status
+
+
+# ------------------------------------------------------------------ main loop
+def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -> list[BTTrade]:
+    trades: list[BTTrade] = []
+    h1 = data["H1"]
+    m15 = data["M15"]
+    times = h1.loc[cfg.start:cfg.end].index + pd.Timedelta(hours=1)  # close time of each H1 bar
+    times = times[:: cfg.step_hours]
+    busy_until: pd.Timestamp | None = None      # published-trade lock (one live idea per instrument)
+    cand_busy: pd.Timestamp | None = None       # candidate lock, so recorded trades never overlap
+    for t in times:
+        if not sessions.market_open(inst, t.to_pydatetime()):
+            continue
+        if cand_busy is not None and t < cand_busy:
+            continue
+        frames = {tf: _closed_before(data[tf], tf, t, n) for tf, n in WINDOWS.items() if tf in data and tf != "H4"}
+        if len(frames.get("H1", [])) < 200 or len(frames.get("M15", [])) < 100 or len(frames.get("D1", [])) < 60:
+            continue
+        frames["H4"] = resample(frames["H1"], "H4", "H1").tail(WINDOWS["H4"])
+        mtf = analyse_frames(frames)
+        if mtf.bias == "neutral":
+            continue
+        atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((frames["D1"]["high"] - frames["D1"]["low"]).mean())
+        lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
+        price = float(frames["M15"]["close"].iloc[-1])
+        spread_pips = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])[0]
+        spread = (price * CRYPTO_COST_BPS / 20_000) if inst.category == Category.CRYPTO else spread_pips * inst.pip_size
+        ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
+                      session_label=sessions.session_label(t.to_pydatetime()),
+                      session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
+                      strength_diff=None, event_risk=None, cfg=cfg.risk)
+        # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
+        # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
+        setups = [s for s in generate(ctx, frames) if s.rejected_reason is None and s.status == "actionable"]
+        if not setups:
+            continue
+        s = setups[0]
+        if s.score < cfg.record_min_score:
+            continue
+        adx = mtf.indicators.get("H1", {}).get("adx") or 0
+        atr_ratio = mtf.indicators.get("H1", {}).get("atr_ratio") or 1
+        cond = ("high volatility" if atr_ratio > 1.8 else "trending" if adx >= 25 else "ranging")
+        tr = BTTrade(inst.symbol, t.isoformat(), s.direction, s.setup_type, s.entry_timeframe, s.session, s.score,
+                     classify(s.score), s.score_breakdown, cond, s.entry, s.stop, s.targets, s.rr)
+        tr.cost_r = round(_cost_r(inst, s.entry, s.stop, cfg), 3)
+        published = s.score >= cfg.publish_min_score and (busy_until is None or t >= busy_until)
+        tr.published = published
+        after = m15.loc[t:]
+        after = after[after.index >= t]
+        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry)
+        end_ts = pd.Timestamp(tr.closed) if tr.closed else pd.Timestamp(cfg.end)
+        cand_busy = end_ts
+        if published:
+            busy_until = end_ts
+        trades.append(tr)
+    return trades
+
+
+# ------------------------------------------------------------------ metrics
+def metrics(trades: list[BTTrade]) -> dict:
+    done = [t for t in trades if t.triggered]
+    n = len(done)
+    if not n:
+        return {"signals": len(trades), "triggered": 0}
+    r = np.array([t.net_r for t in done])
+    wins, losses = r[r > 0], r[r < 0]
+    eq = np.cumsum(r)
+    peak = np.maximum.accumulate(np.r_[0, eq])[1:]
+    return {
+        "signals": len(trades), "triggered": n, "fill_rate": round(n / len(trades), 3),
+        "win_rate": round(len(wins) / n, 3),
+        "profit_factor": round(wins.sum() / -losses.sum(), 2) if len(losses) else None,
+        "expectancy_r": round(float(r.mean()), 3), "total_r": round(float(r.sum()), 2),
+        "avg_win_r": round(float(wins.mean()), 3) if len(wins) else None,
+        "avg_loss_r": round(float(losses.mean()), 3) if len(losses) else None,
+        "max_drawdown_r": round(float((peak - eq).max()), 2),
+        "avg_planned_rr_tp2": round(float(np.mean([t.rr[1] for t in done])), 2),
+        "avg_cost_r": round(float(np.mean([t.cost_r for t in done])), 3),
+    }
+
+
+def breakdown(trades: list[BTTrade], key) -> dict:
+    groups: dict[str, list[BTTrade]] = {}
+    for t in trades:
+        groups.setdefault(str(key(t)), []).append(t)
+    return {k: metrics(v) for k, v in sorted(groups.items())}
+
+
+def score_band(t: BTTrade) -> str:
+    return "90+" if t.score >= 90 else "80-89" if t.score >= 80 else "75-79" if t.score >= 75 \
+        else "65-74" if t.score >= 65 else "55-64"
+
+
+def walk_forward(trades: list[BTTrade], folds: int, grid=(60, 65, 70, 75, 80, 85), min_trades: int = 10) -> dict:
+    """Anchored walk-forward: pick the score threshold on past folds, test it on the next fold."""
+    ordered = sorted(trades, key=lambda t: t.time)
+    if len(ordered) < folds * 2:
+        return {"folds": [], "note": "Not enough trades for walk-forward validation."}
+    edges = np.linspace(0, len(ordered), folds + 1).astype(int)
+    out, oos_all = [], []
+    for i in range(1, folds):
+        ins, oos = ordered[: edges[i]], ordered[edges[i]: edges[i + 1]]
+        best, best_e = 75, -math.inf
+        for th in grid:
+            sel = [t for t in ins if t.score >= th and t.triggered]
+            if len(sel) >= min_trades:
+                e = float(np.mean([t.net_r for t in sel]))
+                if e > best_e:
+                    best, best_e = th, e
+        test = [t for t in oos if t.score >= best]
+        oos_all += test
+        out.append({"fold": i, "in_sample": {"from": ins[0].time, "to": ins[-1].time,
+                                             "chosen_threshold": best,
+                                             "expectancy_r": None if best_e == -math.inf else round(best_e, 3)},
+                    "out_of_sample": {"from": oos[0].time, "to": oos[-1].time, **metrics(test)}})
+    return {"folds": out, "combined_out_of_sample": metrics(oos_all)}
+
+
+def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
+    pub = [t for t in trades if t.published]
+    return {
+        "config": {"symbols": cfg.symbols, "start": cfg.start.isoformat(), "end": cfg.end.isoformat(),
+                   "publish_min_score": cfg.publish_min_score, "record_min_score": cfg.record_min_score,
+                   "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours},
+        "data": data_info,
+        "limitations": [
+            "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",
+            "Currency-strength differential not reconstructed historically (1.5 of 4 points).",
+            "No historical news archive: news alignment scored neutral (1.5 of 3 points).",
+            "Costs are deducted in R using typical retail spreads/commissions, not tick-level fills.",
+            "Crypto universe is today's listed coins (survivorship bias possible).",
+        ],
+        "published": metrics(pub),
+        "all_candidates": metrics(trades),
+        "by_score_band": breakdown(trades, score_band),
+        "by_instrument": breakdown(pub, lambda t: t.symbol),
+        "by_session": breakdown(pub, lambda t: t.session),
+        "by_setup": breakdown(pub, lambda t: t.setup_type),
+        "by_market_condition": breakdown(pub, lambda t: t.market_condition),
+        "by_direction": breakdown(pub, lambda t: t.direction),
+        "walk_forward": walk_forward(trades, cfg.folds),
+        "trades": [asdict(t) for t in trades],
+    }
+
+
+async def run(md, session_factory, cfg: BTConfig, history_loader=None) -> dict:
+    from ..data import history as hist
+    from ..instruments import get as get_inst
+    loader = history_loader or (lambda inst, tf, s, e: hist.load(md, session_factory, inst, tf, s, e))
+    all_trades: list[BTTrade] = []
+    info = {}
+    for sym in cfg.symbols:
+        inst = get_inst(sym)
+        data, prov, sim = {}, set(), False
+        for tf in ("W1", "D1", "H1", "M15"):
+            df, provider, simulated = await loader(inst, tf, cfg.start - WARMUP[tf], cfg.end + timedelta(days=6))
+            data[tf] = df
+            prov.add(provider)
+            sim = sim or simulated
+        info[sym] = {"providers": sorted(prov), "simulated": sim,
+                     "candles": {tf: len(df) for tf, df in data.items()}}
+        all_trades += run_symbol(inst, data, cfg)
+    all_trades.sort(key=lambda t: t.time)
+    rep = report(all_trades, cfg, info)
+    rep["simulated"] = any(v["simulated"] for v in info.values())
+    rep["generated_at"] = datetime.now(timezone.utc).isoformat()
+    return rep

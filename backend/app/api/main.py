@@ -6,11 +6,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
-from ..db.models import InstrumentSnapshot, Notification, ScanRun, Signal
+import asyncio
+import logging
+
+from ..db.models import BacktestRun, ExecutedTrade, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..config import get_settings
+from ..engine import backtest as bt
 from ..engine import risk as risk_mod
 from ..engine import sessions
 from ..engine.scanner import risk_config
@@ -28,7 +34,9 @@ async def lifespan(app: FastAPI):
     await rt.aclose()
 
 
-app = FastAPI(title="Trading Intelligence Platform", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Trading Intelligence Platform", version="0.2.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["GET", "POST"],
+                   allow_headers=["X-API-Token", "Content-Type"])
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 
@@ -283,3 +291,159 @@ async def test_notification():
         raise HTTPException(400, "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
     await rt.notifier.send_telegram("Trading Intelligence Platform: Telegram connection test (no signal).")
     return {"sent": True}
+
+
+# ------------------------------------------------------------------ executed-trade journal
+class ExecutedIn(BaseModel):
+    symbol: str
+    direction: str
+    opened_at: datetime
+    entry: float
+    stop: float
+    lots: float
+    signal_id: int | None = None
+    closed_at: datetime | None = None
+    exit_price: float | None = None
+    pnl: float | None = None          # account-currency P&L as reported by the broker
+    notes: str | None = None
+
+
+def _exec_r(t: ExecutedTrade) -> float | None:
+    if t.exit_price is None or t.entry == t.stop:
+        return None
+    sign = 1 if t.direction == "BUY" else -1
+    return round(sign * (t.exit_price - t.entry) / abs(t.entry - t.stop), 2)
+
+
+@app.post("/api/journal/executed", dependencies=[Depends(require_token)])
+def add_executed(t: ExecutedIn):
+    get_inst(t.symbol)
+    if t.direction.upper() not in ("BUY", "SELL"):
+        raise HTTPException(422, "direction must be BUY or SELL")
+    with rt.sf() as db:
+        row = ExecutedTrade(**(t.model_dump() | {"symbol": t.symbol.upper(), "direction": t.direction.upper()}))
+        db.add(row)
+        db.commit()
+        return {"id": row.id}
+
+
+@app.get("/api/journal/executed")
+def list_executed():
+    """Trades the user actually took, entered by hand. Separate from theoretical signal results."""
+    with rt.sf() as db:
+        rows = db.scalars(select(ExecutedTrade).order_by(desc(ExecutedTrade.opened_at))).all()
+    trades = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "direction": t.direction,
+               "opened_at": t.opened_at, "closed_at": t.closed_at, "entry": t.entry, "stop": t.stop,
+               "lots": t.lots, "exit_price": t.exit_price, "pnl": t.pnl, "r": _exec_r(t), "notes": t.notes}
+              for t in rows]
+    closed = [t for t in trades if t["r"] is not None]
+    wins = [t for t in closed if t["r"] > 0]
+    return {"label": "Executed trades (entered manually from your broker)", "trades": trades,
+            "closed": len(closed), "win_rate": round(len(wins) / len(closed), 3) if closed else None,
+            "total_r": round(sum(t["r"] for t in closed), 2) if closed else None,
+            "total_pnl": round(sum(t["pnl"] or 0 for t in trades), 2)}
+
+
+# ------------------------------------------------------------------ news & sentiment
+@app.get("/api/news")
+async def news(hours: int = Query(24, le=24 * 14), symbol: str | None = None, currency: str | None = None,
+         min_impact: str | None = None, limit: int = Query(100, le=500)):
+    last = rt.news.last_refresh
+    if last is None or (datetime.now(timezone.utc) - last).total_seconds() > 900:
+        await rt.news.refresh()
+    rows = rt.news.recent(hours=hours, symbol=symbol.upper() if symbol else None, limit=500)
+    order = {"low": 0, "medium": 1, "high": 2}
+    out = []
+    for r in rows:
+        a = r.analysis or {}
+        if currency and currency.upper() not in (r.currencies or []):
+            continue
+        if min_impact and order.get(a.get("impact"), 0) < order.get(min_impact, 0):
+            continue
+        out.append({"id": r.id, "source": r.source, "title": r.title, "url": r.url, "published_at": r.published_at,
+                    "summary": r.summary, "currencies": r.currencies, "instruments": r.instruments,
+                    "topics": r.topics, "impact": a.get("impact"), "horizon": a.get("horizon"),
+                    "confirmed": a.get("confirmed"), "official": a.get("official"),
+                    "currency_bias": a.get("currency_bias"), "instrument_bias": a.get("instrument_bias"),
+                    "explanation": a.get("explanation"), "analysed_by": r.analysed_by})
+    return {"feed_errors": rt.news.errors, "items": out[:limit],
+            "note": "Bias from keyword rules unless analysed_by names a Claude model. Rules are coarse."}
+
+
+@app.get("/api/sentiment")
+async def market_sentiment():
+    return await rt.get_sentiment()
+
+
+# ------------------------------------------------------------------ backtests
+class BacktestRequest(BaseModel):
+    symbols: list[str]
+    start: datetime
+    end: datetime
+    publish_min_score: float = 75
+    step_hours: int = 1
+    folds: int = 4
+
+
+async def _run_backtest(run_id: int, cfg: bt.BTConfig):
+    try:
+        rep = await bt.run(rt.md, rt.sf, cfg)
+        with rt.sf() as db:
+            r = db.get(BacktestRun, run_id)
+            r.trades = rep.pop("trades")
+            r.summary, r.status, r.simulated = rep, "ok", rep.get("simulated", False)
+            r.finished_at = datetime.now(timezone.utc)
+            db.commit()
+    except Exception as exc:
+        logging.getLogger(__name__).exception("backtest %s failed", run_id)
+        with rt.sf() as db:
+            r = db.get(BacktestRun, run_id)
+            r.status, r.error, r.finished_at = "failed", str(exc)[:1000], datetime.now(timezone.utc)
+            db.commit()
+
+
+_bt_tasks: set = set()
+
+
+@app.post("/api/backtests", dependencies=[Depends(require_token)])
+async def start_backtest(req: BacktestRequest):
+    for sym in req.symbols:
+        get_inst(sym)
+    if req.end <= req.start:
+        raise HTTPException(422, "end must be after start")
+    start = req.start if req.start.tzinfo else req.start.replace(tzinfo=timezone.utc)
+    end = req.end if req.end.tzinfo else req.end.replace(tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=[s.upper() for s in req.symbols], start=start, end=end,
+                      publish_min_score=req.publish_min_score, step_hours=req.step_hours, folds=req.folds,
+                      risk=risk_config(rt.settings))
+    with rt.sf() as db:
+        run = BacktestRun(config=req.model_dump(mode="json"))
+        db.add(run)
+        db.commit()
+        run_id = run.id
+    task = asyncio.create_task(_run_backtest(run_id, cfg))
+    _bt_tasks.add(task)
+    task.add_done_callback(_bt_tasks.discard)
+    return {"id": run_id, "status": "running"}
+
+
+@app.get("/api/backtests")
+def list_backtests():
+    with rt.sf() as db:
+        rows = db.scalars(select(BacktestRun).order_by(desc(BacktestRun.created_at)).limit(50)).all()
+    return [{"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "status": r.status,
+             "config": r.config, "published": (r.summary or {}).get("published"), "error": r.error,
+             "simulated": r.simulated} for r in rows]
+
+
+@app.get("/api/backtests/{run_id}")
+def get_backtest(run_id: int, include_trades: bool = False):
+    with rt.sf() as db:
+        r = db.get(BacktestRun, run_id)
+        if not r:
+            raise HTTPException(404)
+        out = {"id": r.id, "status": r.status, "config": r.config, "summary": r.summary, "error": r.error,
+               "created_at": r.created_at, "finished_at": r.finished_at, "simulated": r.simulated}
+        if include_trades:
+            out["trades"] = r.trades
+        return out

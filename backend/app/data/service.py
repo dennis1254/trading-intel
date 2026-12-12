@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from ..config import Settings
 from ..instruments import Instrument
 from .base import TF_MINUTES, CandleSet, DataUnavailable, Quote
-from .providers import BinanceProvider, OandaProvider, Provider, SimulatedProvider, TwelveDataProvider
+from .providers import BinanceProvider, MT5BridgeProvider, OandaProvider, Provider, SimulatedProvider, TwelveDataProvider
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +20,8 @@ class MarketData:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.providers: dict[str, Provider] = {}
+        if settings.mt5_bridge_url:
+            self.providers["mt5"] = MT5BridgeProvider(settings.mt5_bridge_url, settings.mt5_bridge_token)
         if settings.oanda_api_key:
             self.providers["oanda"] = OandaProvider(settings.oanda_api_key, settings.oanda_account_id,
                                                     settings.oanda_environment)
@@ -48,6 +50,15 @@ class MarketData:
             except DataUnavailable as exc:
                 errors.append(f"{p.name}: {exc}")
                 log.warning("candles %s %s failed on %s: %s", inst.symbol, timeframe, p.name, exc)
+        raise DataUnavailable("; ".join(errors) or f"no configured provider covers {inst.symbol}")
+
+    async def history(self, inst: Instrument, timeframe: str, start: datetime, end: datetime) -> CandleSet:
+        errors = []
+        for p in self.chain(inst):
+            try:
+                return await p.history(inst, timeframe, start, end)
+            except DataUnavailable as exc:
+                errors.append(f"{p.name}: {exc}")
         raise DataUnavailable("; ".join(errors) or f"no configured provider covers {inst.symbol}")
 
     async def quote(self, inst: Instrument) -> Quote:

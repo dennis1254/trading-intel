@@ -12,6 +12,7 @@ import json
 import logging
 
 import anthropic
+from pydantic import BaseModel, Field
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,29 @@ FACT_KEYS = ["symbol", "direction", "setup_type", "order_type", "status", "entry
              "targets", "target_sources", "rr", "entry_timeframe", "htf_bias", "technical", "confirmation",
              "invalidation", "score", "classification", "score_breakdown", "warnings", "fundamental",
              "session", "spread_note"]
+
+
+class _CcyBias(BaseModel):
+    asset: str = Field(description="Currency code (USD, EUR...) or asset (XAU, BTC, NAS100...)")
+    bias: str = Field(description="bullish or bearish")
+
+
+class _NewsAssessment(BaseModel):
+    relevant: bool
+    assets: list[_CcyBias]
+    topics: list[str]
+    impact: str = Field(description="high, medium or low")
+    horizon: str = Field(description="short-term or long-term")
+    confirmed: bool = Field(description="false if rumour, speculation or unnamed sources")
+    explanation: str = Field(description="One or two sentences on why the item moves these assets")
+
+
+NEWS_SYSTEM = (
+    "You classify financial headlines for an FX/metals/indices/crypto desk. Judge only from the headline and "
+    "summary given; do not add facts. List only assets whose price the item plausibly moves, with direction. "
+    "Mark confirmed=false for rumours, unnamed sources or speculation. Official central-bank releases are confirmed. "
+    "If the item is administrative or market-irrelevant, set relevant=false and assets=[]."
+)
 
 
 class AIAnalyst:
@@ -59,3 +83,26 @@ class AIAnalyst:
             return None
         text = "".join(b.text for b in resp.content if b.type == "text").strip()
         return text or None
+
+    def assess_news(self, title: str, summary: str, source: str, official: bool):
+        from ..data.news import Assessment, instrument_bias
+        try:
+            resp = self.client.messages.parse(
+                model=self.model, max_tokens=4000, system=NEWS_SYSTEM, output_config={"effort": "low"},
+                messages=[{"role": "user", "content": json.dumps(
+                    {"source": source, "official": official, "headline": title, "summary": summary[:600]})}],
+                output_format=_NewsAssessment,
+            )
+        except anthropic.APIError as exc:
+            log.warning("Claude news assessment failed: %s", exc)
+            return None
+        if resp.stop_reason == "refusal" or resp.parsed_output is None:
+            return None
+        o = resp.parsed_output
+        if not o.relevant:
+            return Assessment(confirmed=o.confirmed, explanation=o.explanation, impact="low")
+        ccy_bias = {a.asset.upper(): a.bias.lower() for a in o.assets if a.bias.lower() in ("bullish", "bearish")}
+        ib = instrument_bias(ccy_bias)
+        return Assessment(currencies=sorted(ccy_bias), instruments=sorted(ib), topics=o.topics,
+                          currency_bias=ccy_bias, instrument_bias=ib, impact=o.impact.lower(),
+                          horizon=o.horizon, confirmed=o.confirmed or official, explanation=o.explanation)

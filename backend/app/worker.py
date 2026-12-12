@@ -42,6 +42,16 @@ async def main() -> None:
     sched.add_job(scan_job, CronTrigger(minute=rt.settings.scan_minute, timezone=rt.settings.timezone),
                   id="hourly_scan", max_instances=1, coalesce=True, misfire_grace_time=600)
     sched.add_job(monitor_job, "interval", minutes=5, id="monitor", max_instances=1, coalesce=True)
+
+    async def news_job():
+        try:
+            n = await rt.news.refresh()
+            if n:
+                log.info("news: %d new items", n)
+        except Exception:
+            log.exception("news job failed")
+
+    sched.add_job(news_job, "interval", minutes=15, id="news", max_instances=1, coalesce=True)
     sched.start()
     log.info("worker started (tz=%s)", rt.settings.timezone)
 

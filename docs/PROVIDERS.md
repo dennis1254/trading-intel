@@ -13,6 +13,7 @@ signal monitor adds one request per live signal every 5 minutes.
 
 | Provider | Coverage relevant here | Bid/ask (real spread) | History | Limits / cost | Verdict |
 |---|---|---|---|---|---|
+| **MT5 via bridge** (e.g. Exness demo) | Whatever the broker account offers: Exness covers FX majors/crosses/exotics, XAU/XAG, index CFDs (USTEC, US30, US500, DE30, UK100, JP225) | **Yes**, broker prices | Limited by the terminal's bar history | Free with a demo login; needs a Windows PC running MT5 | **First choice where OANDA is unavailable** (e.g. Nigeria). Bridge in `mt5bridge/`. Code done, tested only against a fake terminal so far. |
 | **OANDA v20** | All FX majors, crosses and most exotics, XAU/XAG crosses, index CFDs (NAS100, US30, SPX500, DE30, UK100, JP225) | **Yes**, broker prices | Years of M5-monthly candles | Free with a demo (practice) account; generous rate limit | **Best fit** for FX, metals and indices: it is a broker feed, so entries, stops and spreads match what you'd trade. Availability depends on country: Nigeria is not on the OANDA Global Markets eligibility list, so check whether you can open a demo before relying on it. |
 | **Twelve Data** | FX majors/crosses/exotics, metals (XAU/XAG USD/EUR), crypto; no index CFDs | No (mid only, spread unknown) | Deep | Free: 8 requests/min, 800/day. Grow from $29/month (55/min, no daily cap), Pro from $99 (610/min, WebSocket) | **Best fallback.** The free tier covers only ~3 full scans a day; Grow ($29) covers hourly scanning. Spread checks fall back to a warning. |
 | **Binance public API** | Crypto spot (USDT pairs) | **Yes** | Deep | Free, no key | **Used for crypto.** Tested live. USDT is used as a USD proxy and disclosed. |
@@ -89,6 +90,7 @@ are a phase 2 item.
 
 | Integration | Status |
 |---|---|
+| MT5 bridge (Exness) | Code done; tested against a simulated terminal only. Run the checks in mt5bridge/README.md |
 | Binance public market data | **Tested live** (Dec 12, 2026) |
 | Fair Economy calendar | **Tested live** (Dec 12, 2026) |
 | OANDA v20 | Implemented, **not yet tested** (no key) |
