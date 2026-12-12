@@ -58,11 +58,22 @@ async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
-    await stop.wait()
-    sched.shutdown(wait=False)
-    await rt.aclose()
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):
+            # Windows event loops have no signal handlers; Ctrl+C arrives as KeyboardInterrupt,
+            # which cancels this task and runs the cleanup below.
+            pass
+    try:
+        await stop.wait()
+    finally:
+        sched.shutdown(wait=False)
+        await rt.aclose()
+        log.info("worker stopped")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
