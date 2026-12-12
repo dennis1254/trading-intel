@@ -261,8 +261,9 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
                    "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours},
         "data": data_info,
         "limitations": [
-            "No historical economic calendar: event risk scored as unknown (2.5 of 5 points).",
-            "Currency-strength differential not reconstructed historically (2 of 5 points).",
+            "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",
+            "Currency-strength differential not reconstructed historically (1.5 of 4 points).",
+            "No historical news archive: news alignment scored neutral (1.5 of 3 points).",
             "Costs are deducted in R using typical retail spreads/commissions, not tick-level fills.",
             "Crypto universe is today's listed coins (survivorship bias possible).",
         ],

@@ -14,7 +14,7 @@ from sqlalchemy import desc, select
 import asyncio
 import logging
 
-from ..db.models import BacktestRun, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, ExecutedTrade, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
 from ..engine import risk as risk_mod
@@ -291,6 +291,57 @@ async def test_notification():
         raise HTTPException(400, "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
     await rt.notifier.send_telegram("Trading Intelligence Platform: Telegram connection test (no signal).")
     return {"sent": True}
+
+
+# ------------------------------------------------------------------ executed-trade journal
+class ExecutedIn(BaseModel):
+    symbol: str
+    direction: str
+    opened_at: datetime
+    entry: float
+    stop: float
+    lots: float
+    signal_id: int | None = None
+    closed_at: datetime | None = None
+    exit_price: float | None = None
+    pnl: float | None = None          # account-currency P&L as reported by the broker
+    notes: str | None = None
+
+
+def _exec_r(t: ExecutedTrade) -> float | None:
+    if t.exit_price is None or t.entry == t.stop:
+        return None
+    sign = 1 if t.direction == "BUY" else -1
+    return round(sign * (t.exit_price - t.entry) / abs(t.entry - t.stop), 2)
+
+
+@app.post("/api/journal/executed", dependencies=[Depends(require_token)])
+def add_executed(t: ExecutedIn):
+    get_inst(t.symbol)
+    if t.direction.upper() not in ("BUY", "SELL"):
+        raise HTTPException(422, "direction must be BUY or SELL")
+    with rt.sf() as db:
+        row = ExecutedTrade(**(t.model_dump() | {"symbol": t.symbol.upper(), "direction": t.direction.upper()}))
+        db.add(row)
+        db.commit()
+        return {"id": row.id}
+
+
+@app.get("/api/journal/executed")
+def list_executed():
+    """Trades the user actually took, entered by hand. Separate from theoretical signal results."""
+    with rt.sf() as db:
+        rows = db.scalars(select(ExecutedTrade).order_by(desc(ExecutedTrade.opened_at))).all()
+    trades = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "direction": t.direction,
+               "opened_at": t.opened_at, "closed_at": t.closed_at, "entry": t.entry, "stop": t.stop,
+               "lots": t.lots, "exit_price": t.exit_price, "pnl": t.pnl, "r": _exec_r(t), "notes": t.notes}
+              for t in rows]
+    closed = [t for t in trades if t["r"] is not None]
+    wins = [t for t in closed if t["r"] > 0]
+    return {"label": "Executed trades (entered manually from your broker)", "trades": trades,
+            "closed": len(closed), "win_rate": round(len(wins) / len(closed), 3) if closed else None,
+            "total_r": round(sum(t["r"] for t in closed), 2) if closed else None,
+            "total_pnl": round(sum(t["pnl"] or 0 for t in trades), 2)}
 
 
 # ------------------------------------------------------------------ news & sentiment

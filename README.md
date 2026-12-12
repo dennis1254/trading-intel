@@ -9,7 +9,7 @@ signal is monitored and journaled.
 **It does not place trades.** Live execution is out of scope for this release and would need
 a separate, explicit approval mechanism.
 
-## Status: phase 1 (core engine)
+## Status: phase 2 (news, sentiment, backtesting, dashboard)
 
 | Area | State |
 |---|---|
@@ -27,15 +27,20 @@ a separate, explicit approval mechanism.
 | Telegram + in-app notifications with duplicate suppression | Code done. **Telegram untested until a bot token exists** |
 | Economic calendar event-risk gating (Fair Economy weekly feed) | Done, tested live |
 | Claude-written rationale (optional, never sets prices) | Code done, untested until an API key exists |
-| REST API + interim single-page dashboard with TradingView chart | Done |
-| News intelligence, sentiment (COT, funding), backtesting + walk-forward, Next.js dashboard, email/push | Phase 2 |
+| REST API | Done |
+| News intelligence: Fed, ECB, BoE (official) + CoinDesk (media) feeds, confirmed vs unconfirmed, keyword rules or Claude assessment, priced-in check, feeds into the fundamental score | Done, feeds tested live. BoJ blocked by this environment's network; FXStreet/CNBC refuse automated access (not bypassed). Claude assessment untested until a key exists |
+| Sentiment: CFTC COT, crypto Fear & Greed, Binance funding/open interest | COT and Fear & Greed tested live. Binance futures refuses this server's location |
+| Historical candle store + backtester (same engine as live, completed candles only, costs, walk-forward) | Done, run on 6 months of live crypto data (see docs/BACKTEST_RESULTS.md) |
+| Next.js dashboard: overview, scanner, instrument, signals, news, performance (theoretical vs executed), backtests, settings | Done, checked in a browser against the live API |
+| Executed-trade journal (manual entry, kept apart from theoretical results) | Done |
+| Email and push notifications, settings editing in the UI, Alembic migrations, Redis | Not started. Redis is not used yet |
 
 ## Quick start
 
 ```bash
 cp backend/.env.example backend/.env    # add your keys (see docs/PROVIDERS.md)
-docker compose up -d --build            # Postgres + API (port 8000) + worker
-open http://localhost:8000
+docker compose up -d --build            # Postgres + API (8000) + worker + dashboard (3000)
+open http://localhost:3000
 ```
 
 Without Docker:

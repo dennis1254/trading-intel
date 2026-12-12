@@ -41,3 +41,14 @@ health alerts to Telegram when a scan fails, and metrics.
 
 `git pull && docker compose up -d --build`. Phase 1 creates tables automatically; Alembic
 migrations are introduced before any schema change in phase 2.
+
+## Dashboard
+
+The Next.js dashboard (`frontend/`) runs as the `web` service on port 3000. It calls the API from
+the browser, so set `PUBLIC_API_URL` (build argument) to the API address users' browsers can reach,
+and add the dashboard's origin to `CORS_ORIGINS` in `backend/.env`. Actions that change state
+(start a scan or backtest, log a trade) need `API_TOKEN`, which each user pastes once on the
+Settings page; it stays in that browser only.
+
+For local development: `cd frontend && npm install && npm run dev` (expects the API on port 8000,
+or set `NEXT_PUBLIC_API_URL`).

@@ -138,3 +138,14 @@ def test_news_alignment_priced_in():
     assert res["verdict"] == "neutral"   # priced-in news no longer counts
     fresh = news_alignment([item], "GBPUSD", "SELL", idx[-1].to_pydatetime(), None, None)
     assert fresh["verdict"] == "opposes"
+
+
+def test_executed_trade_r_multiple():
+    from datetime import datetime, timezone
+    from app.api.main import _exec_r
+    from app.db.models import ExecutedTrade
+    t = ExecutedTrade(symbol="EURUSD", direction="SELL", opened_at=datetime.now(timezone.utc),
+                      entry=1.1000, stop=1.1050, lots=0.1, exit_price=1.0900)
+    assert _exec_r(t) == 2.0
+    t.exit_price = None
+    assert _exec_r(t) is None

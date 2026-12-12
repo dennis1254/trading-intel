@@ -1,11 +1,11 @@
 # Database schema
 
 PostgreSQL in production (SQLite works for local development and tests). Tables are created by
-`Base.metadata.create_all` on startup in phase 1; Alembic migrations come with phase 2. Definitions:
+`Base.metadata.create_all` on startup; Alembic migrations are not set up yet. Definitions:
 `backend/app/db/models.py`.
 
 ## candles
-Completed-candle store for backtesting. The table exists but the phase 1 scanner does not write to it yet; the backtesting work in phase 2 fills it.
+Completed-candle store for backtesting, filled by `app/data/history.py` on first use of a range. Simulated candles are never stored.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -80,7 +80,32 @@ Delivery log. **Unique `(channel, signal_id, kind)`** guarantees each alert is s
 `inapp` rows are the in-platform notification feed.
 
 ## executed_trades
-Trades the user actually took (manual entry), kept separate from theoretical signal performance.
+Trades the user actually took (manual entry via `POST /api/journal/executed` or the Performance page), kept separate from theoretical signal performance. R is computed from entry, stop and exit; P&L is the broker's figure.
 
 ## user_settings
 Risk and notification overrides (JSON). Phase 1 reads defaults from environment variables.
+
+## backtest_runs
+One row per backtest started from the API or dashboard.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | int | |
+| created_at, finished_at | timestamptz | |
+| status | text | running, ok, failed |
+| config | json | Request (symbols, period, threshold, folds) |
+| summary | json | Metrics, breakdowns, walk-forward, limitations |
+| trades | json | Every candidate trade with gross/cost/net R |
+| error | text | Set when failed |
+| simulated | bool | True if any input candles were simulated |
+
+## news_items
+Headlines from official and media feeds.
+
+| Column | Type | Notes |
+|---|---|---|
+| uid | text, unique | Feed GUID or link hash, used to skip duplicates |
+| source, title, url, published_at, summary | | As published; the dashboard links to the original |
+| currencies, instruments, topics | json | Detected entities |
+| analysis | json | impact, horizon, confirmed, official, currency_bias, instrument_bias, explanation |
+| analysed_by | text | `rules` or the Claude model name |

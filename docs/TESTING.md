@@ -6,7 +6,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-## What is covered (25 tests)
+## What is covered (38 tests)
 
 | Area | Tests |
 |---|---|
@@ -21,6 +21,12 @@ pytest -q
 | Pipeline | Scan idempotency per hour slot, simulated data labelled and never notified, "no valid setup" message |
 | Notifications | Duplicate suppression, message format (prices, R:R, score) |
 | Registry | 7 majors, 21 crosses, 16 exotics, 5 metals, 6 indices, 5 crypto |
+| Backtesting | No look-ahead (only candles closed before t), cost in R for EURUSD and crypto, walk-forward fold selection, metrics, end-to-end simulated run |
+| News | RSS/Atom parsing, XML entity-expansion rejected, BoE hike reads GBP bullish, admin items give no bias, rumour flagged unconfirmed, oil not used for CAD tone, priced-in detection |
+| Journal | Executed-trade R multiple |
+
+The dashboard has no unit tests; `npm run build` and `npm run lint` pass, and every page was
+loaded in Chromium against the live API with no console errors.
 
 Synthetic candles in tests are fixtures only. The running application never uses them; the dev
 simulator is off by default and labels everything it touches.
