@@ -91,6 +91,7 @@ class Context:
     event_risk: list[dict] | None   # high-impact events near now; None = unknown (e.g. backtests)
     cfg: risk_mod.RiskConfig
     simulated: bool = False
+    news: dict | None = None        # news_alignment() result; None = no news data
 
 
 # ------------------------------------------------------------------ helpers
@@ -314,24 +315,36 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
         mv += 4 if 0.7 <= ar <= 1.8 else 1 if ar <= 2.5 else 0
     b["momentum_volatility"] = mv
 
+    # Fundamentals & news (10): currency strength 4, scheduled-event risk 3, headline news 3.
     fn = 0.0
     if ctx.strength_diff is not None:
         dd = ctx.strength_diff * sign
-        fn += 5 if dd >= 30 else 3 if dd >= 15 else 1 if dd >= 0 else 0
+        fn += 4 if dd >= 30 else 3 if dd >= 15 else 1 if dd >= 0 else 0
         s.fundamental.append(f"Currency strength differential {ctx.strength_diff:+.0f} "
                              f"({'supports' if dd > 0 else 'opposes'} {s.direction}).")
     else:
-        fn += 2
+        fn += 1.5
         s.fundamental.append("No currency-strength differential available for this instrument.")
     if ctx.event_risk is None:
-        fn += 2.5
-        s.fundamental.append("Scheduled-event risk unknown (no historical calendar): neutral half credit.")
+        fn += 1.5
+        s.fundamental.append("Scheduled-event risk unknown (no calendar data): neutral half credit.")
     elif not ctx.event_risk:
-        fn += 5
+        fn += 3
         s.fundamental.append("No high-impact scheduled events for related currencies in the next 2 hours.")
     else:
         names = ", ".join(f"{e['currency']} {e['title']} ({e['time_wat']} WAT)" for e in ctx.event_risk[:3])
         s.fundamental.append(f"High-impact event risk: {names}.")
+    if ctx.news is None or not ctx.news.get("items"):
+        fn += 1.5
+        s.fundamental.append("No recent headline affecting this instrument.")
+    else:
+        v = ctx.news["verdict"]
+        fn += 3 if v == "supports" else 1.5 if v == "neutral" else 0
+        top = ctx.news["items"][0]
+        s.fundamental.append(f"Recent news {v} {s.direction}: \"{top['title'][:90]}\" ({top['source']})"
+                             + (" - likely priced in" if top.get("priced_in") else ""))
+        if v == "opposes":
+            s.warnings.append("Recent unpriced news points against this direction.")
     b["fundamental_news"] = fn
 
     for k, mx in SCORE_WEIGHTS.items():

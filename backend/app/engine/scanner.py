@@ -17,6 +17,7 @@ from ..analysis.structure import analyse as analyse_structure
 from ..config import Settings
 from ..data.base import DataUnavailable, resample
 from ..data.calendar import Calendar
+from ..data.news import news_alignment
 from ..data.service import MarketData, check_fresh, check_quote
 from ..db.models import InstrumentSnapshot, ScanRun, Signal, SignalEvent
 from ..instruments import INSTRUMENTS, Instrument, fx_pairs
@@ -52,13 +53,14 @@ def risk_config(settings: Settings, overrides: dict | None = None) -> risk_mod.R
 
 class Scanner:
     def __init__(self, settings: Settings, md: MarketData, calendar: Calendar, session_factory, notifier=None,
-                 ai=None):
+                 ai=None, news=None):
         self.s = settings
         self.md = md
         self.calendar = calendar
         self.sf = session_factory
         self.notifier = notifier
         self.ai = ai
+        self.news = news
 
     # ---------------------------------------------------------------- stage 1
     async def _stage1(self, st: InstState, now: datetime) -> None:
@@ -163,15 +165,21 @@ class Scanner:
         atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((st.frames["D1"]["high"] - st.frames["D1"]["low"]).mean())
         lvls = levels_mod.detect(inst, st.frames, mtf.structures, atr_d1, now)
         spread = st.quote.spread if st.quote.spread > 0 else None
+        news_ctx = None
+        if self.news is not None and mtf.bias != "neutral":
+            items = self.news.recent(hours=24, symbol=inst.symbol)
+            news_ctx = news_alignment(items, inst.symbol, "BUY" if mtf.bias == "bullish" else "SELL", now,
+                                      st.frames["H1"]["close"], mtf.indicators.get("H1", {}).get("atr"))
         ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=st.quote.mid, spread=spread, now=now,
                       session_label=sessions.session_label(now),
                       session_score=st.row.get("session_score", 0.5),
                       strength_diff=st.row.get("strength_diff"),
-                      event_risk=self.calendar.risk_for(inst, now), cfg=cfg, simulated=st.simulated)
+                      event_risk=self.calendar.risk_for(inst, now) if self.calendar.fetched_at else None,
+                      cfg=cfg, simulated=st.simulated, news=news_ctx)
         setups = generate(ctx, st.frames)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
                     "indicators": mtf.indicators, "setups": [s.to_dict() for s in setups],
-                    "event_risk": ctx.event_risk}
+                    "event_risk": ctx.event_risk, "news": news_ctx}
         return analysis, setups
 
     # ---------------------------------------------------------------- run
@@ -192,6 +200,11 @@ class Scanner:
         if self.calendar.fetched_at is None or (datetime.now(WAT) - self.calendar.fetched_at).total_seconds() > 3600:
             if self.s.calendar_provider:
                 await self.calendar.refresh()
+        if self.news is not None:
+            try:
+                await self.news.refresh()
+            except Exception:
+                log.exception("news refresh failed")
 
         cfg = risk_config(self.s)
         insts = [INSTRUMENTS[s] for s in symbols] if symbols else list(INSTRUMENTS.values())

@@ -33,11 +33,13 @@ class Settings(BaseSettings):
 
     # --- calendar ---
     calendar_provider: str | None = "faireconomy"
+    news_media_feeds: bool = True   # FXStreet/CoinDesk RSS in addition to central-bank feeds
 
     # --- notifications ---
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     public_base_url: str = "http://localhost:3000"
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
     # --- AI ---
     anthropic_api_key: str | None = None

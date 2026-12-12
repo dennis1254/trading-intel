@@ -1,0 +1,140 @@
+"""Tests for backtesting, news intelligence and sentiment parsing (fixtures only)."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.data.news import FEEDS, Feed, assess_rules, news_alignment, parse_feed
+from app.data.providers import SimulatedProvider
+from app.engine import backtest as bt
+from app.instruments import get
+
+BOE = next(f for f in FEEDS if f.name == "Bank of England")
+MEDIA = Feed("Test media", "https://example.invalid/rss")
+
+
+# ------------------------------------------------------------------ backtest
+def test_closed_before_has_no_lookahead():
+    idx = pd.date_range("2026-12-01", periods=10, freq="1h", tz="UTC")
+    df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": np.arange(10.0), "volume": 1}, index=idx)
+    t = pd.Timestamp("2026-12-01 05:00", tz="UTC")
+    out = bt._closed_before(df, "H1", t, 100)
+    assert out.index[-1] == pd.Timestamp("2026-12-01 04:00", tz="UTC")  # bar 04:00-05:00 closed at t
+    assert out["close"].iloc[-1] == 4.0
+
+
+def test_cost_in_r_eurusd():
+    cfg = bt.BTConfig(symbols=["EURUSD"], start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                      end=datetime(2026, 2, 1, tzinfo=timezone.utc))
+    c = bt._cost_r(get("EURUSD"), 1.1000, 1.0980, cfg)
+    # (1.2 + 2*0.2) pips / 20 pips = 0.08R, plus $7 / $200 risk per lot = 0.035R
+    assert c == pytest.approx(0.115, abs=1e-3)
+
+
+def test_cost_in_r_crypto_bps():
+    cfg = bt.BTConfig(symbols=["BTCUSD"], start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                      end=datetime(2026, 2, 1, tzinfo=timezone.utc))
+    c = bt._cost_r(get("BTCUSD"), 50_000, 49_500, cfg)
+    assert c == pytest.approx(50_000 * 12 / 10_000 / 500)
+
+
+def _trade(score, net, t):
+    tr = bt.BTTrade("EURUSD", t, "BUY", "x", "M15", "London", score, "", {}, "trending", 1.1, 1.09,
+                    [1.12, 1.13, 1.14], [2, 3, 4])
+    tr.triggered, tr.net_r = True, net
+    return tr
+
+
+def test_walk_forward_picks_threshold_from_past_only():
+    base = datetime(2026, 1, 1)
+    trades = []
+    for i in range(200):
+        score = 60 + (i % 4) * 10                     # 60, 70, 80, 90
+        net = 1.0 if score >= 80 else -1.0
+        trades.append(_trade(score, net, (base + timedelta(hours=i)).isoformat()))
+    wf = bt.walk_forward(trades, folds=4, grid=(60, 70, 80, 90))
+    assert all(f["in_sample"]["chosen_threshold"] >= 80 for f in wf["folds"])
+    assert wf["combined_out_of_sample"]["win_rate"] == 1.0
+
+
+def test_metrics_profit_factor_and_drawdown():
+    ts = [_trade(80, r, f"2026-01-01T0{i}:00") for i, r in enumerate([2, -1, -1, 3])]
+    m = bt.metrics(ts)
+    assert m["profit_factor"] == pytest.approx(2.5)
+    assert m["max_drawdown_r"] == pytest.approx(2.0)
+    assert m["expectancy_r"] == pytest.approx(0.75)
+
+
+def test_backtest_runs_end_to_end_on_simulated_history():
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["BTCUSD"], start=start, end=start + timedelta(days=3), step_hours=2)
+    rep = asyncio.run(bt.run(None, None, cfg, history_loader=loader))
+    assert rep["simulated"] is True
+    assert rep["data"]["BTCUSD"]["simulated"] is True
+    assert "walk_forward" in rep and "by_score_band" in rep
+    for t in rep["trades"]:
+        assert t["time"] >= start.isoformat()
+
+
+# ------------------------------------------------------------------ news
+RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
+<item><title>Bank rate increased to 4% - Monetary Policy Summary</title><link>https://x/1</link>
+<guid>1</guid><pubDate>Thu, 05 Nov 2026 12:00:00 GMT</pubDate><description>&lt;p&gt;The MPC voted...&lt;/p&gt;</description></item>
+<item><title>No date item</title><link>https://x/2</link></item>
+</channel></rss>"""
+
+
+def test_parse_feed_rss_and_skips_undated():
+    items = parse_feed(RSS)
+    assert len(items) == 1
+    assert items[0]["date"] == datetime(2026, 11, 5, 12, tzinfo=timezone.utc)
+    assert items[0]["summary"] == "The MPC voted..."
+
+
+def test_parse_feed_rejects_entity_expansion():
+    evil = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><rss><channel><item><title>&a;</title></item></channel></rss>'
+    with pytest.raises(Exception):
+        parse_feed(evil)
+
+
+def test_rules_central_bank_hike_is_currency_bullish():
+    a = assess_rules("Bank rate increased to 4% - November Monetary Policy Summary", "", BOE)
+    assert a.currency_bias == {"GBP": "bullish"}
+    assert a.instrument_bias["GBPUSD"] == "bullish"
+    assert a.instrument_bias["EURGBP"] == "bearish"
+    assert a.impact == "high" and a.confirmed
+
+
+def test_rules_admin_release_has_no_bias():
+    a = assess_rules("New rules ensure safeguards for insurers' use of funded reinsurance", "", BOE)
+    assert a.currency_bias == {} and a.instruments == []
+
+
+def test_rules_rumour_is_unconfirmed_and_commodity_link_not_toned():
+    a = assess_rules("Oil slides as OPEC could consider output hike, sources say", "", MEDIA)
+    assert a.confirmed is False
+    assert "CAD" not in a.currency_bias  # oil links CAD for relevance only
+
+
+def test_news_alignment_priced_in():
+    idx = pd.date_range("2026-12-10", periods=48, freq="1h", tz="UTC")
+    close = pd.Series(np.linspace(1.25, 1.27, 48), index=idx)  # +200 pips after the news
+    item = SimpleNamespace(title="BoE hikes", source="Bank of England", url=None,
+                           published_at=idx[0].to_pydatetime(),
+                           analysis={"instrument_bias": {"GBPUSD": "bullish"}, "impact": "high", "confirmed": True})
+    res = news_alignment([item], "GBPUSD", "BUY", idx[-1].to_pydatetime(), close, atr_h1=0.001)
+    assert res["items"][0]["priced_in"] is True
+    assert res["verdict"] == "neutral"   # priced-in news no longer counts
+    fresh = news_alignment([item], "GBPUSD", "SELL", idx[-1].to_pydatetime(), None, None)
+    assert fresh["verdict"] == "opposes"
