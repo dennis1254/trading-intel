@@ -28,7 +28,7 @@ export function EquityCurve({ values, height = 160 }: { values: number[]; height
   const zero = h - ((0 - min) / span) * h;
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full" preserveAspectRatio="none" role="img" aria-label="Equity curve in R">
-      <line x1="0" x2={w} y1={zero} y2={zero} stroke="#3f3f46" strokeDasharray="4 4" />
+      <line x1="0" x2={w} y1={zero} y2={zero} stroke="#353e4b" strokeDasharray="4 4" />
       <polyline points={pts} fill="none" stroke={eq.at(-1)! >= 0 ? "#10b981" : "#f43f5e"} strokeWidth="2" />
     </svg>
   );

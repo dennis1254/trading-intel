@@ -32,7 +32,31 @@ export default function Overview() {
       )}
       {sc?.simulated && <Banner>The latest scan used SIMULATED development data. Nothing here is a real market signal.</Banner>}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="relative overflow-hidden rounded-2xl border border-emerald-700/40 bg-gradient-to-br from-emerald-950 to-emerald-900/40 p-5">
+          <div className="text-lg font-semibold text-zinc-50">Market pulse</div>
+          <div className="mt-1 text-sm text-emerald-100/80">
+            {top.length ? `${bull} bullish and ${bear} bearish among the top ${top.length} opportunities` : "Waiting for the first scan"}
+          </div>
+          <div className="mt-3 text-3xl font-bold tracking-tight text-zinc-50">{sc?.published?.length ?? 0}<span className="ml-2 text-base font-medium text-emerald-100/70">setups published</span></div>
+          <svg viewBox="0 0 120 60" className="pointer-events-none absolute -right-2 bottom-0 h-24 w-48 text-emerald-400/25" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden><path d="M0 50 L25 35 L45 42 L70 18 L90 26 L120 4" /></svg>
+        </div>
+        <div className="relative overflow-hidden rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950 to-slate-900 p-5">
+          {(() => {
+            const next = cal.data?.events?.find((e: any) => e.impact === "High" && new Date(e.time.endsWith("Z") || e.time.includes("+") ? e.time : e.time + "Z") > new Date());
+            return next ? (<>
+              <div className="text-lg font-semibold text-zinc-50">Next high-impact event</div>
+              <div className="mt-1 text-sm text-indigo-100/80">{wat(next.time)}</div>
+              <div className="mt-3 text-2xl font-bold tracking-tight text-zinc-50"><span className="mr-2 rounded-md bg-brand px-2 py-0.5 text-base text-brand-ink">{next.currency}</span>{next.title}</div>
+            </>) : (<>
+              <div className="text-lg font-semibold text-zinc-50">Economic calendar</div>
+              <div className="mt-1 text-sm text-indigo-100/80">No high-impact events coming up in the next 48 hours.</div>
+            </>);
+          })()}
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Stat label="Time" value={sessions.data?.now_wat ?? "-"} />
         <Stat label="Active sessions" value={sessions.data?.active?.join(", ") || (sessions.data?.fx_market_open ? "Off-session" : "FX closed")} />
         <Stat label="Last scan" value={st?.last_scan ? `${st.last_scan.cycle_key} · ${st.last_scan.status}` : "None yet"} />
@@ -45,12 +69,12 @@ export default function Overview() {
           <State loading={scan.loading} error={scan.error} />
           {sc && !sc.cycle_key && <p className="py-6 text-center text-sm text-zinc-400">No scan has run yet. The worker runs one shortly after it starts, then every hour at :01.</p>}
           {sc?.cycle_key && !sc.published?.length && (
-            <p className="py-6 text-center font-semibold text-amber-300">{sc.message ?? "NO VALID TRADE SETUP. WAIT FOR BETTER MARKET CONDITIONS."}</p>
+            <p className="rounded-xl border border-dashed border-zinc-700 py-8 text-center font-semibold text-amber-300">{sc.message ?? "NO VALID TRADE SETUP. WAIT FOR BETTER MARKET CONDITIONS."}</p>
           )}
           {sc?.published?.map((s: any) => (
             <div key={s.id}>
               <SetupCard s={s} />
-              <Link href={`/signals/${s.id}`} className="link -mt-3 mb-4 block text-xs">Signal #{s.id} · {s.status}</Link>
+              <Link href={`/signals/${s.id}`} className="link -mt-2 mb-5 block text-xs">Open signal #{s.id} · {s.status} →</Link>
             </div>
           ))}
         </Card>
@@ -87,7 +111,7 @@ export default function Overview() {
         <Card title="Currency strength">
           <Heatmap strength={strength.data} />
           {strength.data?.strongest && (
-            <p className="mt-2 text-sm">Strongest <b className="text-emerald-400">{strength.data.strongest[0]}</b> · weakest <b className="text-rose-400">{strength.data.weakest[0]}</b></p>
+            <p className="mt-2 text-sm">Strongest <b className="text-emerald-400">{[strength.data.strongest].flat()[0]}</b> · weakest <b className="text-rose-400">{[strength.data.weakest].flat()[0]}</b></p>
           )}
         </Card>
       </div>

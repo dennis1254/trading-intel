@@ -1,15 +1,60 @@
 @import "tailwindcss";
 
+/*
+  Theme: dark navy/charcoal panels with a bold yellow accent.
+  The zinc scale is remapped to cool navy-greys, so every page that uses zinc-*
+  classes picks up the new palette without per-page changes.
+*/
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-zinc-50: #f7f8fa;
+  --color-zinc-100: #eef1f5;
+  --color-zinc-200: #dde2e9;
+  --color-zinc-300: #c2c9d3;
+  --color-zinc-400: #98a2b0;
+  --color-zinc-500: #727d8d;
+  --color-zinc-600: #4b5565;
+  --color-zinc-700: #353e4b;
+  --color-zinc-800: #262e39;
+  --color-zinc-900: #1a2029;
+  --color-zinc-950: #12161d;
+
+  --color-brand: #ffd400;
+  --color-brand-hover: #ffe04d;
+  --color-brand-ink: #141414;
+  --color-panel: #1a2029;
+  --color-panel-raised: #202733;
 }
 
 :root { color-scheme: dark; }
-input, select { @apply rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm; }
-button.primary { @apply rounded bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50; }
-a.link { @apply text-sky-400 hover:underline; }
-textarea { @apply rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-xs; }
-input[type="checkbox"] { @apply mr-1 align-middle; }
-button.secondary { @apply rounded border border-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50; }
-button.danger { @apply rounded border border-rose-800 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950 disabled:opacity-50; }
+body { font-feature-settings: "tnum" 1, "cv11" 1; }
+
+::selection { background: color-mix(in srgb, var(--color-brand) 35%, transparent); }
+
+/* Scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--color-zinc-700) transparent; }
+
+/* Form controls */
+input, select {
+  @apply rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none transition-colors;
+}
+input:focus, select:focus, textarea:focus { @apply border-brand ring-1 ring-brand/40; }
+input::placeholder, textarea::placeholder { @apply text-zinc-500; }
+textarea { @apply rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none; }
+input[type="checkbox"] { @apply mr-1.5 size-4 cursor-pointer rounded p-0 align-middle accent-brand; }
+
+/* Buttons */
+button { @apply cursor-pointer; }
+button.primary {
+  @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-brand-ink shadow-sm transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50;
+}
+button.secondary {
+  @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-zinc-800 px-4 py-2 text-sm font-medium text-zinc-100 transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50;
+}
+button.danger {
+  @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-rose-800/70 px-4 py-2 text-sm font-medium text-rose-300 transition-colors hover:bg-rose-950/60 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+a.link { @apply text-zinc-100 underline decoration-zinc-600 underline-offset-4 transition-colors hover:text-brand hover:decoration-brand; }
