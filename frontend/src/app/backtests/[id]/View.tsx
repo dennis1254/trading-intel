@@ -6,7 +6,9 @@ import { EquityCurve, MetricsTable } from "@/components/Metrics";
 
 export function BacktestDetailView({ id }: { id: string }) {
   const { data, loading, error } = useApi<any>(`/api/backtests/${id}?include_trades=true`, 20_000);
-  const s = data?.summary;
+  // The summary is filled in only when a run finishes: running and failed runs have an empty one.
+  const s = data?.status === "ok" && data?.summary?.config ? data.summary : null;
+  const cfg = data?.config;
   const trades: any[] = (data?.trades ?? []).filter((t: any) => t.triggered);
   const pub = trades.filter((t) => t.published);
   const p = s?.published ?? {};
@@ -15,6 +17,9 @@ export function BacktestDetailView({ id }: { id: string }) {
   return (
     <div className="space-y-4">
       <State loading={loading} error={error} />
+      {data && !s && cfg && (
+        <h1 className="text-lg font-semibold">Backtest #{data.id}: {cfg.symbols?.join(", ")} · {cfg.start?.slice(0, 10)} → {cfg.end?.slice(0, 10)}</h1>
+      )}
       {data?.status === "running" && <Banner>Still running. This page refreshes on its own.</Banner>}
       {data?.status === "failed" && <Banner tone="red">Failed: {data.error}</Banner>}
       {data?.simulated && <Banner>This run used SIMULATED development data. Its results say nothing about real markets.</Banner>}
@@ -52,13 +57,13 @@ export function BacktestDetailView({ id }: { id: string }) {
             )}
           </Card>
           <Card title="Limitations">
-            <ul className="list-disc pl-5 text-sm text-zinc-400">{s.limitations.map((l: string) => <li key={l}>{l}</li>)}</ul>
-            <p className="mt-2 text-xs text-zinc-500">Data: {Object.entries(s.data).map(([k, v]: any) => `${k} via ${v.providers.join("/")}`).join("; ")}</p>
+            <ul className="list-disc pl-5 text-sm text-zinc-400">{(s.limitations ?? []).map((l: string) => <li key={l}>{l}</li>)}</ul>
+            <p className="mt-2 text-xs text-zinc-500">Data: {Object.entries(s.data ?? {}).map(([k, v]: any) => `${k} via ${(v.providers ?? []).join("/")}`).join("; ")}</p>
           </Card>
           <Card title={`Filled trades (${trades.length})`}>
             <Table head={["Time", "Instrument", "Dir", "Setup", "Score", "Published", "Entry", "SL", "Gross R", "Cost R", "Net R", "Exit"]}>
               {trades.slice(-300).reverse().map((t, i) => (
-                <tr key={i}><td>{t.time.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
+                <tr key={i}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
                   <td>{t.setup_type}</td><td>{t.score}</td><td>{t.published ? "yes" : ""}</td>
                   <td className="font-mono">{fmt(t.entry)}</td><td className="font-mono">{fmt(t.stop)}</td>
                   <td>{t.gross_r}</td><td>{t.cost_r}</td><td className={t.net_r > 0 ? "text-emerald-400" : "text-rose-400"}>{t.net_r}</td><td>{t.reason}</td></tr>

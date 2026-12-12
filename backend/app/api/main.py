@@ -30,6 +30,7 @@ rt: Runtime | None = None
 async def lifespan(app: FastAPI):
     global rt
     rt = Runtime()
+    _mark_interrupted_backtests()
     yield
     bt.shutdown_pool()
     await rt.aclose()
@@ -426,6 +427,15 @@ async def _run_backtest(run_id: int, cfg: bt.BTConfig):
 
 
 _bt_tasks: set = set()
+
+
+def _mark_interrupted_backtests() -> None:
+    """A run still marked running at start-up was cut off when the API last stopped."""
+    with rt.sf() as db:
+        for r in db.scalars(select(BacktestRun).where(BacktestRun.status == "running")):
+            r.status, r.finished_at = "failed", datetime.now(timezone.utc)
+            r.error = "Interrupted: the backend stopped before this run finished. Start it again."
+        db.commit()
 
 
 def _background(coro) -> None:

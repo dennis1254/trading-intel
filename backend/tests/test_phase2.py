@@ -286,3 +286,20 @@ def test_backtest_offloaded_to_process_keeps_event_loop_free():
     inline = asyncio.run(bt.run(None, None, cfg, history_loader=loader))
     assert ticks > 5 and worst < 0.5
     assert [t["time"] for t in rep["trades"]] == [t["time"] for t in inline["trades"]]
+
+
+def test_backtest_left_running_by_a_restart_is_marked_interrupted(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    from app.config import get_settings
+    get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None
+    from app.api import main
+    from app.db.models import BacktestRun
+    with TestClient(main.app):
+        with main.rt.sf() as db:
+            db.add(BacktestRun(config={"symbols": ["BTCUSD"]}, status="running"))
+            db.commit()
+    with TestClient(main.app) as c:            # backend restarted
+        [run] = c.get("/api/backtests").json()
+        assert run["status"] == "failed" and run["error"].startswith("Interrupted")
