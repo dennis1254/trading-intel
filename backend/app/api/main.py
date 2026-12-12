@@ -398,6 +398,77 @@ async def market_sentiment():
     return await rt.get_sentiment()
 
 
+# ------------------------------------------------------------------ auto-execution
+from .. import execution as ex_mod  # noqa: E402
+
+
+def _trade_out(t) -> dict:
+    return {c: getattr(t, c) for c in ("id", "signal_id", "symbol", "direction", "kind", "account", "status",
+                                       "entry", "stop", "current_stop", "tp", "volume", "risk_money", "created_at",
+                                       "opened_at", "breakeven_at", "closed_at", "exit_price", "profit",
+                                       "close_reason", "error", "position_ticket", "order_ticket")}
+
+
+@app.get("/api/exec")
+async def exec_status():
+    from ..db.models import AutoTrade, ExecLog
+    ex = rt.executor
+    cfg = ex.settings()
+    with rt.sf() as db:
+        st = ex.state(db)
+        state = {"killed": st.killed, "killed_at": st.killed_at, "live_armed": st.live_armed,
+                 "live_armed_at": st.live_armed_at}
+        trades = [_trade_out(t) for t in db.scalars(select(AutoTrade).order_by(AutoTrade.id.desc()).limit(50)).all()]
+        logs = [{"at": l.at, "action": l.action, "ok": l.ok, "symbol": l.symbol, "message": l.message,
+                 "signal_id": l.signal_id, "trade_id": l.trade_id}
+                for l in db.scalars(select(ExecLog).order_by(ExecLog.id.desc()).limit(100)).all()]
+        db.commit()
+    account, bridge_error = None, None
+    if rt.trader.configured:
+        try:
+            account = await rt.trader.account()
+        except ex_mod.BridgeError as exc:
+            bridge_error = str(exc)
+    else:
+        bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
+    return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
+            "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION}
+
+
+@app.put("/api/exec/settings", dependencies=[Depends(require_token)])
+def exec_settings(body: dict):
+    from pydantic import ValidationError
+    try:
+        return rt.executor.update_settings(body).model_dump()
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+
+
+@app.post("/api/exec/kill", dependencies=[Depends(require_token)])
+async def exec_kill():
+    return await rt.executor.kill()
+
+
+@app.post("/api/exec/resume", dependencies=[Depends(require_token)])
+def exec_resume():
+    rt.executor.resume()
+    return {"killed": False}
+
+
+class LiveIn(BaseModel):
+    arm: bool
+    confirmation: str | None = None
+
+
+@app.post("/api/exec/live", dependencies=[Depends(require_token)])
+def exec_live(body: LiveIn):
+    try:
+        rt.executor.arm_live(body.arm, body.confirmation)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return {"live_armed": body.arm}
+
+
 # ------------------------------------------------------------------ strategies
 def _validate_strategy(definition: dict) -> strat.CustomStrategy:
     from pydantic import ValidationError

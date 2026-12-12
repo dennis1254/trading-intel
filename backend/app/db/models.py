@@ -221,6 +221,64 @@ class CacheEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ExecState(Base):
+    """Auto-execution switch, settings, kill switch and live arming (single row, id=1)."""
+    __tablename__ = "exec_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    killed: Mapped[bool] = mapped_column(Boolean, default=False)
+    killed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    live_armed: Mapped[bool] = mapped_column(Boolean, default=False)
+    live_armed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class AutoTrade(Base):
+    """An order the platform sent to MT5 for a published signal."""
+    __tablename__ = "auto_trades"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id", ondelete="SET NULL"), unique=True)
+    executed_id: Mapped[int | None] = mapped_column(ForeignKey("executed_trades.id", ondelete="SET NULL"))
+    client_id: Mapped[str] = mapped_column(String(20), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    symbol: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(4))
+    kind: Mapped[str] = mapped_column(String(8))              # market | limit
+    account: Mapped[str] = mapped_column(String(8))           # demo | live
+    # sending -> pending (limit working) -> open -> closed; or rejected / cancelled / expired
+    status: Mapped[str] = mapped_column(String(12), default="sending")
+    order_ticket: Mapped[int | None] = mapped_column(Integer)
+    position_ticket: Mapped[int | None] = mapped_column(Integer)
+    entry: Mapped[float] = mapped_column(Float)               # planned, then the fill price
+    stop: Mapped[float] = mapped_column(Float)                # initial stop
+    current_stop: Mapped[float | None] = mapped_column(Float)
+    tp: Mapped[float | None] = mapped_column(Float)
+    volume: Mapped[float | None] = mapped_column(Float)
+    risk_money: Mapped[float | None] = mapped_column(Float)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    breakeven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    profit: Mapped[float | None] = mapped_column(Float)
+    close_reason: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ExecLog(Base):
+    """Audit trail: every decision, order, change and close, with its reason."""
+    __tablename__ = "exec_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    action: Mapped[str] = mapped_column(String(24))
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    symbol: Mapped[str | None] = mapped_column(String(16))
+    signal_id: Mapped[int | None] = mapped_column(Integer)
+    trade_id: Mapped[int | None] = mapped_column(Integer)
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

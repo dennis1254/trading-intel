@@ -1,0 +1,161 @@
+"use client";
+import { useState } from "react";
+import { useApi, useToken } from "@/lib/useApi";
+import { post, send, wat } from "@/lib/api";
+import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
+
+type S = Record<string, any>;
+
+const FIELDS: { k: string; label: string; help: string; step?: string; opts?: string[] }[] = [
+  { k: "min_score", label: "Minimum score", help: "Only signals scoring at least this are executed.", step: "1" },
+  { k: "risk_pct", label: "Risk per trade (%)", help: "Lot size is worked out from this and the stop-loss (max 2).", step: "0.1" },
+  { k: "max_trades_per_day", label: "Trades per day", help: "New orders stop after this many (day in WAT).", step: "1" },
+  { k: "max_open_trades", label: "Open trades at once", help: "Including unfilled limit orders.", step: "1" },
+  { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this.", step: "0.1" },
+  { k: "take_profit", label: "Take-profit", help: "Which target goes on the order.", opts: ["tp1", "tp2", "tp3"] },
+  { k: "breakeven_at_r", label: "Breakeven at (R)", help: "Stop moves to entry + spread once price is this many R in profit. 0 = off.", step: "0.1" },
+  { k: "breakeven_buffer_pips", label: "Breakeven buffer (pips)", help: "Extra pips beyond entry + spread.", step: "0.1" },
+  { k: "exit_tf", label: "Change of direction timeframe", help: "A CHOCH against the trade on a closed candle of this timeframe closes it.", opts: ["M5", "M15", "M30", "H1", "H4"] },
+  { k: "max_signal_age_min", label: "Max signal age (min)", help: "Older signals are not executed.", step: "1" },
+  { k: "max_entry_drift_r", label: "Max entry drift (R)", help: "Market orders are skipped if price has run this far past the entry.", step: "0.05" },
+];
+
+function Settings({ s, onSaved, disabled }: { s: S; onSaved: () => void; disabled: boolean }) {
+  const [d, setD] = useState<S>(s);
+  const [err, setErr] = useState<string | null>(null);
+  const [ok, setOk] = useState(false);
+  async function save(next: S) {
+    setErr(null); setOk(false);
+    try { await send("PUT", "/api/exec/settings", next); setOk(true); onSaved(); } catch (e) { setErr(String(e)); }
+  }
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="grid gap-3 md:grid-cols-3">
+        {FIELDS.map((f) => (
+          <label key={f.k} className="flex flex-col gap-1" title={f.help}>{f.label}
+            {f.opts ? <select value={d[f.k]} onChange={(e) => setD({ ...d, [f.k]: e.target.value })}>{f.opts.map((o) => <option key={o}>{o}</option>)}</select>
+              : <input type="number" step={f.step} value={d[f.k]} onChange={(e) => setD({ ...d, [f.k]: Number(e.target.value) })} />}
+            <span className="text-xs text-zinc-500">{f.help}</span>
+          </label>
+        ))}
+        <label className="flex items-center gap-2 self-start pt-6">
+          <input type="checkbox" checked={!!d.exit_on_choch} onChange={(e) => setD({ ...d, exit_on_choch: e.target.checked })} />
+          Exit on a confirmed change of direction</label>
+      </div>
+      {err && <Banner tone="red">{err}</Banner>}
+      <div className="flex items-center gap-3">
+        <button className="primary" disabled={disabled} onClick={() => save({ ...d, enabled: s.enabled })}>Save settings</button>
+        {ok && <span className="text-emerald-400">Saved.</span>}
+      </div>
+    </div>
+  );
+}
+
+export default function Trading() {
+  const { data, loading, error, reload } = useApi<any>("/api/exec", 15_000);
+  const token = useToken();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState("");
+
+  async function act(f: () => Promise<any>, done?: string) {
+    setMsg(null);
+    try { await f(); if (done) setMsg(done); reload(); } catch (e) { setMsg(String(e)); }
+  }
+
+  const s = data?.settings, st = data?.state, acc = data?.account;
+  const working = (data?.trades ?? []).filter((t: any) => ["sending", "pending", "open"].includes(t.status));
+  const history = (data?.trades ?? []).filter((t: any) => !["sending", "pending", "open"].includes(t.status));
+  const live = acc && !acc.demo;
+
+  return (
+    <div className="space-y-4">
+      <State loading={loading} error={error} />
+      {!token && <Banner>Set your API token on the Settings page to change anything here.</Banner>}
+      {msg && <Banner tone={msg.startsWith("Error") || msg.includes("HTTP") ? "red" : "amber"}>{msg}</Banner>}
+      {data && (
+        <>
+          {data.bridge_error && <Banner tone="red">MT5 bridge: {data.bridge_error}</Banner>}
+          {st.killed && <Banner tone="red">Kill switch engaged {wat(st.killed_at)}. No new orders are sent until you resume.</Banner>}
+          {live && !st.live_armed && <Banner tone="red">This MT5 login is a real-money account. Orders are blocked until you arm live trading below.</Banner>}
+
+          <div className="grid gap-4 md:grid-cols-4">
+            <Stat label="Auto-execution" value={st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off"}
+              tone={st.killed ? "text-rose-400" : s.enabled ? "text-emerald-400" : "text-zinc-400"} />
+            <Stat label="Account" value={acc ? `${acc.demo ? "Demo" : "LIVE"} · ${acc.server}` : "not connected"} tone={live ? "text-rose-400" : undefined} />
+            <Stat label="Balance / equity" value={acc ? `${acc.balance.toFixed(2)} / ${acc.equity.toFixed(2)} ${acc.currency}` : "—"} />
+            <Stat label="Bridge" value={acc ? `${acc.trading_enabled_on_bridge ? "trading on" : "trading off"}, Algo Trading ${acc.algo_trading_on ? "on" : "off"}` : "—"}
+              tone={acc && acc.trading_enabled_on_bridge && acc.algo_trading_on ? "text-emerald-400" : "text-amber-300"} />
+          </div>
+
+          <Card title="Controls">
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              {s.enabled
+                ? <button className="secondary" disabled={!token} onClick={() => act(() => send("PUT", "/api/exec/settings", { enabled: false }), "Auto-execution switched off. Open trades are still managed.")}>Switch auto-execution off</button>
+                : <button className="primary" disabled={!token} onClick={() => act(() => send("PUT", "/api/exec/settings", { enabled: true }), "Auto-execution switched on.")}>Switch auto-execution on</button>}
+              {st.killed
+                ? <button className="secondary" disabled={!token} onClick={() => act(() => post("/api/exec/resume"), "Kill switch released.")}>Resume</button>
+                : <button className="danger !border-rose-500 !bg-rose-600 !px-5 !py-2 font-semibold !text-white hover:!bg-rose-500" disabled={!token}
+                    onClick={() => { if (window.confirm("Kill switch: cancel every pending order and close every open position the platform opened, and stop new orders?")) act(() => post("/api/exec/kill"), "Kill switch engaged."); }}>
+                    KILL SWITCH: close all and stop</button>}
+            </div>
+            <p className="mt-3 text-xs text-zinc-500">Only published signals from the hourly scan are executed (not manual scans), never from simulated data, always with a stop-loss. Trades you place yourself in MT5 are never touched.</p>
+          </Card>
+
+          <Card title="Live (real-money) trading">
+            {st.live_armed ? (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <Pill tone="red">ARMED {wat(st.live_armed_at)}</Pill>
+                <button className="secondary" disabled={!token} onClick={() => act(() => post("/api/exec/live", { arm: false }), "Live trading disarmed.")}>Disarm live trading</button>
+              </div>
+            ) : (
+              <div className="space-y-2 text-sm">
+                <p className="text-zinc-300">Demo accounts trade automatically once execution is on. A real-money account also needs two things: <b>MT5_ALLOW_LIVE=yes</b> in <code>mt5bridge/.env</code> on your PC, and arming here.</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input className="w-64" placeholder={`type ${data.live_confirmation}`} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+                  <button className="danger" disabled={!token || confirm !== data.live_confirmation}
+                    onClick={() => act(() => post("/api/exec/live", { arm: true, confirmation: confirm }), "Live trading armed.")}>Arm live trading</button>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card title="Open trades and orders">
+            {!working.length ? <p className="text-sm text-zinc-500">None.</p> : (
+              <Table head={["Symbol", "Side", "Status", "Lots", "Entry", "Stop", "TP", "Risk", "Opened", "Breakeven"]}>
+                {working.map((t: any) => (
+                  <tr key={t.id}><td>{t.symbol}</td><td>{t.direction}</td><td><Pill tone={t.status === "open" ? "green" : "blue"}>{t.status}</Pill>{t.account === "live" && <Pill tone="red">live</Pill>}</td>
+                    <td>{t.volume ?? "—"}</td><td>{t.entry}</td><td>{t.current_stop ?? t.stop}</td><td>{t.tp ?? "—"}</td><td>{t.risk_money ?? "—"}</td>
+                    <td>{t.opened_at ? wat(t.opened_at) : "—"}</td><td>{t.breakeven_at ? "moved" : "—"}</td></tr>
+                ))}
+              </Table>
+            )}
+          </Card>
+
+          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} onSaved={reload} disabled={!token} />}</Card>
+
+          <Card title="Closed and refused">
+            {!history.length ? <p className="text-sm text-zinc-500">None yet.</p> : (
+              <Table head={["Symbol", "Side", "Status", "Entry", "Exit", "P/L", "Reason", "Closed"]}>
+                {history.map((t: any) => (
+                  <tr key={t.id}><td>{t.symbol}</td><td>{t.direction}</td><td><Pill tone={t.status === "closed" ? "zinc" : "amber"}>{t.status}</Pill></td>
+                    <td>{t.entry}</td><td>{t.exit_price ?? "—"}</td>
+                    <td className={t.profit > 0 ? "text-emerald-400" : t.profit < 0 ? "text-rose-400" : ""}>{t.profit ?? "—"}</td>
+                    <td className="!whitespace-normal">{t.close_reason ?? t.error ?? ""}</td><td>{t.closed_at ? wat(t.closed_at) : "—"}</td></tr>
+                ))}
+              </Table>
+            )}
+          </Card>
+
+          <Card title="Audit log">
+            <Table head={["Time (WAT)", "Action", "Symbol", "Details"]}>
+              {data.log.map((l: any, i: number) => (
+                <tr key={i}><td>{wat(l.at)}</td><td><Pill tone={l.ok ? "zinc" : "red"}>{l.action}</Pill></td><td>{l.symbol ?? ""}</td>
+                  <td className="!whitespace-normal">{l.message}</td></tr>
+              ))}
+            </Table>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

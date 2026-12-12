@@ -11,6 +11,7 @@ from .data import sentiment
 from .data.service import MarketData
 from .db.models import make_session_factory
 from .engine import sessions
+from .execution import BridgeTrader, Executor
 from .engine.ai import AIAnalyst
 from .engine.monitor import run_monitor
 from .engine.scanner import Scanner
@@ -32,6 +33,8 @@ class Runtime:
         self.news = NewsService(self.sf, include_media=s.news_media_feeds, ai=self.ai,
                                 disabled=s.news_disabled_feeds)
         self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai, self.news)
+        self.trader = BridgeTrader(s.mt5_bridge_url, s.mt5_bridge_token)
+        self.executor = Executor(self.sf, self.trader, self.md, self.notifier, s.timezone)
         self.sentiment: dict = {}
         self._sentiment_at: datetime | None = None
 
@@ -39,10 +42,14 @@ class Runtime:
         """Hourly job. Full scan in active sessions; crypto-only outside them."""
         now = now or datetime.now(timezone.utc)
         if sessions.active_sessions(now):
-            return await self.scanner.run(now)
-        crypto = {s for s, i in INSTRUMENTS.items() if i.trades_24_7}
-        log.info("off-session: setups for crypto only; other instruments analysed for display")
-        return await self.scanner.run(now, setup_symbols=crypto)
+            res = await self.scanner.run(now)
+        else:
+            crypto = {s for s, i in INSTRUMENTS.items() if i.trades_24_7}
+            log.info("off-session: setups for crypto only; other instruments analysed for display")
+            res = await self.scanner.run(now, setup_symbols=crypto)
+        if res.get("published"):
+            res["executions"] = await self.executor.on_published(res["published"], now)
+        return res
 
     async def monitor(self) -> list[dict]:
         risk_amt = self.settings.account_balance * self.settings.risk_per_trade_pct / 100
@@ -57,3 +64,4 @@ class Runtime:
 
     async def aclose(self) -> None:
         await self.md.aclose()
+        await self.trader.aclose()

@@ -1,8 +1,9 @@
 # MT5 data bridge
 
-Feeds forex, metals and index prices from a MetaTrader 5 terminal to the backend. It is read-only:
-it uses the official `MetaTrader5` Python package to read candles and bid/ask, and has no code that
-places orders.
+Feeds forex, metals and index prices from a MetaTrader 5 terminal to the backend, using the official
+`MetaTrader5` Python package. It can also place and manage orders for auto-trading, but only when
+`MT5_TRADING=on` is set, and only on demo logins unless `MT5_ALLOW_LIVE=yes` is also set. See
+[docs/AUTO_TRADING.md](../docs/AUTO_TRADING.md).
 
 **Status:** connected to a real Exness MT5 demo terminal (Exness-MT5Trial9) on Dec 12, 2026: login,
 symbol mapping and quotes worked. That run exposed a weekend server-time bug, fixed in the next

@@ -1,0 +1,490 @@
+"""Automatic execution of published signals through the MT5 bridge, and management of open trades.
+
+Off by default. Safeguards, in order of evaluation for a new signal:
+  1. Execution switched on in Settings, and the kill switch not engaged.
+  2. Only real, published signals: no simulated data, score >= min_score, still pending,
+     created within the last `max_signal_age_min` minutes, never executed before.
+  3. Demo accounts only, unless live trading has been armed (typed confirmation). The bridge
+     separately refuses real-money accounts unless MT5_ALLOW_LIVE=yes is set on the bridge PC.
+  4. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
+  5. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
+     away from the planned entry.
+Open trades are managed every minute: breakeven at +N R, exit on a confirmed change of
+direction (a CHOCH against the trade on a closed candle of `exit_tf`), cancel unfilled limit
+orders at the signal's expiry. Every step is written to the audit log (exec_log).
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import httpx
+import pandas as pd
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from .analysis import structure
+from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
+from .instruments import INSTRUMENTS
+
+log = logging.getLogger(__name__)
+LIVE_CONFIRMATION = "TRADE REAL MONEY"
+WORKING = ("sending", "pending", "open")
+
+
+class ExecSettings(BaseModel):
+    enabled: bool = False
+    min_score: float = Field(75, ge=0, le=100)
+    risk_pct: float = Field(1.0, gt=0, le=2.0)
+    max_trades_per_day: int = Field(2, ge=1, le=10)
+    max_open_trades: int = Field(2, ge=1, le=10)
+    daily_loss_pct: float = Field(2.0, gt=0, le=10)
+    take_profit: str = Field("tp2", pattern="^(tp1|tp2|tp3)$")
+    breakeven_at_r: float = Field(1.0, ge=0, le=5)          # 0 = off
+    breakeven_buffer_pips: float = Field(0.0, ge=0, le=50)  # added on top of the spread
+    exit_on_choch: bool = True
+    exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
+    max_signal_age_min: int = Field(20, ge=1, le=240)
+    max_entry_drift_r: float = Field(0.25, ge=0, le=1)
+    model_config = {"extra": "forbid"}
+
+
+class BridgeError(Exception):
+    pass
+
+
+class BridgeTrader:
+    def __init__(self, url: str | None, token: str | None):
+        self.url = url.rstrip("/") if url else None
+        self.client = httpx.AsyncClient(timeout=30, headers={"X-Bridge-Token": token or ""}) if url else None
+
+    @property
+    def configured(self) -> bool:
+        return self.client is not None
+
+    async def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        if not self.client:
+            raise BridgeError("MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)")
+        try:
+            r = await self.client.request(method, f"{self.url}/trade{path}", json=body)
+        except httpx.HTTPError as exc:
+            raise BridgeError(f"MT5 bridge unreachable: {exc}") from exc
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            raise BridgeError(f"bridge HTTP {r.status_code}: {str(detail)[:300]}")
+        return r.json()
+
+    async def account(self) -> dict: return await self._call("GET", "/account")
+    async def positions(self) -> dict: return await self._call("GET", "/positions")
+    async def closed(self, ticket: int) -> dict: return await self._call("GET", f"/closed/{ticket}")
+    async def order(self, body: dict) -> dict: return await self._call("POST", "/order", body)
+    async def modify(self, ticket: int, sl: float) -> dict: return await self._call("POST", f"/positions/{ticket}/modify", {"sl": sl})
+    async def close(self, ticket: int) -> dict: return await self._call("POST", f"/positions/{ticket}/close")
+    async def cancel(self, ticket: int) -> dict: return await self._call("POST", f"/orders/{ticket}/cancel")
+
+    async def aclose(self) -> None:
+        if self.client:
+            await self.client.aclose()
+
+
+def _utc(d: datetime | None) -> datetime | None:
+    return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+
+
+class Executor:
+    def __init__(self, sf, trader: BridgeTrader, md=None, notifier=None, tz: str = "Africa/Lagos"):
+        self.sf, self.trader, self.md, self.notifier = sf, trader, md, notifier
+        self.tz = ZoneInfo(tz)
+        self._checked: dict[int, int] = {}
+        self._why: str | None = None          # reason given to closes found during a kill   # trade id -> last exit_tf candle checked for a CHOCH
+
+    # ------------------------------------------------------------ state & audit
+    def state(self, db) -> ExecState:
+        st = db.get(ExecState, 1)
+        if st is None:
+            st = ExecState(id=1, settings=ExecSettings().model_dump())
+            db.add(st)
+            db.flush()
+        return st
+
+    def settings(self) -> ExecSettings:
+        with self.sf() as db:
+            st = self.state(db)
+            db.commit()
+            return ExecSettings.model_validate({**ExecSettings().model_dump(), **(st.settings or {})})
+
+    def audit(self, action: str, message: str, ok: bool = True, symbol=None, signal_id=None, trade_id=None, **detail):
+        with self.sf() as db:
+            db.add(ExecLog(action=action, ok=ok, symbol=symbol, signal_id=signal_id, trade_id=trade_id,
+                           message=message, detail=detail))
+            db.commit()
+        (log.info if ok else log.warning)("exec %s %s: %s", action, symbol or "", message)
+
+    async def _notify(self, text: str) -> None:
+        if self.notifier is not None and getattr(self.notifier, "telegram_enabled", False):
+            try:
+                await self.notifier.send_telegram(text)
+            except Exception:   # never let a notification failure affect trading
+                log.exception("telegram notify failed")
+
+    def _day_start(self, now: datetime) -> datetime:
+        local = now.astimezone(self.tz)
+        return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+    # ------------------------------------------------------------ new signals
+    async def on_published(self, published: list[dict], now: datetime | None = None) -> list[dict]:
+        cfg = self.settings()
+        if not cfg.enabled or not published:
+            return []
+        out = []
+        for p in published:
+            if p.get("signal_id"):
+                out.append(await self.execute(p["signal_id"], now))
+        return out
+
+    async def execute(self, signal_id: int, now: datetime | None = None) -> dict:
+        now = now or datetime.now(timezone.utc)
+        cfg = self.settings()
+
+        def skip(reason: str, ok: bool = True, **kw) -> dict:
+            self.audit("skip", reason, ok=ok, symbol=kw.pop("symbol", None), signal_id=signal_id, **kw)
+            return {"signal_id": signal_id, "status": "skipped", "reason": reason}
+
+        with self.sf() as db:
+            st = self.state(db)
+            killed, armed = st.killed, st.live_armed
+            sig = db.get(Signal, signal_id)
+            if sig is None:
+                return skip("signal not found", ok=False)
+            sym = sig.symbol
+            if db.scalar(select(AutoTrade.id).where(AutoTrade.signal_id == signal_id)):
+                return {"signal_id": signal_id, "status": "skipped", "reason": "already executed"}
+            data = {c: getattr(sig, c) for c in ("direction", "order_type", "entry", "stop", "tp1", "tp2", "tp3",
+                                                 "score", "status", "simulated", "created_at", "expires_at")}
+            day = self._day_start(now)
+            today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
+                                                       AutoTrade.status.notin_(("rejected",)))).all()
+            working = db.scalars(select(AutoTrade).where(AutoTrade.status.in_(WORKING))).all()
+            realised = sum(t.profit or 0 for t in db.scalars(select(AutoTrade).where(AutoTrade.closed_at >= day)).all())
+            db.commit()
+
+        if not cfg.enabled:
+            return skip("auto-execution is switched off", symbol=sym)
+        if killed:
+            return skip("kill switch is engaged", symbol=sym)
+        if data["simulated"]:
+            return skip("signal came from simulated data; never executed", ok=False, symbol=sym)
+        if data["status"] != "pending":
+            return skip(f"signal is {data['status']}, not pending", symbol=sym)
+        if data["score"] < cfg.min_score:
+            return skip(f"score {data['score']} below the execution minimum {cfg.min_score}", symbol=sym)
+        age = now - _utc(data["created_at"])
+        if age > timedelta(minutes=cfg.max_signal_age_min):
+            return skip(f"signal is {int(age.total_seconds() // 60)} min old (max {cfg.max_signal_age_min})", symbol=sym)
+        if _utc(data["expires_at"]) <= now:
+            return skip("signal has expired", symbol=sym)
+        if not data["stop"]:
+            return skip("signal has no stop-loss; never executed", ok=False, symbol=sym)
+        if len(today) >= cfg.max_trades_per_day:
+            return skip(f"daily trade limit reached ({cfg.max_trades_per_day})", symbol=sym)
+        if len(working) >= cfg.max_open_trades:
+            return skip(f"open trade limit reached ({cfg.max_open_trades})", symbol=sym)
+        if any(t.symbol == sym for t in working):
+            return skip(f"already have a working {sym} trade", symbol=sym)
+
+        try:
+            acc = await self.trader.account()
+            live_pos = (await self.trader.positions())["positions"]
+        except BridgeError as exc:
+            return skip(f"bridge unavailable: {exc}", ok=False, symbol=sym)
+        if not acc.get("demo") and not armed:
+            return skip("account is real-money and live trading is not armed", ok=False, symbol=sym)
+        if not acc.get("trading_enabled_on_bridge"):
+            return skip("trading is switched off on the bridge (MT5_TRADING=on in mt5bridge/.env)", ok=False, symbol=sym)
+        floating = sum(p["profit"] + p.get("swap", 0) for p in live_pos)
+        limit = acc["balance"] * cfg.daily_loss_pct / 100
+        if realised + floating <= -limit:
+            return skip(f"daily loss limit reached ({realised + floating:.2f} vs -{limit:.2f})", symbol=sym)
+
+        d = data
+        sign = 1 if d["direction"] == "BUY" else -1
+        risk_dist = abs(d["entry"] - d["stop"])
+        tp = d[cfg.take_profit]
+        kind = "limit" if d["order_type"] == "limit" else "market"
+        inst = INSTRUMENTS.get(sym)
+        if kind == "market" and self.md is not None and inst is not None:
+            try:
+                q = await self.md.quote(inst)
+                px = q.ask if sign > 0 else q.bid
+                drift = (px - d["entry"]) * sign / risk_dist if risk_dist else 0
+                if drift > cfg.max_entry_drift_r:
+                    return skip(f"price already {drift:.2f}R past the planned entry (max {cfg.max_entry_drift_r}R)", symbol=sym)
+                if (px - d["stop"]) * sign <= 0:
+                    return skip("price is already beyond the stop-loss", symbol=sym)
+            except Exception as exc:
+                return skip(f"no fresh quote: {exc}", ok=False, symbol=sym)
+
+        risk_money = round(acc["balance"] * cfg.risk_pct / 100, 2)
+        client_id = f"s{signal_id}"
+        with self.sf() as db:
+            t = AutoTrade(signal_id=signal_id, client_id=client_id, created_at=now, symbol=sym, direction=d["direction"], kind=kind,
+                          account="demo" if acc.get("demo") else "live", entry=d["entry"], stop=d["stop"],
+                          current_stop=d["stop"], tp=tp, risk_money=risk_money, expires_at=d["expires_at"])
+            db.add(t)
+            db.commit()
+            tid = t.id
+        body = {"symbol": sym, "side": d["direction"], "kind": kind, "sl": d["stop"], "tp": tp,
+                "risk_money": risk_money, "client_id": client_id}
+        if kind == "limit":
+            body["price"] = d["entry"]
+        try:
+            res = await self.trader.order(body)
+        except BridgeError as exc:
+            with self.sf() as db:
+                t = db.get(AutoTrade, tid)
+                t.status, t.error = "rejected", str(exc)
+                db.commit()
+            self.audit("order_rejected", str(exc), ok=False, symbol=sym, signal_id=signal_id, trade_id=tid, request=body)
+            await self._notify(f"⚠️ Auto-trade {sym} {d['direction']} was refused: {exc}")
+            return {"signal_id": signal_id, "status": "rejected", "reason": str(exc)}
+        with self.sf() as db:
+            t = db.get(AutoTrade, tid)
+            t.volume = res.get("volume")
+            t.risk_money = res.get("risk_money") or risk_money
+            if kind == "market":
+                t.status, t.position_ticket, t.opened_at = "open", res.get("position") or res.get("order"), now
+                t.entry = res.get("price") or t.entry
+                self._journal_open(db, t)
+            else:
+                t.status, t.order_ticket = "pending", res.get("order")
+            db.commit()
+            vol, entry, status = t.volume, t.entry, t.status
+        self.audit("order_placed", f"{kind} {d['direction']} {vol} lots at {entry}, SL {d['stop']}, TP {tp}",
+                   symbol=sym, signal_id=signal_id, trade_id=tid, response=res, account=acc.get("server"),
+                   demo=acc.get("demo"))
+        await self._notify(f"🤖 Auto-trade {'(DEMO) ' if acc.get('demo') else '(LIVE) '}{sym} {d['direction']} "
+                           f"{kind}: {vol} lots at {entry}, SL {d['stop']}, TP {tp}, risk {t.risk_money}")
+        return {"signal_id": signal_id, "status": status, "trade_id": tid}
+
+    def _journal_open(self, db, t: AutoTrade) -> None:
+        ex = ExecutedTrade(signal_id=t.signal_id, symbol=t.symbol, direction=t.direction, opened_at=t.opened_at,
+                           entry=t.entry, stop=t.stop, lots=t.volume or 0,
+                           notes=f"Auto-executed on MT5 {t.account} account, ticket {t.position_ticket}")
+        db.add(ex)
+        db.flush()
+        t.executed_id = ex.id
+
+    # ------------------------------------------------------------ management
+    async def manage(self, now: datetime | None = None) -> list[dict]:
+        """Every minute: track fills and closes, cancel expired orders, breakeven, change-of-direction exits."""
+        now = now or datetime.now(timezone.utc)
+        with self.sf() as db:
+            trades = db.scalars(select(AutoTrade).where(AutoTrade.status.in_(("pending", "open")))).all()
+            ids = [t.id for t in trades]
+            db.commit()
+        if not ids:
+            return []
+        cfg = self.settings()
+        try:
+            book = await self.trader.positions()
+        except BridgeError as exc:
+            self.audit("manage_failed", f"cannot read positions: {exc}", ok=False)
+            return []
+        pos_by_comment = {p["comment"]: p for p in book["positions"]}
+        pos_by_ticket = {p["ticket"]: p for p in book["positions"]}
+        orders = {o["ticket"]: o for o in book["orders"]}
+        events = []
+        for tid in ids:
+            with self.sf() as db:
+                t = db.get(AutoTrade, tid)
+                snap = {c: getattr(t, c) for c in ("status", "client_id", "order_ticket", "position_ticket", "symbol",
+                                                   "direction", "entry", "stop", "current_stop", "expires_at",
+                                                   "opened_at", "breakeven_at", "signal_id")}
+                db.commit()
+            try:
+                if snap["status"] == "pending":
+                    ev = await self._manage_pending(tid, snap, orders, pos_by_comment, now)
+                else:
+                    pos = pos_by_ticket.get(snap["position_ticket"]) or pos_by_comment.get(f"ti:{snap['client_id']}")
+                    ev = await self._manage_open(tid, snap, pos, cfg, now)
+            except BridgeError as exc:
+                self.audit("manage_failed", str(exc), ok=False, symbol=snap["symbol"], trade_id=tid)
+                ev = None
+            if ev:
+                events.append(ev)
+        return events
+
+    async def _manage_pending(self, tid, s, orders, pos_by_comment, now):
+        pos = pos_by_comment.get(f"ti:{s['client_id']}")
+        if pos:   # the limit filled
+            with self.sf() as db:
+                t = db.get(AutoTrade, tid)
+                t.status, t.position_ticket, t.entry, t.volume = "open", pos["ticket"], pos["price_open"], pos["volume"]
+                t.opened_at = datetime.fromisoformat(pos["opened"]) if pos.get("opened") else now
+                self._journal_open(db, t)
+                db.commit()
+            self.audit("filled", f"limit filled at {pos['price_open']}", symbol=s["symbol"], trade_id=tid,
+                       signal_id=s["signal_id"])
+            return {"trade_id": tid, "event": "filled"}
+        if s["order_ticket"] not in orders:
+            self._set(tid, status="cancelled", closed_at=now, close_reason="order no longer in MT5 (removed outside the platform)")
+            self.audit("order_gone", "pending order disappeared from MT5", ok=False, symbol=s["symbol"], trade_id=tid)
+            return {"trade_id": tid, "event": "cancelled"}
+        if s["expires_at"] and _utc(s["expires_at"]) <= now:
+            await self.trader.cancel(s["order_ticket"])
+            self._set(tid, status="expired", closed_at=now, close_reason="signal expired before the limit filled")
+            self.audit("cancelled", "limit order cancelled at signal expiry", symbol=s["symbol"], trade_id=tid)
+            return {"trade_id": tid, "event": "expired"}
+        return None
+
+    async def _manage_open(self, tid, s, pos, cfg: ExecSettings, now):
+        if pos is None:
+            return await self._record_close(tid, s, now)
+        sign = 1 if s["direction"] == "BUY" else -1
+        risk = abs(s["entry"] - s["stop"])
+        price = pos["price_current"]
+        # 1) change of direction
+        tf_s = {"M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
+        bucket = int(now.timestamp()) // tf_s     # check once per newly closed candle
+        if cfg.exit_on_choch and self.md is not None and s["opened_at"] and self._checked.get(tid) != bucket:
+            self._checked[tid] = bucket
+            reason = await self._direction_change(s, cfg.exit_tf)
+            if reason:
+                await self.trader.close(pos["ticket"])
+                self.audit("exit_choch", reason, symbol=s["symbol"], trade_id=tid, price=price)
+                await self._notify(f"↩️ Auto-trade {s['symbol']} closed early: {reason}")
+                return await self._record_close(tid, s, now, reason=reason)
+        # 2) breakeven
+        if cfg.breakeven_at_r > 0 and not s["breakeven_at"] and risk > 0:
+            r_now = (price - s["entry"]) * sign / risk
+            if r_now >= cfg.breakeven_at_r:
+                inst = INSTRUMENTS.get(s["symbol"])
+                pip = inst.pip_size if inst else 0.0
+                spread = 0.0
+                if self.md is not None and inst is not None:
+                    try:
+                        q = await self.md.quote(inst)
+                        spread = q.ask - q.bid
+                    except Exception:
+                        pass
+                new_sl = s["entry"] + sign * (spread + cfg.breakeven_buffer_pips * pip)
+                cur = pos.get("sl") or s["current_stop"]
+                if cur is None or (new_sl - cur) * sign > 0:
+                    await self.trader.modify(pos["ticket"], new_sl)
+                    self._set(tid, current_stop=new_sl, breakeven_at=now)
+                    self.audit("breakeven", f"stop moved to {new_sl:.6g} at +{r_now:.2f}R", symbol=s["symbol"], trade_id=tid)
+                    await self._notify(f"🛡 Auto-trade {s['symbol']}: stop moved to breakeven ({new_sl:.6g}).")
+                    return {"trade_id": tid, "event": "breakeven"}
+                self._set(tid, breakeven_at=now)
+        return None
+
+    async def _direction_change(self, s, tf: str) -> str | None:
+        inst = INSTRUMENTS.get(s["symbol"])
+        if inst is None:
+            return None
+        cs = await self.md.candles(inst, tf, 300)   # completed candles only
+        st = structure.analyse(cs.df)
+        against = "bearish" if s["direction"] == "BUY" else "bullish"
+        opened = _utc(s["opened_at"])
+        for e in reversed(st.events):
+            if e.kind == "CHOCH" and e.direction == against and pd.Timestamp(e.time).to_pydatetime() >= opened:
+                return f"{tf} CHOCH {against} at {e.level:.6g} (closed candle {e.time})"
+        return None
+
+    async def _record_close(self, tid, s, now, reason: str | None = None):
+        res = await self.trader.closed(s["position_ticket"]) if s["position_ticket"] else {"closed": False}
+        exit_px = res.get("exit_price")
+        reason = reason or self._why
+        if reason is None:
+            if exit_px is not None and s["current_stop"] is not None and abs(exit_px - s["current_stop"]) <= abs(s["entry"] - s["stop"]) * 0.1:
+                reason = "stop-loss" + (" (breakeven)" if s["breakeven_at"] else "")
+            else:
+                reason = "take-profit or closed in MT5"
+        closed_at = datetime.fromisoformat(res["closed_at"]) if res.get("closed_at") else now
+        with self.sf() as db:
+            t = db.get(AutoTrade, tid)
+            t.status, t.closed_at, t.exit_price, t.profit, t.close_reason = "closed", closed_at, exit_px, res.get("profit"), reason
+            if t.executed_id:
+                ex = db.get(ExecutedTrade, t.executed_id)
+                ex.closed_at, ex.exit_price, ex.pnl = closed_at, exit_px, res.get("profit")
+            db.commit()
+        self.audit("closed", f"{reason}; P/L {res.get('profit')}", symbol=s["symbol"], trade_id=tid, result=res)
+        return {"trade_id": tid, "event": "closed", "profit": res.get("profit")}
+
+    def _set(self, tid: int, **kw) -> None:
+        with self.sf() as db:
+            t = db.get(AutoTrade, tid)
+            for k, v in kw.items():
+                setattr(t, k, v)
+            db.commit()
+
+    # ------------------------------------------------------------ kill switch
+    async def kill(self, now: datetime | None = None) -> dict:
+        now = now or datetime.now(timezone.utc)
+        with self.sf() as db:
+            st = self.state(db)
+            st.killed, st.killed_at = True, now
+            db.commit()
+        self.audit("kill", "kill switch engaged: no new orders; closing platform trades")
+        closed, errors = [], []
+        try:
+            book = await self.trader.positions()
+        except BridgeError as exc:
+            self.audit("kill_failed", f"could not reach the bridge to close trades: {exc}", ok=False)
+            return {"killed": True, "closed": [], "errors": [str(exc)]}
+        for o in book["orders"]:
+            try:
+                await self.trader.cancel(o["ticket"])
+                closed.append(o["ticket"])
+            except BridgeError as exc:
+                errors.append(str(exc))
+        for p in book["positions"]:
+            try:
+                await self.trader.close(p["ticket"])
+                closed.append(p["ticket"])
+            except BridgeError as exc:
+                errors.append(str(exc))
+        with self.sf() as db:
+            for t in db.scalars(select(AutoTrade).where(AutoTrade.status == "pending")).all():
+                t.status, t.closed_at, t.close_reason = "cancelled", now, "kill switch"
+            db.commit()
+        self._why = "kill switch"
+        try:
+            await self.manage(now)   # records the closes with their P/L
+        finally:
+            self._why = None
+        self.audit("kill_done", f"cancelled/closed {len(closed)}; errors {len(errors)}", ok=not errors, errors=errors)
+        await self._notify(f"🛑 Kill switch: {len(closed)} orders/positions cancelled or closed.")
+        return {"killed": True, "closed": closed, "errors": errors}
+
+    def resume(self) -> None:
+        with self.sf() as db:
+            st = self.state(db)
+            st.killed, st.killed_at = False, None
+            db.commit()
+        self.audit("resume", "kill switch released")
+
+    def arm_live(self, arm: bool, confirmation: str | None, now: datetime | None = None) -> None:
+        if arm and (confirmation or "").strip() != LIVE_CONFIRMATION:
+            raise ValueError(f'type "{LIVE_CONFIRMATION}" to arm live trading')
+        with self.sf() as db:
+            st = self.state(db)
+            st.live_armed, st.live_armed_at = arm, (now or datetime.now(timezone.utc)) if arm else None
+            db.commit()
+        self.audit("live_armed" if arm else "live_disarmed",
+                   "live (real-money) execution armed" if arm else "live execution disarmed")
+
+    def update_settings(self, changes: dict) -> ExecSettings:
+        cur = self.settings().model_dump()
+        new = ExecSettings.model_validate({**cur, **changes})
+        with self.sf() as db:
+            self.state(db).settings = new.model_dump()
+            db.commit()
+        diff = {k: [cur[k], v] for k, v in new.model_dump().items() if cur.get(k) != v}
+        if diff:
+            self.audit("settings", "settings changed: " + ", ".join(f"{k} {a} -> {b}" for k, (a, b) in diff.items()), changes=diff)
+        return new
