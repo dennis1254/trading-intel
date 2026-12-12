@@ -190,3 +190,35 @@ def test_mt5_bridge_provider_maps_responses_and_errors():
         with pytest.raises(DataUnavailable, match="not offered"):
             await p.quote(get("USDTRY"))
     asyncio.run(go())
+
+
+def test_news_feed_fallback_url_and_disabled_feeds(monkeypatch):
+    import httpx
+    from app.data import news as newsmod
+
+    old = "<rss><channel><item><title>Old</title><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item></channel></rss>"
+
+    def handler(req: httpx.Request):
+        if req.url.path == "/primary.xml":
+            return httpx.Response(404)
+        return httpx.Response(200, text=old)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(newsmod.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    feeds = [Feed("Central bank", "https://x/primary.xml", True, ("USD",), fallbacks=("https://x/backup.xml",)),
+             Feed("Broken", "https://x/primary.xml", section="Forex")]
+    svc = newsmod.NewsService(session_factory=None, feeds=feeds)
+    asyncio.run(svc.refresh())
+    assert "Central bank" not in svc.errors                   # fallback URL worked
+    assert svc.errors["Broken Forex"] == "HTTP 404 from https://x/primary.xml"
+
+    names = {f.label for f in newsmod.NewsService(None, disabled=["myfxbook", "Investing.com Crypto"]).feeds}
+    assert "Investing.com Forex" in names and "Investing.com Crypto" not in names and "Myfxbook" not in names
+
+
+def test_parse_feed_accepts_plain_datetime_pubdate():
+    xml = "<rss><channel><item><title>EUR/USD rises</title><link>https://example.com/a</link>" \
+          "<pubDate>2026-12-12 17:00:00</pubDate></item></channel></rss>"
+    [it] = parse_feed(xml)
+    assert it["date"] == datetime(2026, 12, 12, 17, tzinfo=timezone.utc)

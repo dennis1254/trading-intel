@@ -80,6 +80,23 @@ commercial use. Licensed replacements for phase 2: Trading Economics (calendar w
 for headlines FinancialJuice, FXStreet or a news API with a commercial licence. Reuters and
 Bloomberg require enterprise contracts. No paywall or authentication is bypassed.
 
+News RSS feeds read (`backend/app/data/news.py`), all published by their owners for RSS readers:
+
+| Source | Feeds | Treated as |
+|---|---|---|
+| Federal Reserve | monetary-policy releases (falls back to all press releases), speeches and testimony | official |
+| ECB, Bank of England, Bank of Japan | press releases | official |
+| FXStreet, CoinDesk | news | media |
+| Investing.com | Forex, Economic indicators, Commodities, Crypto (`/rss/news_1`, `_95`, `_11`, `_301`) | media |
+| Myfxbook | latest forex news (`/rss/latest-forex-news`) | media |
+
+Media feeds can be turned off together (`NEWS_MEDIA_FEEDS=false`) or one by one
+(`NEWS_DISABLED_FEEDS=["Myfxbook"]`). Their RSS is offered for personal reading; check each
+publisher's terms before any commercial or redistributed use. Some publishers block automated
+readers from some networks; a blocked feed shows in the News page banner and is skipped, never
+worked around. ForexFactory publishes no news feed and forbids scraping its site, so only its
+calendar export (above) is used.
+
 ## Charting
 
 The dashboard embeds TradingView's free Advanced Chart widget (permitted embed; no private API).

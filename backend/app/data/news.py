@@ -36,20 +36,40 @@ UA = "TradingIntelligence/0.2 (+RSS reader)"
 
 @dataclass(frozen=True)
 class Feed:
-    name: str
+    name: str                      # source name shown in the dashboard (several sections can share one)
     url: str
     official: bool = False
     focus: tuple[str, ...] = ()   # currencies the source is primarily about
+    section: str = ""             # e.g. "Forex" for one of a publisher's several feeds
+    fallbacks: tuple[str, ...] = ()  # other official URLs for the same feed, tried in order
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} {self.section}".strip()
 
 
 FEEDS = [
-    Feed("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", True, ("USD",)),
+    # Fed URLs are from federalreserve.gov/feeds/feeds.htm. Monetary-policy releases first
+    # (FOMC statements, minutes); all press releases is the fallback.
+    Feed("Federal Reserve", "https://www.federalreserve.gov/feeds/press_monetary.xml", True, ("USD",),
+         fallbacks=("https://www.federalreserve.gov/feeds/press_all.xml",)),
+    Feed("Federal Reserve", "https://www.federalreserve.gov/feeds/speeches_and_testimony.xml", True, ("USD",),
+         section="speeches"),
     Feed("European Central Bank", "https://www.ecb.europa.eu/rss/press.html", True, ("EUR",)),
     Feed("Bank of England", "https://www.bankofengland.co.uk/rss/news", True, ("GBP",)),
     Feed("Bank of Japan", "https://www.boj.or.jp/en/rss/whatsnew.xml", True, ("JPY",)),
     # Optional media feeds (may be blocked from cloud IPs; enabled via NEWS_MEDIA_FEEDS=true).
     Feed("FXStreet", "https://www.fxstreet.com/rss/news"),
     Feed("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/", focus=("BTC", "ETH")),
+    # Investing.com and Myfxbook publish these RSS feeds for readers; the platform reads them
+    # as RSS only (no page scraping) and links every item back to the publisher.
+    Feed("Investing.com", "https://www.investing.com/rss/news_1.rss", section="Forex"),
+    Feed("Investing.com", "https://www.investing.com/rss/news_95.rss", section="Economic indicators"),
+    Feed("Investing.com", "https://www.investing.com/rss/news_11.rss", section="Commodities"),
+    Feed("Investing.com", "https://www.investing.com/rss/news_301.rss", section="Crypto", focus=("BTC", "ETH")),
+    Feed("Myfxbook", "https://www.myfxbook.com/rss/latest-forex-news"),
+    # ForexFactory publishes no news feed; its economic calendar comes in through its official
+    # weekly export (see data/calendar.py), not here.
 ]
 
 # --------------------------------------------------------------------- lexicons
@@ -224,9 +244,12 @@ def parse_feed(xml_text: str) -> list[dict]:
 
 # --------------------------------------------------------------------- service
 class NewsService:
-    def __init__(self, session_factory, include_media: bool = True, ai=None, feeds: list[Feed] | None = None):
+    def __init__(self, session_factory, include_media: bool = True, ai=None, feeds: list[Feed] | None = None,
+                 disabled: list[str] | None = None):
         self.sf = session_factory
-        self.feeds = feeds or [f for f in FEEDS if f.official or include_media]
+        off = {d.strip().lower() for d in (disabled or []) if d.strip()}
+        self.feeds = feeds or [f for f in FEEDS if (f.official or include_media)
+                               and f.name.lower() not in off and f.label.lower() not in off]
         self.ai = ai
         self._lock = asyncio.Lock()
         self.errors: dict[str, str] = {}
@@ -243,15 +266,23 @@ class NewsService:
         cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
         async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA}, follow_redirects=True) as c:
             for feed in self.feeds:
-                try:
-                    r = await c.get(feed.url)
-                    r.raise_for_status()
-                    items = parse_feed(r.text)
-                    self.errors.pop(feed.name, None)
-                except Exception as exc:
-                    self.errors[feed.name] = f"{type(exc).__name__}: {str(exc)[:120]}"
-                    log.warning("news feed %s failed: %s", feed.name, self.errors[feed.name])
+                items, err = None, ""
+                for url in (feed.url, *feed.fallbacks):
+                    try:
+                        r = await c.get(url)
+                        r.raise_for_status()
+                        items = parse_feed(r.text)
+                        break
+                    except Exception as exc:
+                        if isinstance(exc, httpx.HTTPStatusError):
+                            err = f"HTTP {exc.response.status_code} from {url}"
+                        else:
+                            err = f"{type(exc).__name__}: {str(exc)[:120]}"
+                if items is None:
+                    self.errors[feed.label] = err
+                    log.warning("news feed %s failed: %s", feed.label, err)
                     continue
+                self.errors.pop(feed.label, None)
                 for it in items:
                     if it["date"] < cutoff:
                         continue
