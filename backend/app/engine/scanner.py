@@ -23,6 +23,7 @@ from ..db.models import InstrumentSnapshot, ScanRun, Signal, SignalEvent
 from ..instruments import INSTRUMENTS, Instrument, fx_pairs
 from . import risk as risk_mod
 from . import sessions, strength
+from . import strategies as strategies_mod
 from .setups import Context, Setup, generate
 
 log = logging.getLogger(__name__)
@@ -183,7 +184,8 @@ class Scanner:
         st.frames.update({"W1": w1.df, "MN1": mn1.df, "M15": m15.df, "M5": m5.df,
                           "H4": resample(st.frames["H1"], "H4", "H1"), "M30": resample(m15.df, "M30", "M15")})
 
-    def _evaluate(self, st: InstState, report: dict, now: datetime, cfg: risk_mod.RiskConfig) -> tuple[dict, list[Setup]]:
+    def _evaluate(self, st: InstState, report: dict, now: datetime, cfg: risk_mod.RiskConfig,
+                  strategies=None) -> tuple[dict, list[Setup]]:
         inst = st.inst
         mtf = analyse_frames(st.frames)
         atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((st.frames["D1"]["high"] - st.frames["D1"]["low"]).mean())
@@ -200,7 +202,7 @@ class Scanner:
                       strength_diff=st.row.get("strength_diff"),
                       event_risk=self.calendar.risk_for(inst, now) if self.calendar.fetched_at else None,
                       cfg=cfg, simulated=st.simulated, news=news_ctx)
-        setups = generate(ctx, st.frames)
+        setups = generate(ctx, st.frames, strategies)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
                     "indicators": mtf.indicators, "setups": [s.to_dict() for s in setups],
                     "event_risk": ctx.event_risk, "news": news_ctx}
@@ -233,6 +235,7 @@ class Scanner:
                 log.exception("news refresh failed")
 
         cfg = risk_config(self.s)
+        active = strategies_mod.load_active(self.sf)
         insts = [INSTRUMENTS[s] for s in symbols] if symbols else list(INSTRUMENTS.values())
         states = {i.symbol: InstState(i) for i in insts}
         await asyncio.gather(*(self._stage1(st, now) for st in states.values()))
@@ -264,7 +267,7 @@ class Scanner:
             if st.status != "ok":
                 continue
             try:
-                analyses[st.inst.symbol], setups = self._evaluate(st, report, now, cfg)
+                analyses[st.inst.symbol], setups = self._evaluate(st, report, now, cfg, active)
             except Exception as exc:  # isolate per-instrument failures
                 log.exception("evaluation failed for %s", st.inst.symbol)
                 st.status = f"analysis_error: {exc}"[:200]

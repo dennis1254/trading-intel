@@ -14,11 +14,12 @@ from sqlalchemy import desc, select
 import asyncio
 import logging
 
-from ..db.models import BacktestRun, ExecutedTrade, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
 from ..engine import risk as risk_mod
 from ..engine import sessions
+from ..engine import strategies as strat
 from ..engine.scanner import risk_config
 from ..instruments import INSTRUMENTS, get as get_inst
 from ..runtime import Runtime
@@ -53,7 +54,7 @@ async def _errors_as_json(request, call_next):
         return JSONResponse({"detail": f"{type(exc).__name__}: {str(exc)[:300]}"}, status_code=500)
 
 
-app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["GET", "POST"],
+app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["GET", "POST", "PUT", "DELETE"],
                    allow_headers=["X-API-Token", "Content-Type"])
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
@@ -397,6 +398,134 @@ async def market_sentiment():
     return await rt.get_sentiment()
 
 
+# ------------------------------------------------------------------ strategies
+def _validate_strategy(definition: dict) -> strat.CustomStrategy:
+    from pydantic import ValidationError
+    try:
+        return strat.CustomStrategy.model_validate(definition)
+    except ValidationError as exc:
+        msgs = []
+        for e in exc.errors():
+            where = ".".join(str(x) for x in e["loc"] if not str(x).endswith("Cond"))
+            msgs.append(f"{where}: {e['msg']}" if where else e["msg"])
+        raise HTTPException(422, "; ".join(msgs[:8]))
+
+
+def _custom_out(r: CustomStrategyRow) -> dict:
+    try:
+        notes = strat.CustomStrategy.model_validate(r.definition).notes()
+        valid = True
+    except Exception:
+        notes, valid = ["This stored definition is no longer valid and is skipped."], False
+    return {"id": r.id, "name": r.name, "enabled": r.enabled, "valid": valid, "notes": notes,
+            "definition": r.definition, "updated_at": r.updated_at}
+
+
+@app.get("/api/strategies")
+def list_strategies():
+    with rt.sf() as db:
+        off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
+        rows = db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()
+        custom = [_custom_out(r) for r in rows]
+    return {"builtin": [{"key": k, "enabled": k not in off, **v} for k, v in strat.BUILTIN.items()],
+            "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
+            "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS)}
+
+
+class StrategyIn(BaseModel):
+    definition: dict
+    enabled: bool = True
+
+
+class EnabledIn(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/strategies/validate", dependencies=[Depends(require_token)])
+def validate_strategy(body: StrategyIn):
+    cs = _validate_strategy(body.definition)
+    return {"ok": True, "notes": cs.notes()}
+
+
+@app.post("/api/strategies", dependencies=[Depends(require_token)])
+def create_strategy(body: StrategyIn):
+    cs = _validate_strategy(body.definition)
+    with rt.sf() as db:
+        if db.scalar(select(CustomStrategyRow.id).where(CustomStrategyRow.name == cs.name)):
+            raise HTTPException(409, f"A strategy named '{cs.name}' already exists.")
+        r = CustomStrategyRow(name=cs.name, definition=cs.model_dump(by_alias=True), enabled=body.enabled)
+        db.add(r)
+        db.commit()
+        return _custom_out(r)
+
+
+@app.put("/api/strategies/custom/{sid}", dependencies=[Depends(require_token)])
+def update_strategy(sid: int, body: StrategyIn):
+    cs = _validate_strategy(body.definition)
+    with rt.sf() as db:
+        r = db.get(CustomStrategyRow, sid)
+        if not r:
+            raise HTTPException(404)
+        clash = db.scalar(select(CustomStrategyRow.id).where(CustomStrategyRow.name == cs.name, CustomStrategyRow.id != sid))
+        if clash:
+            raise HTTPException(409, f"A strategy named '{cs.name}' already exists.")
+        r.name, r.definition, r.enabled = cs.name, cs.model_dump(by_alias=True), body.enabled
+        db.commit()
+        return _custom_out(r)
+
+
+@app.put("/api/strategies/custom/{sid}/enabled", dependencies=[Depends(require_token)])
+def enable_strategy(sid: int, body: EnabledIn):
+    with rt.sf() as db:
+        r = db.get(CustomStrategyRow, sid)
+        if not r:
+            raise HTTPException(404)
+        r.enabled = body.enabled
+        db.commit()
+        return _custom_out(r)
+
+
+@app.delete("/api/strategies/custom/{sid}", dependencies=[Depends(require_token)])
+def delete_strategy(sid: int):
+    with rt.sf() as db:
+        r = db.get(CustomStrategyRow, sid)
+        if not r:
+            raise HTTPException(404)
+        db.delete(r)
+        db.commit()
+    return {"deleted": sid}
+
+
+@app.put("/api/strategies/builtin/{key}", dependencies=[Depends(require_token)])
+def toggle_builtin(key: str, body: EnabledIn):
+    if key not in strat.BUILTIN:
+        raise HTTPException(404)
+    with rt.sf() as db:
+        t = db.get(StrategyToggle, key) or StrategyToggle(key=key)
+        t.enabled = body.enabled
+        db.merge(t)
+        db.commit()
+    return {"key": key, "enabled": body.enabled}
+
+
+def _backtest_strategies(req) -> strat.StrategySet:
+    if req.builtins is None and req.custom_ids is None:
+        return strat.load_active(rt.sf)
+    bad = [k for k in (req.builtins or []) if k not in strat.BUILTIN]
+    if bad:
+        raise HTTPException(422, f"unknown built-in strategies: {', '.join(bad)}")
+    custom = []
+    with rt.sf() as db:
+        for sid in req.custom_ids or []:
+            r = db.get(CustomStrategyRow, sid)
+            if not r:
+                raise HTTPException(422, f"no custom strategy with id {sid}")
+            custom.append(_validate_strategy(r.definition))
+    if not (req.builtins or custom):
+        raise HTTPException(422, "choose at least one strategy")
+    return strat.StrategySet(list(req.builtins or []), custom)
+
+
 # ------------------------------------------------------------------ backtests
 class BacktestRequest(BaseModel):
     symbols: list[str]
@@ -405,6 +534,8 @@ class BacktestRequest(BaseModel):
     publish_min_score: float = 75
     step_hours: int = 1
     folds: int = 4
+    builtins: list[str] | None = None      # None = the strategies enabled now
+    custom_ids: list[int] | None = None
 
 
 async def _run_backtest(run_id: int, cfg: bt.BTConfig):
@@ -454,7 +585,7 @@ async def start_backtest(req: BacktestRequest):
     end = req.end if req.end.tzinfo else req.end.replace(tzinfo=timezone.utc)
     cfg = bt.BTConfig(symbols=[s.upper() for s in req.symbols], start=start, end=end,
                       publish_min_score=req.publish_min_score, step_hours=req.step_hours, folds=req.folds,
-                      risk=risk_config(rt.settings))
+                      risk=risk_config(rt.settings), strategies=_backtest_strategies(req).to_config())
     with rt.sf() as db:
         run = BacktestRun(config=req.model_dump(mode="json"))
         db.add(run)

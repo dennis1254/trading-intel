@@ -26,6 +26,7 @@ export function BacktestDetailView({ id }: { id: string }) {
       {s && (
         <>
           <h1 className="text-lg font-semibold">Backtest #{data.id}: {s.config.symbols.join(", ")} · {s.config.start.slice(0, 10)} → {s.config.end.slice(0, 10)} · publish ≥ {s.config.publish_min_score}</h1>
+          {s.config.strategies && <p className="text-sm text-zinc-400">Strategies: {s.config.strategies.join(", ")}</p>}
           <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
             <Stat label="Published setups" value={p.signals} /><Stat label="Filled" value={p.triggered} />
             <Stat label="Win rate" value={pct(p.win_rate)} /><Stat label="Profit factor" value={p.profit_factor ?? "-"} />
@@ -39,7 +40,7 @@ export function BacktestDetailView({ id }: { id: string }) {
             <Card title="By score band (all candidates)"><MetricsTable groups={s.by_score_band} /></Card>
             <Card title="By instrument"><MetricsTable groups={s.by_instrument} /></Card>
             <Card title="By session"><MetricsTable groups={s.by_session} /></Card>
-            <Card title="By setup type"><MetricsTable groups={s.by_setup} /></Card>
+            <Card title="By strategy"><MetricsTable groups={s.by_setup} /></Card>
             <Card title="By market condition"><MetricsTable groups={s.by_market_condition} /></Card>
           </div>
           <Card title="Walk-forward (out-of-sample)">

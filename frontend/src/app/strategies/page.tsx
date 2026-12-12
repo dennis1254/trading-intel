@@ -1,0 +1,126 @@
+"use client";
+import Link from "next/link";
+import { useState } from "react";
+import { useApi, useToken } from "@/lib/useApi";
+import { send } from "@/lib/api";
+import { Banner, Card, Pill, State, Table } from "@/components/ui";
+import { StrategyEditor } from "@/components/StrategyEditor";
+
+function Rule({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div><span className="text-zinc-500">{label}: </span>{children}</div>;
+}
+
+function describe(c: any): string {
+  const rel = (x: string) => (x === "with" ? "with the trade" : x === "against" ? "against the trade" : x);
+  const side = c.side ? ` (${c.side}s only)` : "";
+  switch (c.type) {
+    case "trend": return `${c.tf} structure ${rel(c.is)}${side}`;
+    case "ema_stack": return `${c.tf} EMA stack ${rel(c.is)}${side}`;
+    case "indicator": return `${c.tf} ${c.name.toUpperCase()} ${c.op} ${c.value}${side}`;
+    case "price_vs_ema": return `${c.tf} close ${c.is === "with" ? "on the trade side of" : c.is === "against" ? "on the other side of" : c.is} EMA${c.ema}${side}`;
+    case "event": return `${c.tf} ${c.kind} ${rel(c.is)} in the last ${c.within_bars} candles${side}`;
+    case "in_zone": return `Price inside a ${c.tf} ${c.zone === "any" ? "order block or FVG" : c.zone.replace("_", " ")} ${rel(c.is)}${side}`;
+    case "impulse": return `${c.tf} candle of ${c.min_atr}x ATR ${rel(c.is)} in the last ${c.within_bars} candles${side}`;
+    case "session": return `Session: ${c.in.join(", ")}${side}`;
+    default: return JSON.stringify(c);
+  }
+}
+
+export default function Strategies() {
+  const { data, loading, error, reload } = useApi<any>("/api/strategies", 60_000);
+  const token = useToken();
+  const [editing, setEditing] = useState<{ def: any; id?: number } | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function act(f: () => Promise<any>) {
+    setMsg(null);
+    try { await f(); reload(); } catch (e) { setMsg(String(e)); }
+  }
+
+  return (
+    <div className="space-y-4">
+      <State loading={loading} error={error} />
+      {!token && <Banner>Set your API token on the Settings page to add, edit or switch strategies on and off.</Banner>}
+      {msg && <Banner tone="red">{msg}</Banner>}
+      {data && (
+        <>
+          <Card title="Your strategies" right={!editing && <button className="primary" onClick={() => setEditing({ def: data.example })}>New strategy</button>}>
+            {editing && (
+              <div className="mb-4 rounded border border-sky-900 p-3">
+                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} onDone={() => { setEditing(null); reload(); }} />
+              </div>
+            )}
+            {!data.custom.length && !editing && <p className="text-sm text-zinc-500">No strategies of your own yet. Click New strategy: it opens with an example you can change.</p>}
+            <div className="space-y-3">
+              {data.custom.map((c: any) => {
+                const d = c.definition;
+                return (
+                  <div key={c.id} className="rounded border border-zinc-800 p-3 text-sm">
+                    <div className="mb-2 flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{c.name}</span>
+                      {c.enabled ? <Pill tone="green">on</Pill> : <Pill>off</Pill>}
+                      {!c.valid && <Pill tone="red">invalid</Pill>}
+                      <span className="ml-auto flex gap-2">
+                        <button className="secondary" onClick={() => act(() => send("PUT", `/api/strategies/custom/${c.id}/enabled`, { enabled: !c.enabled }))}>{c.enabled ? "Turn off" : "Turn on"}</button>
+                        <button className="secondary" onClick={() => setEditing({ def: d, id: c.id })}>Edit</button>
+                        <Link className="secondary rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800" href={`/backtests?custom=${c.id}`}>Backtest</Link>
+                        <button className="danger" onClick={() => { if (confirm(`Delete ${c.name}?`)) act(() => send("DELETE", `/api/strategies/custom/${c.id}`)); }}>Delete</button>
+                      </span>
+                    </div>
+                    {d.description && <p className="mb-2 text-zinc-400">{d.description}</p>}
+                    <div className="grid gap-1 md:grid-cols-2">
+                      <Rule label="Instruments">{d.symbols?.length ? d.symbols.join(", ") : "all"}</Rule>
+                      <Rule label="Direction">{({ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" } as any)[d.direction]}</Rule>
+                      <Rule label="Entry">{d.entry.type === "market" ? "at market" : d.entry.type === "zone" ? `limit at a ${d.entry.tf ?? d.entry_timeframe} ${d.entry.zone === "any" ? "order block / FVG" : d.entry.zone}` : `limit on a ${Math.round(d.entry.fraction * 100)}% retrace of a ${d.entry.min_atr}x ATR candle`} ({d.entry_timeframe})</Rule>
+                      <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>
+                      <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ") : "next real levels"}</Rule>
+                      <Rule label="Expires">{d.expiry_hours} h</Rule>
+                    </div>
+                    <ul className="mt-2 list-disc pl-5 text-zinc-300">{d.conditions.map((x: any, i: number) => <li key={i}>{describe(x)}</li>)}</ul>
+                    {c.notes.map((n: string) => <p key={n} className="mt-1 text-xs text-amber-400">{n}</p>)}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card title="Built-in strategies">
+            <div className="grid gap-3 lg:grid-cols-3">
+              {data.builtin.map((b: any) => (
+                <div key={b.key} className="space-y-2 rounded border border-zinc-800 p-3 text-sm">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium">{b.name}</span>{b.enabled ? <Pill tone="green">on</Pill> : <Pill>off</Pill>}
+                    <button className="secondary ml-auto !py-0.5" onClick={() => act(() => send("PUT", `/api/strategies/builtin/${b.key}`, { enabled: !b.enabled }))}>{b.enabled ? "Turn off" : "Turn on"}</button>
+                  </div>
+                  <p className="text-zinc-400">{b.summary}</p>
+                  <Rule label="Timeframe">{b.timeframe}</Rule>
+                  <div><span className="text-zinc-500">Requires:</span><ul className="list-disc pl-5">{b.requires.map((r: string) => <li key={r}>{r}</li>)}</ul></div>
+                  <Rule label="Entry">{b.entry}</Rule>
+                  <Rule label="Stop">{b.stop}</Rule>
+                  <Rule label="Targets">{b.targets}</Rule>
+                  <Rule label="Confirmation">{b.confirmation}</Rule>
+                  <Rule label="Invalidation">{b.invalidation}</Rule>
+                  <Rule label="Expiry">{b.expiry}</Rule>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card title="How every setup is scored (100 points)">
+              <Table head={["Part", "Points", "How"]}>
+                {data.engine.scoring.map((s: any) => <tr key={s.part}><td>{s.part}</td><td>{s.points}</td><td className="!whitespace-normal">{s.how}</td></tr>)}
+              </Table>
+              <p className="mt-2 text-sm text-zinc-400">{data.engine.classes}</p>
+              <p className="mt-1 text-sm text-zinc-400">{data.engine.publishing}</p>
+            </Card>
+            <Card title="Rules that apply to every strategy">
+              <p className="mb-2 text-sm text-zinc-300">{data.engine.bias}</p>
+              <ul className="list-disc space-y-1 pl-5 text-sm text-zinc-300">{data.engine.gates.map((g: string) => <li key={g}>{g}</li>)}</ul>
+            </Card>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

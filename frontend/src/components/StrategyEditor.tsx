@@ -1,0 +1,183 @@
+"use client";
+import { useState } from "react";
+import { post, send } from "@/lib/api";
+import { Banner } from "./ui";
+
+type Def = Record<string, any>;
+const TFS = ["W1", "D1", "H4", "H1", "M30", "M15", "M5"];
+const SESSIONS = ["Asian", "London", "New York", "London/New York", "Off-session"];
+
+const NEW_COND: Record<string, Def> = {
+  trend: { type: "trend", tf: "D1", is: "with" },
+  ema_stack: { type: "ema_stack", tf: "H4", is: "with" },
+  indicator: { type: "indicator", tf: "H1", name: "rsi", op: "<", value: 50 },
+  price_vs_ema: { type: "price_vs_ema", tf: "H1", ema: 50, is: "with" },
+  event: { type: "event", tf: "M15", kind: "CHOCH", within_bars: 8, is: "with" },
+  in_zone: { type: "in_zone", tf: "H1", zone: "any", is: "with" },
+  impulse: { type: "impulse", tf: "M15", min_atr: 2, within_bars: 6, is: "with" },
+  session: { type: "session", in: ["London", "New York", "London/New York"] },
+};
+
+const COND_LABEL: Record<string, string> = {
+  trend: "Market structure trend", ema_stack: "EMA stack (20/50/100/200)", indicator: "Indicator value",
+  price_vs_ema: "Price vs an EMA", event: "Recent BOS / CHOCH / sweep", in_zone: "Price inside an order block / FVG",
+  impulse: "Recent impulse (big) candle", session: "Trading session",
+};
+
+function Sel({ v, opts, on, labels }: { v: any; opts: (string | number)[]; on: (x: any) => void; labels?: Record<string, string> }) {
+  return (
+    <select value={v} onChange={(e) => on(typeof opts[0] === "number" ? Number(e.target.value) : e.target.value)}>
+      {opts.map((o) => <option key={o} value={o}>{labels?.[o] ?? o}</option>)}
+    </select>
+  );
+}
+
+function Num({ v, on, step = "any", w = "w-20" }: { v: number; on: (x: number) => void; step?: string; w?: string }) {
+  return <input type="number" step={step} className={w} value={v} onChange={(e) => on(Number(e.target.value))} />;
+}
+
+const REL = { with: "with the trade", against: "against the trade" };
+
+function CondRow({ c, set, del }: { c: Def; set: (c: Def) => void; del: () => void }) {
+  const u = (k: string) => (x: any) => set({ ...c, [k]: x });
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded border border-zinc-800 p-2 text-sm">
+      <Sel v={c.type} opts={Object.keys(NEW_COND)} labels={COND_LABEL} on={(t) => set({ ...NEW_COND[t], side: c.side })} />
+      {c.type !== "session" && <>on <Sel v={c.tf} opts={TFS} on={u("tf")} /></>}
+      {(c.type === "trend") && <>is <Sel v={c.is} opts={["with", "against", "bullish", "bearish", "ranging"]} labels={REL} on={u("is")} /></>}
+      {(c.type === "ema_stack") && <>is <Sel v={c.is} opts={["with", "against", "bullish", "bearish", "mixed"]} labels={REL} on={u("is")} /></>}
+      {c.type === "indicator" && <><Sel v={c.name} opts={["rsi", "adx", "atr_ratio", "macd_hist", "rel_volume"]} on={u("name")} />
+        <Sel v={c.op} opts={["<", "<=", ">", ">="]} on={u("op")} /><Num v={c.value} on={u("value")} /></>}
+      {c.type === "price_vs_ema" && <>close is <Sel v={c.is} opts={["with", "against", "above", "below"]}
+        labels={{ with: "on the trade side of", against: "on the other side of" }} on={u("is")} /> EMA <Sel v={c.ema} opts={[20, 50, 100, 200]} on={u("ema")} /></>}
+      {c.type === "event" && <><Sel v={c.kind} opts={["BOS", "CHOCH", "SWEEP"]} on={u("kind")} /> <Sel v={c.is} opts={["with", "against"]} labels={REL} on={u("is")} />
+        within the last <Num v={c.within_bars} on={u("within_bars")} step="1" w="w-16" /> candles</>}
+      {c.type === "in_zone" && <><Sel v={c.zone} opts={["any", "order_block", "fvg"]} on={u("zone")} /> <Sel v={c.is} opts={["with", "against"]} labels={REL} on={u("is")} /></>}
+      {c.type === "impulse" && <>range ≥ <Num v={c.min_atr} on={u("min_atr")} w="w-16" /> × ATR, <Sel v={c.is} opts={["with", "against"]} labels={REL} on={u("is")} />,
+        within <Num v={c.within_bars} on={u("within_bars")} step="1" w="w-16" /> candles</>}
+      {c.type === "session" && <>is one of {SESSIONS.map((s) => (
+        <label key={s} className="whitespace-nowrap"><input type="checkbox" checked={c.in.includes(s)}
+          onChange={(e) => set({ ...c, in: e.target.checked ? [...c.in, s] : c.in.filter((x: string) => x !== s) })} />{s}</label>
+      ))}</>}
+      <span className="ml-auto flex items-center gap-2">
+        applies to <Sel v={c.side ?? ""} opts={["", "buy", "sell"]} labels={{ "": "buys and sells", buy: "buys only", sell: "sells only" }}
+          on={(x) => { const n = { ...c }; if (x) n.side = x; else delete n.side; set(n); }} />
+        <button type="button" className="danger !px-2 !py-0.5" onClick={del}>Remove</button>
+      </span>
+    </div>
+  );
+}
+
+export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: number; onDone: () => void }) {
+  const [d, setD] = useState<Def>(() => structuredClone(initial));
+  const [mode, setMode] = useState<"form" | "json">("form");
+  const [json, setJson] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const u = (k: string) => (x: any) => setD({ ...d, [k]: x });
+  const ue = (k: string) => (x: any) => setD({ ...d, entry: { ...d.entry, [k]: x } });
+  const us = (k: string) => (x: any) => setD({ ...d, stop: { ...d.stop, [k]: x } });
+  const targets = d.targets ?? { type: "levels", values: [2, 3, 4] };
+
+  function current(): Def | null {
+    if (mode === "form") return d;
+    try { return JSON.parse(json); } catch (e) { setErr(`JSON: ${e}`); return null; }
+  }
+  function switchMode(m: "form" | "json") {
+    if (m === "json") setJson(JSON.stringify(d, null, 2));
+    else { try { setD(JSON.parse(json)); } catch (e) { setErr(`JSON: ${e}`); return; } }
+    setErr(null); setMode(m);
+  }
+  async function check() {
+    const def = current(); if (!def) return;
+    setErr(null);
+    try { const r = await post("/api/strategies/validate", { definition: def }); setNotes(["Valid.", ...r.notes]); }
+    catch (e) { setNotes([]); setErr(String(e)); }
+  }
+  async function save() {
+    const def = current(); if (!def) return;
+    setBusy(true); setErr(null);
+    try {
+      if (id) await send("PUT", `/api/strategies/custom/${id}`, { definition: def, enabled: true });
+      else await post("/api/strategies", { definition: def, enabled: true });
+      onDone();
+    } catch (e) { setErr(String(e)); } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="flex gap-2">
+        <button type="button" className={mode === "form" ? "primary" : "secondary"} onClick={() => switchMode("form")}>Form</button>
+        <button type="button" className={mode === "json" ? "primary" : "secondary"} onClick={() => switchMode("json")}>JSON</button>
+      </div>
+      {mode === "json" ? (
+        <textarea className="h-96 w-full" value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} />
+      ) : (
+        <>
+          <div className="grid gap-2 md:grid-cols-2">
+            <label className="flex flex-col gap-1">Name<input value={d.name} onChange={(e) => u("name")(e.target.value)} /></label>
+            <label className="flex flex-col gap-1">Instruments (empty = all)
+              <input placeholder="EURUSD, XAUUSD" value={(d.symbols ?? []).join(", ")}
+                onChange={(e) => u("symbols")(e.target.value.split(/[ ,]+/).filter(Boolean))} /></label>
+            <label className="flex flex-col gap-1 md:col-span-2">Description
+              <input value={d.description ?? ""} onChange={(e) => u("description")(e.target.value)} /></label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label>Direction <Sel v={d.direction ?? "with_bias"} opts={["with_bias", "both", "buy", "sell"]}
+              labels={{ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" }} on={u("direction")} /></label>
+            <label>Entry timeframe <Sel v={d.entry_timeframe ?? "H1"} opts={TFS} on={u("entry_timeframe")} /></label>
+            <label>Idea expires after <Num v={d.expiry_hours ?? 12} on={u("expiry_hours")} step="1" w="w-16" /> h</label>
+          </div>
+
+          <div>
+            <div className="mb-1 font-medium">Conditions (all must be true on closed candles)</div>
+            <div className="space-y-2">
+              {(d.conditions ?? []).map((c: Def, i: number) => (
+                <CondRow key={i} c={c} set={(n) => u("conditions")(d.conditions.map((x: Def, j: number) => (j === i ? n : x)))}
+                  del={() => u("conditions")(d.conditions.filter((_: Def, j: number) => j !== i))} />
+              ))}
+            </div>
+            <button type="button" className="secondary mt-2" onClick={() => u("conditions")([...(d.conditions ?? []), NEW_COND.trend])}>Add condition</button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="space-y-1 rounded border border-zinc-800 p-2">
+              <div className="font-medium">Entry</div>
+              <Sel v={d.entry?.type ?? "market"} opts={["market", "zone", "impulse_retrace"]}
+                labels={{ market: "At market when conditions pass", zone: "Limit at an order block / FVG", impulse_retrace: "Limit on a retrace of an impulse candle" }}
+                on={(t) => setD({ ...d, entry: { type: t }, stop: t === "zone" ? { type: "zone" } : t === "impulse_retrace" ? { type: "impulse" } : { type: "swing" } })} />
+              {d.entry?.type === "zone" && <div>Zone <Sel v={d.entry.zone ?? "any"} opts={["any", "order_block", "fvg"]} on={ue("zone")} />
+                within <Num v={d.entry.max_atr_distance ?? 1} on={ue("max_atr_distance")} w="w-16" /> × ATR</div>}
+              {d.entry?.type === "impulse_retrace" && <div className="space-y-1">
+                <div>Candle ≥ <Num v={d.entry.min_atr ?? 1.5} on={ue("min_atr")} w="w-16" /> × ATR in the last <Num v={d.entry.within_bars ?? 6} on={ue("within_bars")} step="1" w="w-14" /> candles</div>
+                <div>Retrace <Num v={d.entry.fraction ?? 0.5} on={ue("fraction")} w="w-16" /> of its range (0.5 = 50%)</div></div>}
+            </div>
+            <div className="space-y-1 rounded border border-zinc-800 p-2">
+              <div className="font-medium">Stop-loss (always required)</div>
+              <Sel v={d.stop?.type ?? "swing"} opts={["swing", "atr", ...(d.entry?.type === "zone" ? ["zone"] : []), ...(d.entry?.type === "impulse_retrace" ? ["impulse"] : [])]}
+                labels={{ swing: "Beyond the last swing", atr: "ATR multiple", zone: "Beyond the entry zone", impulse: "Beyond the impulse candle" }} on={(t) => u("stop")({ type: t })} />
+              {d.stop?.type === "atr" && <div><Num v={d.stop.multiple ?? 1.5} on={us("multiple")} w="w-16" /> × ATR</div>}
+            </div>
+            <div className="space-y-1 rounded border border-zinc-800 p-2">
+              <div className="font-medium">Take-profits</div>
+              <Sel v={targets.type} opts={["levels", "r_multiples"]} labels={{ levels: "Next real levels (recommended)", r_multiples: "Fixed R multiples" }}
+                on={(t) => u("targets")({ type: t, values: targets.values ?? [2, 3, 4] })} />
+              {targets.type === "r_multiples" && <div className="flex gap-1">{[0, 1, 2].map((i) => (
+                <Num key={i} v={targets.values?.[i] ?? 2 + i} w="w-14" on={(x) => u("targets")({ ...targets, values: [0, 1, 2].map((j) => (j === i ? x : targets.values?.[j] ?? 2 + j)) })} />
+              ))}</div>}
+            </div>
+          </div>
+        </>
+      )}
+      {err && <Banner tone="red">{err}</Banner>}
+      {notes.length > 0 && <div className="text-xs text-zinc-400">{notes.map((n) => <p key={n}>{n}</p>)}</div>}
+      <p className="text-xs text-zinc-500">Every idea from your strategy still passes the platform&apos;s gates (stop-loss, minimum R:R, spread, news, fresh live data) and the 100-point score; it is published only if it reaches the threshold.</p>
+      <div className="flex gap-2">
+        <button type="button" className="secondary" onClick={check}>Check</button>
+        <button type="button" className="primary" disabled={busy} onClick={save}>{id ? "Save changes" : "Save strategy"}</button>
+        <button type="button" className="secondary" onClick={onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}

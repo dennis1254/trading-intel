@@ -9,3 +9,7 @@
 input, select { @apply rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm; }
 button.primary { @apply rounded bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50; }
 a.link { @apply text-sky-400 hover:underline; }
+textarea { @apply rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-xs; }
+input[type="checkbox"] { @apply mr-1 align-middle; }
+button.secondary { @apply rounded border border-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50; }
+button.danger { @apply rounded border border-rose-800 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950 disabled:opacity-50; }

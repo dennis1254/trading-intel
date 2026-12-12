@@ -38,3 +38,11 @@ export const dirClass = (d?: string | null) =>
 
 export const wat = (iso?: string | null) =>
   iso ? new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) + " WAT" : "-";
+
+export async function send<T = any>(method: "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+  return api<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json", "X-API-Token": getToken() },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}

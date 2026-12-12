@@ -1,0 +1,496 @@
+"""Strategy catalogue: the rules of the built-in setups, and user-defined strategies.
+
+Built-in strategies are code (engine/setups.py); their rules are described here in plain
+language so the dashboard can show exactly what each one requires. A test checks that every
+built-in builder has a description.
+
+Custom strategies are JSON definitions validated by the models below. They are evaluated
+on the same multi-timeframe analysis as the built-ins (closed candles only), produce the
+same Setup objects, and then pass through the same hard gates (minimum R:R, no chasing,
+spread, event risk) and the same 100-point score and publish thresholds. A custom strategy
+can only decide *where* an idea exists; it cannot bypass risk rules or the score.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Annotated, Literal, Union
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+TIMEFRAMES = ("W1", "D1", "H4", "H1", "M30", "M15", "M5")
+BACKTEST_TIMEFRAMES = ("W1", "D1", "H4", "H1", "M15")
+TF = Literal["W1", "D1", "H4", "H1", "M30", "M15", "M5"]
+Rel = Literal["with", "against"]
+SESSIONS = ("Asian", "London", "New York", "London/New York", "Off-session")
+
+# ----------------------------------------------------------------- built-in rules
+BUILTIN = {
+    "sweep_mss": {
+        "name": "Liquidity sweep + market structure shift",
+        "timeframe": "M15 (bias from W1/D1/H4)",
+        "summary": "Price takes out liquidity, then shifts structure the other way. Enter on the retrace.",
+        "requires": [
+            "Higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "An M15 change of character (CHOCH) in the bias direction within the last 16 M15 candles.",
+            "A liquidity sweep in the same direction within the 24 candles before that CHOCH "
+            "(wick through a swing, close back inside).",
+        ],
+        "entry": "Limit order at the newest unmitigated M15 FVG or order block left by the displacement; "
+                 "if there is none, at the broken M15 structure level.",
+        "stop": "Beyond the sweep extreme, plus a buffer (10% of M15 ATR, at least 2x spread).",
+        "targets": "TP1-TP3 at the next real opposing levels with at least the minimum R:R; "
+                   "R-multiple projections only where no level exists (labelled as such).",
+        "confirmation": "Already confirmed by the sweep and CHOCH (status actionable).",
+        "invalidation": "M15 close beyond the sweep extreme.",
+        "expiry": "4 hours.",
+    },
+    "zone_pullback": {
+        "name": "Trend pullback to demand / supply",
+        "timeframe": "H1 zone, M15 confirmation",
+        "summary": "In an established trend, buy a pullback into demand (or sell a rally into supply).",
+        "requires": [
+            "Higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "An unmitigated H1 order block or FVG in the bias direction.",
+            "Price inside the zone or within 1x H1 ATR of it.",
+        ],
+        "entry": "Zone edge (top of demand, bottom of supply) as a limit; at market if price is inside "
+                 "the zone and confirmation has printed.",
+        "stop": "Beyond the far side of the zone plus a buffer.",
+        "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
+        "confirmation": "An M15 CHOCH in the trade direction inside the zone within the last 8 M15 candles. "
+                        "Without it the setup is 'pending confirmation' and is not published or traded.",
+        "invalidation": "H1 close beyond the far side of the zone.",
+        "expiry": "12 hours.",
+    },
+    "breakout_retest": {
+        "name": "Breakout and retest",
+        "timeframe": "H1",
+        "summary": "After a break of structure, trade the first retest of the broken level.",
+        "requires": [
+            "Higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "An H1 break of structure (BOS) in the bias direction within the last 10 H1 candles.",
+            "Price back at the broken level: between the level and 0.6x H1 ATR beyond it.",
+        ],
+        "entry": "Limit at the broken level.",
+        "stop": "Beyond the swing before the breakout plus a buffer.",
+        "targets": "Same as all setups.",
+        "confirmation": "Rejection candle or M15 CHOCH at the level. Until then it stays 'pending "
+                        "confirmation' and is not published or traded.",
+        "invalidation": "H1 close back beyond the pre-breakout swing.",
+        "expiry": "12 hours.",
+    },
+}
+
+ENGINE_RULES = {
+    "bias": "Bias is a weighted vote of MN1 (0.5), W1 (1), D1 (2) and H4 (1.5): 70% market structure, "
+            "30% EMA stack. Bullish at +0.35 or more, bearish at -0.35 or less, otherwise neutral "
+            "(built-in strategies take no trades when neutral).",
+    "gates": [
+        "Every setup has a stop-loss, and the stop must be on the correct side of the entry.",
+        "TP1 must give at least the minimum R:R (default 1:2).",
+        "Not published if price has already moved more than 0.5R beyond a limit entry (no chasing).",
+        "Rejected if the spread is more than the allowed share of the stop distance, or above the "
+        "instrument's spread limit.",
+        "High-impact news within 2 hours: downgraded to 'pending confirmation' (wait for the release).",
+        "Data must be live and fresh: no setups from stale or delayed candles, and none for closed markets.",
+    ],
+    "scoring": [
+        {"part": "Higher-timeframe alignment", "points": 20,
+         "how": "D1 trend 8, H4 trend 7, W1 trend 5; half credit if ranging but EMA stack agrees."},
+        {"part": "Market structure", "points": 15,
+         "how": "Entry-timeframe trend 5, its last BOS/CHOCH in the trade direction 5, H1 trend 5."},
+        {"part": "Support/resistance and liquidity", "points": 15,
+         "how": "Anchored on a zone 6; liquidity sweep 4 (2 if a recent H1 sweep); clear path to TP1 5."},
+        {"part": "Entry confirmation", "points": 15, "how": "Confirmed (actionable) 15, pending 6."},
+        {"part": "Risk to reward", "points": 15, "how": "TP2 R:R 4+ 15, 3+ 13, 2.5+ 11, 2+ 9, below 2 0."},
+        {"part": "Momentum and volatility", "points": 10,
+         "how": "H1 RSI in a healthy range 3, MACD histogram agrees 3, ATR 0.7-1.8x normal 4."},
+        {"part": "Fundamentals and news", "points": 10,
+         "how": "Currency-strength differential 4, no high-impact events 3, news alignment 3 "
+                "(unknown data gets half credit, never full)."},
+    ],
+    "classes": "90+ Excellent, 80-89 High quality, 75-79 Qualified (minimum to publish; crypto 80), "
+               "60-74 Moderate (not actionable), below 60 Avoid.",
+    "publishing": "Hourly scan publishes at most 3-5 setups that are actionable, pass every gate and "
+                  "meet the threshold. Otherwise: NO VALID TRADE SETUP.",
+}
+
+
+# ----------------------------------------------------------------- custom format
+class _Cond(BaseModel):
+    side: Literal["buy", "sell"] | None = Field(None, description="Apply only to buys or only to sells.")
+    model_config = {"extra": "forbid"}
+
+
+class TrendCond(_Cond):
+    type: Literal["trend"]
+    tf: TF
+    is_: Literal["with", "against", "bullish", "bearish", "ranging"] = Field(alias="is")
+
+
+class EmaStackCond(_Cond):
+    type: Literal["ema_stack"]
+    tf: TF
+    is_: Literal["with", "against", "bullish", "bearish", "mixed"] = Field(alias="is")
+
+
+class IndicatorCond(_Cond):
+    type: Literal["indicator"]
+    tf: TF
+    name: Literal["rsi", "adx", "atr_ratio", "macd_hist", "rel_volume"]
+    op: Literal["<", "<=", ">", ">="]
+    value: float
+
+
+class PriceVsEmaCond(_Cond):
+    type: Literal["price_vs_ema"]
+    tf: TF
+    ema: Literal[20, 50, 100, 200]
+    is_: Literal["with", "against", "above", "below"] = Field(alias="is")
+
+
+class EventCond(_Cond):
+    type: Literal["event"]
+    tf: TF
+    kind: Literal["BOS", "CHOCH", "SWEEP"]
+    within_bars: int = Field(ge=1, le=200)
+    is_: Rel = Field("with", alias="is")
+
+
+class InZoneCond(_Cond):
+    type: Literal["in_zone"]
+    tf: TF
+    zone: Literal["order_block", "fvg", "any"] = "any"
+    is_: Rel = Field("with", alias="is")
+
+
+class ImpulseCond(_Cond):
+    type: Literal["impulse"]
+    tf: TF
+    min_atr: float = Field(gt=0, le=10, description="Candle range of at least this many ATRs.")
+    within_bars: int = Field(ge=1, le=100)
+    is_: Rel = Field("with", alias="is")
+
+
+class SessionCond(_Cond):
+    type: Literal["session"]
+    in_: list[Literal["Asian", "London", "New York", "London/New York", "Off-session"]] = Field(alias="in", min_length=1)
+
+
+Condition = Annotated[Union[TrendCond, EmaStackCond, IndicatorCond, PriceVsEmaCond, EventCond, InZoneCond,
+                            ImpulseCond, SessionCond], Field(discriminator="type")]
+
+
+class Entry(BaseModel):
+    type: Literal["market", "zone", "impulse_retrace"]
+    tf: TF | None = None                     # defaults to the strategy's entry timeframe
+    zone: Literal["order_block", "fvg", "any"] = "any"
+    max_atr_distance: float = Field(1.0, ge=0, le=5)
+    min_atr: float = Field(1.5, gt=0, le=10)    # impulse_retrace: impulse candle size
+    within_bars: int = Field(6, ge=1, le=100)  # impulse_retrace: how recent
+    fraction: float = Field(0.5, gt=0, lt=1)   # impulse_retrace: retrace depth into the candle
+    model_config = {"extra": "forbid"}
+
+
+class Stop(BaseModel):
+    type: Literal["atr", "swing", "zone", "impulse"]
+    multiple: float = Field(1.5, gt=0, le=10)  # atr
+    model_config = {"extra": "forbid"}
+
+
+class Targets(BaseModel):
+    type: Literal["levels", "r_multiples"] = "levels"
+    values: list[float] = Field(default_factory=lambda: [2.0, 3.0, 4.0])
+    model_config = {"extra": "forbid"}
+
+    @field_validator("values")
+    @classmethod
+    def _three_rising(cls, v):
+        if len(v) != 3 or not (0 < v[0] < v[1] < v[2]):
+            raise ValueError("give three rising R multiples, e.g. [2, 3, 4]")
+        return v
+
+
+class CustomStrategy(BaseModel):
+    name: str = Field(min_length=3, max_length=60)
+    description: str = Field("", max_length=1000)
+    symbols: list[str] = Field(default_factory=list, description="Empty = every instrument.")
+    direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
+    entry_timeframe: TF = "H1"
+    conditions: list[Condition] = Field(min_length=1, max_length=20)
+    entry: Entry
+    stop: Stop
+    targets: Targets = Field(default_factory=Targets)
+    expiry_hours: int = Field(12, ge=1, le=120)
+    model_config = {"extra": "forbid", "populate_by_name": True}
+
+    @field_validator("symbols")
+    @classmethod
+    def _known_symbols(cls, v):
+        from ..instruments import INSTRUMENTS
+        out = [s.strip().upper() for s in v if s.strip()]
+        bad = [s for s in out if s not in INSTRUMENTS]
+        if bad:
+            raise ValueError(f"unknown instruments: {', '.join(bad)}")
+        return out
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if self.stop.type == "zone" and self.entry.type != "zone":
+            raise ValueError("stop type 'zone' needs entry type 'zone'")
+        if self.stop.type == "impulse" and self.entry.type != "impulse_retrace":
+            raise ValueError("stop type 'impulse' needs entry type 'impulse_retrace'")
+        return self
+
+    def notes(self) -> list[str]:
+        used = {c.tf for c in self.conditions if hasattr(c, "tf")} | {self.entry_timeframe, self.entry.tf or self.entry_timeframe}
+        missing = sorted(used - set(BACKTEST_TIMEFRAMES))
+        return [f"Backtests have no {', '.join(missing)} candles: conditions on them never pass in a backtest."] \
+            if missing else []
+
+
+EXAMPLE = {
+    "name": "H1 EMA pullback with M15 CHOCH",
+    "description": "Trade with the daily trend after a pullback to the H1 50 EMA, once M15 shifts back.",
+    "symbols": [],
+    "direction": "with_bias",
+    "entry_timeframe": "M15",
+    "conditions": [
+        {"type": "trend", "tf": "D1", "is": "with"},
+        {"type": "ema_stack", "tf": "H4", "is": "with"},
+        {"type": "indicator", "tf": "H1", "name": "rsi", "op": "<", "value": 50, "side": "buy"},
+        {"type": "indicator", "tf": "H1", "name": "rsi", "op": ">", "value": 50, "side": "sell"},
+        {"type": "event", "tf": "M15", "kind": "CHOCH", "within_bars": 6, "is": "with"},
+        {"type": "session", "in": ["London", "New York", "London/New York"]},
+    ],
+    "entry": {"type": "market"},
+    "stop": {"type": "swing"},
+    "targets": {"type": "levels"},
+    "expiry_hours": 4,
+}
+
+
+# ----------------------------------------------------------------- evaluation
+def _want(direction: str) -> str:
+    return "bullish" if direction == "BUY" else "bearish"
+
+
+def _rel(is_: str, direction: str) -> str:
+    w = _want(direction)
+    if is_ == "with":
+        return w
+    if is_ == "against":
+        return "bearish" if w == "bullish" else "bullish"
+    return is_
+
+
+def _impulse(frames, ctx, tf: str, min_atr: float, within: int, d: str):
+    df = frames.get(tf)
+    a = ctx.mtf.indicators.get(tf, {}).get("atr")
+    if df is None or not a or len(df) < within:
+        return None
+    tail = df.tail(within)
+    for i in range(len(tail) - 1, -1, -1):
+        row = tail.iloc[i]
+        rng = float(row["high"] - row["low"])
+        up = row["close"] > row["open"]
+        if rng >= min_atr * a and (up if d == "bullish" else not up):
+            return tail.index[i], float(row["high"]), float(row["low"]), rng
+    return None
+
+
+def _zones(ctx, tf: str, kind: str, d: str):
+    st = ctx.mtf.structures.get(tf)
+    if st is None:
+        return []
+    pool = (st.order_blocks if kind in ("order_block", "any") else []) + (st.fvgs if kind in ("fvg", "any") else [])
+    return [z for z in pool if not z.mitigated and z.kind.startswith(d)]
+
+
+def check(cond, ctx, frames, direction: str) -> tuple[bool, str]:
+    """Evaluate one condition. Returns (passed, human-readable line)."""
+    from .setups import _recent
+    if cond.side and cond.side.upper() != direction:
+        return True, ""
+    t = cond.type
+    if t == "session":
+        lab = ctx.session_label
+        ok = any(s == lab or (s != "Off-session" and s in lab) for s in cond.in_)
+        return ok, f"Session {lab}"
+    tf = cond.tf
+    if t == "trend":
+        v = ctx.mtf.views.get(tf)
+        want = _rel(cond.is_, direction)
+        return bool(v and v.trend == want), f"{tf} structure {v.trend if v else 'n/a'}"
+    if t == "ema_stack":
+        v = ctx.mtf.views.get(tf)
+        want = _rel(cond.is_, direction)
+        return bool(v and v.ema_stack == want), f"{tf} EMA stack {v.ema_stack if v else 'n/a'}"
+    if t == "indicator":
+        x = ctx.mtf.indicators.get(tf, {}).get(cond.name)
+        if x is None:
+            return False, f"{tf} {cond.name} unavailable"
+        ok = {"<": x < cond.value, "<=": x <= cond.value, ">": x > cond.value, ">=": x >= cond.value}[cond.op]
+        return ok, f"{tf} {cond.name.upper()} {x:.4g} {cond.op} {cond.value:g}"
+    if t == "price_vs_ema":
+        ind = ctx.mtf.indicators.get(tf, {})
+        e, c = ind.get(f"ema{cond.ema}"), ind.get("close")
+        if e is None or c is None:
+            return False, f"{tf} EMA{cond.ema} unavailable"
+        want = {"with": "above" if direction == "BUY" else "below",
+                "against": "below" if direction == "BUY" else "above"}.get(cond.is_, cond.is_)
+        ok = c > e if want == "above" else c < e
+        return ok, f"{tf} close {c:.5g} {'above' if c > e else 'below'} EMA{cond.ema} {e:.5g}"
+    if t == "event":
+        st, df = ctx.mtf.structures.get(tf), frames.get(tf)
+        if st is None or df is None:
+            return False, f"{tf} structure unavailable"
+        ev = _recent(st, cond.kind, _rel(cond.is_, direction), len(df), cond.within_bars)
+        return bool(ev), (f"{tf} {ev.direction} {cond.kind} at {ev.level:.5g} ({ev.time[:16]} UTC)" if ev
+                          else f"No {tf} {cond.kind} in the last {cond.within_bars} candles")
+    if t == "in_zone":
+        p = ctx.price
+        zs = [z for z in _zones(ctx, tf, cond.zone, _rel(cond.is_, direction)) if z.bottom <= p <= z.top]
+        return bool(zs), (f"Price inside {tf} zone {zs[-1].bottom:.5g}-{zs[-1].top:.5g}" if zs
+                          else f"Price not inside a {tf} zone")
+    if t == "impulse":
+        imp = _impulse(frames, ctx, tf, cond.min_atr, cond.within_bars, _rel(cond.is_, direction))
+        return bool(imp), (f"{tf} impulse candle {imp[0].isoformat()[:16]} UTC, range {imp[3]:.5g}" if imp
+                           else f"No {tf} impulse candle of {cond.min_atr:g}x ATR in {cond.within_bars} candles")
+    return False, f"unknown condition {t}"
+
+
+def directions(strat: CustomStrategy, bias: str) -> list[str]:
+    if strat.direction == "buy":
+        return ["BUY"]
+    if strat.direction == "sell":
+        return ["SELL"]
+    if strat.direction == "both":
+        return ["BUY", "SELL"]
+    return [] if bias == "neutral" else ["BUY" if bias == "bullish" else "SELL"]
+
+
+def build(strat: CustomStrategy, ctx, direction: str, frames):
+    """Return a Setup if every condition passes and entry/stop can be placed from real structure."""
+    from .setups import Setup, _buffer
+    if strat.symbols and ctx.inst.symbol not in strat.symbols:
+        return None
+    lines = []
+    for c in strat.conditions:
+        ok, line = check(c, ctx, frames, direction)
+        if not ok:
+            return None
+        if line:
+            lines.append(line)
+    d = _want(direction)
+    sign = 1 if direction == "BUY" else -1
+    etf = strat.entry.tf or strat.entry_timeframe
+    atr = ctx.mtf.indicators.get(etf, {}).get("atr")
+    if not atr:
+        return None
+    buf = _buffer(ctx, etf)
+    zone, imp, order = None, None, "limit"
+    if strat.entry.type == "market":
+        entry, order = ctx.price, "market"
+        ezone = (ctx.price, ctx.price)
+    elif strat.entry.type == "zone":
+        zs = _zones(ctx, etf, strat.entry.zone, d)
+        if direction == "BUY":
+            zs = [z for z in zs if z.bottom <= ctx.price and ctx.price - z.top <= strat.entry.max_atr_distance * atr]
+            zs.sort(key=lambda z: ctx.price - z.top)
+        else:
+            zs = [z for z in zs if z.top >= ctx.price and z.bottom - ctx.price <= strat.entry.max_atr_distance * atr]
+            zs.sort(key=lambda z: z.bottom - ctx.price)
+        if not zs:
+            return None
+        zone = zs[0]
+        ezone = (zone.bottom, zone.top)
+        if zone.bottom <= ctx.price <= zone.top:
+            entry, order = ctx.price, "market"
+        else:
+            entry = zone.top if direction == "BUY" else zone.bottom
+        lines.append(f"Entry at {etf} {'order block' if 'ob' in zone.kind else 'FVG'} {zone.bottom:.5g}-{zone.top:.5g}")
+    else:
+        imp = _impulse(frames, ctx, etf, strat.entry.min_atr, strat.entry.within_bars, d)
+        if not imp:
+            return None
+        _, hi, lo, rng = imp
+        entry = hi - strat.entry.fraction * rng if direction == "BUY" else lo + strat.entry.fraction * rng
+        if (ctx.price - entry) * sign <= 0:      # already at or through the retrace level
+            entry, order = ctx.price, "market"
+        ezone = (min(entry, ctx.price), max(entry, ctx.price))
+        lines.append(f"Entry on a {strat.entry.fraction:.0%} retrace of the {etf} impulse candle ({lo:.5g}-{hi:.5g})")
+
+    st = strat.stop
+    if st.type == "atr":
+        stop = entry - sign * st.multiple * atr
+        stop_txt = f"{st.multiple:g}x {etf} ATR from entry"
+    elif st.type == "zone" and zone is not None:
+        stop = zone.bottom - buf if direction == "BUY" else zone.top + buf
+        stop_txt = "beyond the entry zone"
+    elif st.type == "impulse" and imp is not None:
+        stop = imp[2] - buf if direction == "BUY" else imp[1] + buf
+        stop_txt = "beyond the impulse candle"
+    else:
+        s = ctx.mtf.structures.get(etf)
+        kind = "low" if direction == "BUY" else "high"
+        sw = [x for x in (s.swings if s else []) if x.kind == kind and (entry - x.price) * sign > 0]
+        if not sw:
+            return None
+        stop = sw[-1].price - sign * buf
+        stop_txt = f"beyond the last {etf} swing {kind} {sw[-1].price:.5g}"
+
+    targets: list[float] = []
+    sources: list[str] = []
+    if strat.targets.type == "r_multiples":
+        risk = abs(entry - stop)
+        targets = [round(entry + sign * m * risk, 10) for m in strat.targets.values]
+        sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
+
+    exp = ctx.now + timedelta(hours=strat.expiry_hours)
+    return Setup(
+        ctx.inst.symbol, direction, f"Custom: {strat.name}", order, "actionable",
+        entry, ezone, stop, targets, sources, etf, ctx.price,
+        technical=lines,
+        confirmation="All strategy conditions are met on closed candles.",
+        invalidation=f"Stop {stop_txt}: {stop:.5g}.",
+        expiry=exp,
+    )
+
+
+# ----------------------------------------------------------------- active set
+@dataclass
+class StrategySet:
+    builtins: list[str] = field(default_factory=lambda: list(BUILTIN))
+    custom: list[CustomStrategy] = field(default_factory=list)
+
+    def to_config(self) -> dict:
+        return {"builtins": list(self.builtins), "custom": [c.model_dump(by_alias=True) for c in self.custom]}
+
+    @classmethod
+    def from_config(cls, cfg: dict | None) -> "StrategySet":
+        if not cfg:
+            return cls()
+        return cls(list(cfg.get("builtins", [])), [CustomStrategy.model_validate(c) for c in cfg.get("custom", [])])
+
+    @property
+    def needs_neutral_bias(self) -> bool:
+        """True if some strategy can trade when the bias is neutral."""
+        return any(c.direction != "with_bias" for c in self.custom)
+
+
+def load_active(session_factory) -> StrategySet:
+    """Enabled built-ins and custom strategies, read fresh (API and worker are separate processes)."""
+    from sqlalchemy import select
+    from ..db.models import CustomStrategyRow, StrategyToggle
+    with session_factory() as db:
+        off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
+        rows = db.scalars(select(CustomStrategyRow).where(CustomStrategyRow.enabled.is_(True))).all()
+    custom = []
+    for r in rows:
+        try:
+            custom.append(CustomStrategy.model_validate(r.definition))
+        except Exception:  # an invalid stored definition is skipped, never half-applied
+            continue
+    return StrategySet([k for k in BUILTIN if k not in off], custom)
