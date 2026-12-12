@@ -4,6 +4,7 @@ import { dirClass, fmt, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
 import { RunProgress } from "@/components/RunProgress";
+import { LiveTrades } from "@/components/LiveTrades";
 
 export function BacktestDetailView({ id }: { id: string }) {
   const { data, loading, error, reload } = useApi<any>(`/api/backtests/${id}?include_trades=true`);
@@ -22,8 +23,9 @@ export function BacktestDetailView({ id }: { id: string }) {
         <h1 className="text-lg font-semibold">Backtest #{data.id}: {cfg.symbols?.join(", ")} · {cfg.start?.slice(0, 10)} → {cfg.end?.slice(0, 10)}</h1>
       )}
       {data?.status === "running" && (
-        <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">Results appear here when it finishes. The estimate improves as it runs.</p></Card>
+        <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">Trades show below as the backtest takes them; the full report appears when it finishes. The estimate improves as it runs.</p></Card>
       )}
+      {(data?.status === "running" || data?.status === "failed") && <LiveTrades id={id} running={data.status === "running"} />}
       {data?.status === "failed" && <Banner tone="red">Failed: {data.error}</Banner>}
       {data?.simulated && <Banner>This run used SIMULATED development data. Its results say nothing about real markets.</Banner>}
       {s && (

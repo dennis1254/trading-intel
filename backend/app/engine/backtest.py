@@ -184,6 +184,23 @@ class Progress:
         except Exception:  # progress is informational: never fail a run because of it
             log.debug("progress write failed", exc_info=True)
 
+    def trade(self, tr: "BTTrade") -> None:
+        """Append a finished trade to the run's live list (key backtest.trades.<run_id>)."""
+        if not self.db_url:
+            return
+        try:
+            from ..db.models import CacheEntry, make_session_factory
+            sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
+            key = f"backtest.trades.{self.run_id}"
+            with sf() as db:
+                row = db.get(CacheEntry, key)
+                items = list((row.value or {}).get("trades", [])) if row else []
+                items.append(asdict(tr))
+                db.merge(CacheEntry(key=key, value={"trades": items}, updated_at=datetime.now(timezone.utc)))
+                db.commit()
+        except Exception:
+            log.debug("live trade write failed", exc_info=True)
+
 
 def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
                progress: Progress | None = None) -> list[BTTrade]:
@@ -244,6 +261,8 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         if published:
             busy_until = end_ts
         trades.append(tr)
+        if progress is not None:
+            progress.trade(tr)
     return trades
 
 

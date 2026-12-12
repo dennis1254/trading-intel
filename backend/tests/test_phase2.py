@@ -340,3 +340,69 @@ def test_backtest_reports_progress_from_the_worker_process(tmp_path):
     assert any(s.startswith("Simulating EURUSD") and 0 < p < 49 for p, s in seen)
     assert any(s.startswith("Simulating BTCUSD") and p >= 49 for p, s in seen)
     assert len({p for p, s in seen if s.startswith("Simulating")}) >= 4    # the worker updates as it goes
+
+
+def test_backtest_trades_are_visible_while_it_runs(tmp_path):
+    from app.api.main import live_stats
+    from app.db.models import CacheEntry, make_session_factory
+    url = f"sqlite:///{tmp_path}/lt.db"
+    sf = make_session_factory(url)
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["EURUSD", "GBPUSD"], start=start, end=start + timedelta(days=30), step_hours=2,
+                      record_min_score=0)
+
+    async def go():
+        counts = []
+        task = asyncio.create_task(bt.run(None, None, cfg, history_loader=loader, offload=True,
+                                          progress=bt.Progress(url, 9)))
+        while not task.done():
+            await asyncio.sleep(0.05)
+            with sf() as db:
+                row = db.get(CacheEntry, "backtest.trades.9")
+                n = len(row.value["trades"]) if row else 0
+                if not counts or counts[-1] != n:
+                    counts.append(n)
+        return await task, counts
+
+    try:
+        rep, counts = asyncio.run(go())
+    finally:
+        bt.shutdown_pool()
+    with sf() as db:
+        live = db.get(CacheEntry, "backtest.trades.9").value["trades"]
+    assert len(counts) > 2, "trades should appear one by one while the run is going"
+    assert sorted((t["symbol"], t["time"]) for t in live) == sorted((t["symbol"], t["time"]) for t in rep["trades"])
+    st = live_stats(live)
+    assert st["candidates"] == len(live) and st["triggered"] == st["wins"] + st["losses"] + \
+        sum(1 for t in live if t["triggered"] and not t["net_r"])
+
+
+def test_live_endpoint(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/le.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    from app.api import main
+    from app.db.models import BacktestRun, CacheEntry
+    with TestClient(main.app) as c:
+        with main.rt.sf() as db:
+            run = BacktestRun(config={"symbols": ["EURUSD"]}, status="running")
+            db.add(run)
+            db.commit()
+            db.add(CacheEntry(key=f"backtest.trades.{run.id}", value={"trades": [
+                {"symbol": "EURUSD", "time": "2026-10-02T10:00:00+00:00", "triggered": True, "net_r": 2.1, "published": True},
+                {"symbol": "EURUSD", "time": "2026-10-01T10:00:00+00:00", "triggered": True, "net_r": -1.05, "published": False},
+                {"symbol": "EURUSD", "time": "2026-10-03T10:00:00+00:00", "triggered": False, "net_r": 0.0, "published": True},
+            ]}))
+            db.commit()
+            rid = run.id
+        r = c.get(f"/api/backtests/{rid}/live").json()
+        assert r["status"] == "running" and [t["time"][:10] for t in r["trades"]] == ["2026-10-01", "2026-10-02", "2026-10-03"]
+        assert r["stats"] == {"candidates": 3, "published": 2, "triggered": 2, "wins": 1, "losses": 1, "win_rate": 50.0,
+                              "net_r": 1.05, "avg_r": 0.53, "profit_factor": 2.0, "max_drawdown_r": -1.05}
+        assert c.get("/api/backtests/999/live").status_code == 404

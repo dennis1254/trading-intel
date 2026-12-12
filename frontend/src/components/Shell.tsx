@@ -145,8 +145,8 @@ function Sidebar({ path, collapsed, onCollapse, onNavigate }: { path: string; co
       </nav>
       {!collapsed && (
         <div className="mx-3 mb-3 rounded-xl border border-indigo-500/20 bg-indigo-950/40 p-4">
-          <div className="text-sm font-semibold text-zinc-100">Analysis only</div>
-          <p className="mt-1 text-xs leading-relaxed text-zinc-400">Scores rank setup quality. They are not profit probabilities, and no trades are executed.</p>
+          <div className="text-sm font-semibold text-zinc-100">Scores, not probabilities</div>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">Scores rank setup quality, not profit probabilities. Trades are placed only if you switch on Auto-trading.</p>
         </div>
       )}
       {onCollapse && (
@@ -231,7 +231,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {children}
         </main>
         <footer className="mx-auto max-w-[1400px] px-4 pb-8 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          Analysis tool only. Scores rank setup quality; they are not probabilities of profit. No trades are executed.
+          Scores rank setup quality; they are not probabilities of profit. Trades are placed only if you switch on Auto-trading.
         </footer>
       </div>
     </div>
