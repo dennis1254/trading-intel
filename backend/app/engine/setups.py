@@ -285,7 +285,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     b["structure"] = st_pts
 
     sr = 6.0  # every setup type is anchored on a detected zone/level by construction
-    if "sweep" in s.setup_type.lower():
+    if s.setup_type == "Liquidity sweep + market structure shift":
         sr += 4
     else:
         sweep = ctx.mtf.structures.get("H1")
@@ -353,21 +353,40 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
 
 
 # ---------------------------------------------------------------- pipeline
-def generate(ctx: Context, frames) -> list[Setup]:
-    if ctx.mtf.bias == "neutral":
-        return []
-    direction = "BUY" if ctx.mtf.bias == "bullish" else "SELL"
-    sign = 1 if direction == "BUY" else -1
+BUILDERS = {"sweep_mss": _sweep_mss, "zone_pullback": _zone_pullback, "breakout_retest": _breakout_retest}
+
+
+def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
+    from . import strategies as strat_mod
+    active = strategies or strat_mod.StrategySet()
+    out = []
+    if ctx.mtf.bias != "neutral":
+        direction = "BUY" if ctx.mtf.bias == "bullish" else "SELL"
+        for key in active.builtins:
+            s = BUILDERS[key](ctx, direction, frames)
+            if s is not None:
+                out.append(s)
+    for cs in active.custom:
+        for direction in strat_mod.directions(cs, ctx.mtf.bias):
+            s = strat_mod.build(cs, ctx, direction, frames)
+            if s is not None:
+                out.append(s)
+    return out
+
+
+def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
+    """strategies: engine.strategies.StrategySet; None = all built-in strategies only."""
     out: list[Setup] = []
-    for builder in (_sweep_mss, _zone_pullback, _breakout_retest):
-        s = builder(ctx, direction, frames)
-        if s is None:
-            continue
+    for s in _candidates(ctx, frames, strategies):
+        direction = s.direction
+        sign = 1 if direction == "BUY" else -1
         s.simulated, s.session, s.htf_bias = ctx.simulated, ctx.session_label, ctx.mtf.bias
         risk = abs(s.entry - s.stop)
         if risk <= 0 or (s.entry - s.stop) * sign <= 0:
             continue
-        s.targets, s.target_sources, blocked = _targets(ctx, direction, s.entry, s.stop)
+        level_targets, level_sources, blocked = _targets(ctx, direction, s.entry, s.stop)
+        if not s.targets:            # strategies with fixed R targets set their own
+            s.targets, s.target_sources = level_targets, level_sources
         s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
         s.spread = ctx.spread
         s.warnings += ctx.mtf.conflicts

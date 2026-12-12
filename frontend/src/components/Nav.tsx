@@ -5,7 +5,7 @@ import { useApi } from "@/lib/useApi";
 
 const LINKS = [
   ["/", "Overview"], ["/scanner", "Scanner"], ["/signals", "Signals"], ["/news", "News"],
-  ["/performance", "Performance"], ["/backtests", "Backtests"], ["/settings", "Settings"],
+  ["/strategies", "Strategies"], ["/performance", "Performance"], ["/backtests", "Backtests"], ["/settings", "Settings"],
 ];
 
 export function Nav() {

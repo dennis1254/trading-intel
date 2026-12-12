@@ -60,6 +60,7 @@ class BTConfig:
     folds: int = 4
     risk: RiskConfig = field(default_factory=RiskConfig)
     cost_overrides: dict = field(default_factory=dict)  # symbol -> (spread_pips, slip_pips, commission)
+    strategies: dict | None = None     # StrategySet.to_config(); None = built-in strategies only
 
 
 @dataclass
@@ -150,6 +151,8 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -
     times = times[:: cfg.step_hours]
     busy_until: pd.Timestamp | None = None      # published-trade lock (one live idea per instrument)
     cand_busy: pd.Timestamp | None = None       # candidate lock, so recorded trades never overlap
+    from .strategies import StrategySet
+    active = StrategySet.from_config(cfg.strategies)
     for t in times:
         if not sessions.market_open(inst, t.to_pydatetime()):
             continue
@@ -160,7 +163,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -
             continue
         frames["H4"] = resample(frames["H1"], "H4", "H1").tail(WINDOWS["H4"])
         mtf = analyse_frames(frames)
-        if mtf.bias == "neutral":
+        if mtf.bias == "neutral" and not active.needs_neutral_bias:
             continue
         atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((frames["D1"]["high"] - frames["D1"]["low"]).mean())
         lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
@@ -173,7 +176,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -
                       strength_diff=None, event_risk=None, cfg=cfg.risk)
         # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
         # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
-        setups = [s for s in generate(ctx, frames) if s.rejected_reason is None and s.status == "actionable"]
+        setups = [s for s in generate(ctx, frames, active) if s.rejected_reason is None and s.status == "actionable"]
         if not setups:
             continue
         s = setups[0]
@@ -258,12 +261,21 @@ def walk_forward(trades: list[BTTrade], folds: int, grid=(60, 65, 70, 75, 80, 85
     return {"folds": out, "combined_out_of_sample": metrics(oos_all)}
 
 
+def _strategy_names(conf: dict | None) -> list[str]:
+    from .strategies import BUILTIN
+    if not conf:
+        return [b["name"] for b in BUILTIN.values()]
+    return [BUILTIN[k]["name"] for k in conf.get("builtins", []) if k in BUILTIN] + \
+        [f"Custom: {c['name']}" for c in conf.get("custom", [])]
+
+
 def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
     pub = [t for t in trades if t.published]
     return {
         "config": {"symbols": cfg.symbols, "start": cfg.start.isoformat(), "end": cfg.end.isoformat(),
                    "publish_min_score": cfg.publish_min_score, "record_min_score": cfg.record_min_score,
-                   "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours},
+                   "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours,
+                   "strategies": _strategy_names(cfg.strategies)},
         "data": data_info,
         "limitations": [
             "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",
