@@ -144,7 +144,8 @@ export default function Overview() {
         <Card title="Sentiment">
           <State loading={senti.loading} error={senti.error} />
           {senti.data?.crypto_fear_greed?.value !== undefined && (
-            <p className="text-sm">Crypto Fear &amp; Greed: <b>{senti.data.crypto_fear_greed.value}</b> ({senti.data.crypto_fear_greed.classification}){senti.data.crypto_fear_greed.week_ago != null && <span className="text-zinc-500">, a week ago {senti.data.crypto_fear_greed.week_ago}</span>}</p>
+            <p className="text-sm">Crypto Fear &amp; Greed: <b>{senti.data.crypto_fear_greed.value}</b> ({senti.data.crypto_fear_greed.classification}){senti.data.crypto_fear_greed.week_ago != null && <span className="text-zinc-500"> · was {senti.data.crypto_fear_greed.week_ago} seven days ago</span>}
+              {senti.data.crypto_fear_greed.as_of && <span className="block text-xs text-zinc-500">Daily index, updated {wat(senti.data.crypto_fear_greed.as_of)}</span>}</p>
           )}
           {senti.data?.cot?.markets && (
             <Table head={["COT", "Net spec", "1w Δ", "Range pos."]}>
@@ -154,7 +155,8 @@ export default function Overview() {
             </Table>
           )}
           {senti.data?.funding?.error && <p className="mt-2 text-xs text-zinc-500">Funding: {senti.data.funding.error}</p>}
-          {senti.data?.errors && Object.entries(senti.data.errors).map(([k, v]: any) => <p key={k} className="text-xs text-rose-400">{k}: {v}</p>)}
+          {senti.data?.errors && Object.entries(senti.data.errors).map(([k, v]: any) => <p key={k} className="mt-1 text-xs text-amber-400">{v}</p>)}
+          {senti.data?.cot?.stale && <p className="mt-1 text-xs text-amber-400">Showing the last COT report fetched successfully ({wat(senti.data.cot.cached_at)}). COT is weekly, so it is still the latest data unless a newer report has come out since.</p>}
           {senti.data?.cot && <p className="mt-2 text-xs text-zinc-500">COT report date {Object.values<any>(senti.data.cot.markets)[0]?.report_date}. Range position 0 = most short, 100 = most long over {senti.data.cot.weeks} weeks.</p>}
         </Card>
       </div>

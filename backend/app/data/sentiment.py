@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import httpx
 
 log = logging.getLogger(__name__)
+UA = "TradingIntelligence/0.3 (market sentiment reader)"
 
 COT_URL = "https://publicreporting.cftc.gov/resource/6dca-aqww.json"
 COT_MARKETS = {
@@ -33,9 +34,12 @@ COT_MARKETS = {
 }
 
 
-async def cot(client: httpx.AsyncClient, weeks: int = 12) -> dict:
+async def cot(client: httpx.AsyncClient, weeks: int = 12, app_token: str | None = None) -> dict:
     names = ", ".join(f"'{n}'" for n in COT_MARKETS.values())
-    r = await client.get(COT_URL, params={
+    headers = {"Accept": "application/json"}
+    if app_token:
+        headers["X-App-Token"] = app_token     # free Socrata app token: higher limits, fewer refusals
+    r = await client.get(COT_URL, headers=headers, params={
         "$select": "market_and_exchange_names,report_date_as_yyyy_mm_dd,noncomm_positions_long_all,"
                    "noncomm_positions_short_all,open_interest_all",
         "$where": f"market_and_exchange_names in ({names})",
@@ -90,14 +94,65 @@ async def funding(client: httpx.AsyncClient, symbols=("BTCUSDT", "ETHUSDT", "SOL
     return {"source": "Binance USD-M futures", "symbols": out}
 
 
-async def snapshot() -> dict:
-    """Collect all sentiment sources; each failure is reported, not hidden."""
+NAMES = {"cot": "CFTC COT", "crypto_fear_greed": "Crypto Fear & Greed", "funding": "Binance funding"}
+
+
+def friendly_error(key: str, exc: Exception) -> str:
+    """A short message a trader can act on, instead of an HTTP library dump."""
+    name = NAMES.get(key, key)
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 403:
+            hint = (" Add a free CFTC_APP_TOKEN in backend/.env (see docs/PROVIDERS.md); it is retried hourly."
+                    if key == "cot" else " It is retried hourly.")
+            return f"{name} refused the request from this network (HTTP 403).{hint}"
+        if code == 429:
+            return f"{name} is rate-limiting requests (HTTP 429). It is retried hourly."
+        return f"{name} returned HTTP {code}. It is retried hourly."
+    if isinstance(exc, httpx.TimeoutException):
+        return f"{name} did not answer in time. It is retried hourly."
+    if isinstance(exc, httpx.TransportError):
+        return f"{name} could not be reached (network error). It is retried hourly."
+    return f"{name} failed: {type(exc).__name__}."
+
+
+def _cache_get(session_factory, key: str):
+    if session_factory is None:
+        return None
+    from ..db.models import CacheEntry
+    with session_factory() as db:
+        row = db.get(CacheEntry, key)
+        return (row.value, row.updated_at) if row else None
+
+
+def _cache_put(session_factory, key: str, value: dict) -> None:
+    if session_factory is None:
+        return
+    from ..db.models import CacheEntry
+    with session_factory() as db:
+        db.merge(CacheEntry(key=key, value=value, updated_at=datetime.now(timezone.utc)))
+        db.commit()
+
+
+async def snapshot(session_factory=None, cftc_app_token: str | None = None) -> dict:
+    """Collect all sentiment sources; each failure is reported, not hidden.
+
+    COT is weekly, so when the CFTC cannot be reached the last report fetched successfully is
+    shown instead, clearly marked with its report date."""
     res: dict = {"fetched_at": datetime.now(timezone.utc).isoformat(), "errors": {}}
-    async with httpx.AsyncClient(timeout=20) as c:
-        for key, fn in (("cot", cot), ("crypto_fear_greed", fear_greed), ("funding", funding)):
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA}) as c:
+        jobs = (("cot", lambda: cot(c, app_token=cftc_app_token)), ("crypto_fear_greed", lambda: fear_greed(c)),
+                ("funding", lambda: funding(c)))
+        for key, fn in jobs:
             try:
-                res[key] = await fn(c)
+                res[key] = await fn()
+                if key == "cot" and res[key].get("markets"):
+                    _cache_put(session_factory, "sentiment.cot", res[key])
             except Exception as exc:
-                res["errors"][key] = f"{type(exc).__name__}: {str(exc)[:150]}"
+                res["errors"][key] = friendly_error(key, exc)
                 log.warning("sentiment %s failed: %s", key, exc)
+                if key == "cot":
+                    cached = _cache_get(session_factory, "sentiment.cot")
+                    if cached:
+                        res["cot"] = {**cached[0], "stale": True, "cached_at": cached[1].isoformat()}
     return res
