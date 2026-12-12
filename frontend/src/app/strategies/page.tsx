@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
-import { send } from "@/lib/api";
+import { post, send } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { StrategyEditor } from "@/components/StrategyEditor";
 import { BestSessions } from "@/components/BestSessions";
@@ -30,7 +30,7 @@ function describe(c: any): string {
 export default function Strategies() {
   const { data, loading, error, reload } = useApi<any>("/api/strategies", 60_000);
   const token = useToken();
-  const [editing, setEditing] = useState<{ def: any; id?: number } | null>(null);
+  const [editing, setEditing] = useState<{ def: any; id?: number; enabled?: boolean } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   async function act(f: () => Promise<any>) {
@@ -48,7 +48,7 @@ export default function Strategies() {
           <Card title="Your strategies" right={!editing && <button className="primary" onClick={() => setEditing({ def: data.example })}>New strategy</button>}>
             {editing && (
               <div className="mb-4 rounded border border-sky-900 p-3">
-                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} onDone={() => { setEditing(null); reload(); }} />
+                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} enabled={editing.enabled ?? true} builtins={data.builtin} onDone={() => { setEditing(null); reload(); }} />
               </div>
             )}
             {!data.custom.length && !editing && <p className="text-sm text-zinc-500">No strategies of your own yet. Click New strategy: it opens with an example you can change.</p>}
@@ -63,19 +63,22 @@ export default function Strategies() {
                       {!c.valid && <Pill tone="red">invalid</Pill>}
                       <span className="ml-auto flex gap-2">
                         <button className="secondary" onClick={() => act(() => send("PUT", `/api/strategies/custom/${c.id}/enabled`, { enabled: !c.enabled }))}>{c.enabled ? "Turn off" : "Turn on"}</button>
-                        <button className="secondary" onClick={() => setEditing({ def: d, id: c.id })}>Edit</button>
+                        <button className="secondary" onClick={() => setEditing({ def: d, id: c.id, enabled: c.enabled })}>Edit</button>
                         <Link className="secondary rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800" href={`/backtests?custom=${c.id}`}>Backtest</Link>
                         <button className="danger" onClick={() => { if (confirm(`Delete ${c.name}?`)) act(() => send("DELETE", `/api/strategies/custom/${c.id}`)); }}>Delete</button>
                       </span>
                     </div>
                     {d.description && <p className="mb-2 text-zinc-400">{d.description}</p>}
+                    {d.base && <p className="mb-2 text-sky-300">Copy of the built-in {data.builtin.find((b: any) => b.key === d.base)?.name ?? d.base}: {Object.entries(d.base_params ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(", ")}</p>}
                     <div className="grid gap-1 md:grid-cols-2">
                       <Rule label="Instruments">{d.symbols?.length ? d.symbols.join(", ") : "all"}</Rule>
                       <Rule label="Direction">{({ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" } as any)[d.direction]}</Rule>
-                      <Rule label="Entry">{d.entry.type === "market" ? "at market" : d.entry.type === "zone" ? `limit at a ${d.entry.tf ?? d.entry_timeframe} ${d.entry.zone === "any" ? "order block / FVG" : d.entry.zone}` : `limit on a ${Math.round(d.entry.fraction * 100)}% retrace of a ${d.entry.min_atr}x ATR candle`} ({d.entry_timeframe})</Rule>
-                      <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>
+                      {d.entry && <Rule label="Entry">{d.entry.type === "market" ? "at market" : d.entry.type === "zone" ? `limit at a ${d.entry.tf ?? d.entry_timeframe} ${d.entry.zone === "any" ? "order block / FVG" : d.entry.zone}` : `limit on a ${Math.round(d.entry.fraction * 100)}% retrace of a ${d.entry.min_atr}x ATR candle`} ({d.entry_timeframe})</Rule>}
+                      {d.stop && <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>}
                       <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ") : "next real levels"}</Rule>
                       <Rule label="Expires">{d.expiry_hours} h</Rule>
+                      <Rule label="Pip offsets">{d.offsets && (d.offsets.entry_pips || d.offsets.stop_pips || d.offsets.tp_pips)
+                        ? `entry ${d.offsets.entry_pips}, stop ${d.offsets.stop_pips}, take-profit ${d.offsets.tp_pips}` : "none"}</Rule>
                       <Rule label="Sessions">{d.best_sessions_only ? "only each instrument's best sessions" : "any (unless a condition limits them)"}</Rule>
                     </div>
                     <ul className="mt-2 list-disc pl-5 text-zinc-300">{d.conditions.map((x: any, i: number) => <li key={i}>{describe(x)}</li>)}</ul>
@@ -92,7 +95,11 @@ export default function Strategies() {
                 <div key={b.key} className="space-y-2 rounded border border-zinc-800 p-3 text-sm">
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{b.name}</span>{b.enabled ? <Pill tone="green">on</Pill> : <Pill>off</Pill>}
-                    <button className="secondary ml-auto !py-0.5" onClick={() => act(() => send("PUT", `/api/strategies/builtin/${b.key}`, { enabled: !b.enabled }))}>{b.enabled ? "Turn off" : "Turn on"}</button>
+                    <span className="ml-auto flex gap-2">
+                      <button className="secondary !py-0.5" title="Save an editable copy under Your strategies (it starts switched off)"
+                        onClick={() => act(async () => { const c = await post(`/api/strategies/duplicate/${b.key}`, {}); setEditing({ def: c.definition, id: c.id, enabled: c.enabled }); })}>Duplicate</button>
+                      <button className="secondary !py-0.5" onClick={() => act(() => send("PUT", `/api/strategies/builtin/${b.key}`, { enabled: !b.enabled }))}>{b.enabled ? "Turn off" : "Turn on"}</button>
+                    </span>
                   </div>
                   <p className="text-zinc-400">{b.summary}</p>
                   <Rule label="Timeframe">{b.timeframe}</Rule>

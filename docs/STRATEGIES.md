@@ -57,6 +57,47 @@ Stop: `swing` (beyond the last swing), `atr` (`multiple`), `zone` (with zone ent
 Backtests load W1, D1, H4, H1 and M15 candles only: conditions on M30 or M5 never pass in a backtest
 (the page warns about this).
 
+## Copies of built-in strategies
+
+Click **Duplicate** on a built-in card to save an editable copy under *Your strategies*. The copy
+starts switched off so it does not double the built-in's signals; turn it on (and the built-in off)
+when you are happy with it. Unchanged, a copy finds exactly the same trades as the built-in.
+
+A copy has `"base"` set to the built-in's key, and `"base_params"` holds its settings:
+
+| Base | Setting | Default |
+|---|---|---|
+| `sweep_mss` | `choch_within_bars`: M15 CHOCH within this many candles | 16 |
+| | `sweep_window_bars`: sweep within this many candles before the CHOCH | 24 |
+| `zone_pullback` | `max_atr_distance`: price within this many H1 ATRs of the zone | 1.0 |
+| | `confirm_within_bars`: M15 CHOCH within this many candles | 8 |
+| | `zone`: `any`, `order_block` or `fvg` | any |
+| `breakout_retest` | `bos_within_bars`: H1 BOS within this many candles | 10 |
+| | `retest_max_atr`: price within this many H1 ATRs beyond the level | 0.6 |
+
+The built-in places entry and stop, so a copy has no `entry` or `stop`. You can still add
+`conditions` (all must pass), change `targets`, `direction`, `symbols`, `best_sessions_only`
+and `expiry_hours`.
+
+## Pip offsets (spread allowance)
+
+Every strategy of your own, copies included, can carry `"offsets"` in pips:
+
+```json
+"offsets": {"entry_pips": 1.5, "stop_pips": 2, "tp_pips": 1}
+```
+
+| Offset | Positive value means |
+|---|---|
+| `entry_pips` | BUY entry higher, SELL entry lower: the order fills even with the spread (market entries too) |
+| `stop_pips` | stop further from entry (wider), so the spread alone does not stop you out |
+| `tp_pips` | each take-profit closer to entry, so it fills before the level |
+
+Negative values move the other way. One pip is the instrument's pip size (0.0001 on most pairs,
+0.01 on JPY pairs, 0.1 on gold, 1 on indices and BTC). Offsets are applied in the live scanner and
+in backtests, before R:R, lot size and fixed-R targets are worked out, so a wider stop lowers the R:R
+and can make a setup fail the minimum R:R gate.
+
 ## Best sessions per instrument
 With `"best_sessions_only": true` a strategy trades each instrument only while one of that
 instrument's best sessions is open (live scans and backtests). Defaults

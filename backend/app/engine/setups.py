@@ -63,6 +63,7 @@ class Setup:
     session: str = ""
     htf_bias: str = ""
     simulated: bool = False
+    tp_offset: float = 0.0          # price distance to pull every target toward entry (strategy offsets)
 
     @property
     def dedupe_key(self) -> str:
@@ -147,19 +148,20 @@ def _recent(st, kind: str, direction: str, n_bars: int, within: int):
 
 
 # ------------------------------------------------------------- setup types
-def _sweep_mss(ctx: Context, direction: str, frames) -> Setup | None:
+def _sweep_mss(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Liquidity sweep followed by a market-structure shift (CHOCH) on M15."""
+    p = {"choch_within_bars": 16, "sweep_window_bars": 24, **(params or {})}
     st = ctx.mtf.structures.get("M15")
     df = frames.get("M15")
     if st is None or df is None:
         return None
     d = "bullish" if direction == "BUY" else "bearish"
     n = len(df)
-    choch = _recent(st, "CHOCH", d, n, 16)
+    choch = _recent(st, "CHOCH", d, n, p["choch_within_bars"])
     if not choch:
         return None
     sweep = next((e for e in reversed(st.events) if e.kind == "SWEEP" and e.direction == d
-                  and choch.idx - 24 <= e.idx <= choch.idx), None)
+                  and choch.idx - p["sweep_window_bars"] <= e.idx <= choch.idx), None)
     if not sweep:
         return None
     seg = df.iloc[sweep.idx:]
@@ -187,19 +189,21 @@ def _sweep_mss(ctx: Context, direction: str, frames) -> Setup | None:
     )
 
 
-def _zone_pullback(ctx: Context, direction: str, frames) -> Setup | None:
+def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Trend pullback into an unmitigated H1 demand/supply zone (order block or FVG)."""
+    p = {"max_atr_distance": 1.0, "confirm_within_bars": 8, "zone": "any", **(params or {})}
     st = ctx.mtf.structures.get("H1")
     if st is None:
         return None
     d = "bullish" if direction == "BUY" else "bearish"
     atr_h1 = ctx.mtf.indicators.get("H1", {}).get("atr") or 0
-    zones = [z for z in st.order_blocks + st.fvgs if not z.mitigated and z.kind.startswith(d)]
+    pool = (st.order_blocks if p["zone"] in ("any", "order_block") else []) + (st.fvgs if p["zone"] in ("any", "fvg") else [])
+    zones = [z for z in pool if not z.mitigated and z.kind.startswith(d)]
     if direction == "BUY":
-        zones = [z for z in zones if z.bottom <= ctx.price and ctx.price - z.top <= 1.0 * atr_h1]
+        zones = [z for z in zones if z.bottom <= ctx.price and ctx.price - z.top <= p["max_atr_distance"] * atr_h1]
         zones.sort(key=lambda z: ctx.price - z.top)
     else:
-        zones = [z for z in zones if z.top >= ctx.price and z.bottom - ctx.price <= 1.0 * atr_h1]
+        zones = [z for z in zones if z.top >= ctx.price and z.bottom - ctx.price <= p["max_atr_distance"] * atr_h1]
         zones.sort(key=lambda z: z.bottom - ctx.price)
     if not zones:
         return None
@@ -209,7 +213,7 @@ def _zone_pullback(ctx: Context, direction: str, frames) -> Setup | None:
     inside = z.bottom <= ctx.price <= z.top
     m15 = ctx.mtf.structures.get("M15")
     confirmed = bool(m15 and frames.get("M15") is not None and inside and
-                     _recent(m15, "CHOCH", d, len(frames["M15"]), 8))
+                     _recent(m15, "CHOCH", d, len(frames["M15"]), p["confirm_within_bars"]))
     if inside:
         entry = ctx.price
     return Setup(
@@ -226,19 +230,20 @@ def _zone_pullback(ctx: Context, direction: str, frames) -> Setup | None:
     )
 
 
-def _breakout_retest(ctx: Context, direction: str, frames) -> Setup | None:
+def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Recent H1 break of structure, price retesting the broken level."""
+    p = {"bos_within_bars": 10, "retest_max_atr": 0.6, **(params or {})}
     st = ctx.mtf.structures.get("H1")
     df = frames.get("H1")
     if st is None or df is None:
         return None
     d = "bullish" if direction == "BUY" else "bearish"
-    bos = _recent(st, "BOS", d, len(df), 10)
+    bos = _recent(st, "BOS", d, len(df), p["bos_within_bars"])
     if not bos:
         return None
     atr_h1 = ctx.mtf.indicators.get("H1", {}).get("atr") or 0
     dist = (ctx.price - bos.level) if direction == "BUY" else (bos.level - ctx.price)
-    if not (0 <= dist <= 0.6 * atr_h1):
+    if not (0 <= dist <= p["retest_max_atr"] * atr_h1):
         return None
     prior = [s for s in st.swings if s.idx < bos.idx and s.kind == ("low" if direction == "BUY" else "high")]
     if not prior:
@@ -387,6 +392,8 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
         level_targets, level_sources, blocked = _targets(ctx, direction, s.entry, s.stop)
         if not s.targets:            # strategies with fixed R targets set their own
             s.targets, s.target_sources = level_targets, level_sources
+        if s.tp_offset:
+            s.targets = [round(t - sign * s.tp_offset, 10) for t in s.targets]
         s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
         s.spread = ctx.spread
         s.warnings += ctx.mtf.conflicts
