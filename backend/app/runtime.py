@@ -39,9 +39,9 @@ class Runtime:
         now = now or datetime.now(timezone.utc)
         if sessions.active_sessions(now):
             return await self.scanner.run(now)
-        crypto = [s for s, i in INSTRUMENTS.items() if i.trades_24_7]
-        log.info("off-session: crypto-only scan")
-        return await self.scanner.run(now, symbols=crypto)
+        crypto = {s for s, i in INSTRUMENTS.items() if i.trades_24_7}
+        log.info("off-session: setups for crypto only; other instruments analysed for display")
+        return await self.scanner.run(now, setup_symbols=crypto)
 
     async def monitor(self) -> list[dict]:
         risk_amt = self.settings.account_balance * self.settings.risk_per_trade_pct / 100

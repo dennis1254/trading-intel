@@ -199,5 +199,14 @@ class UserSettings(Base):
 def make_session_factory(url: str):
     kw = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {"pool_pre_ping": True}
     engine = create_engine(url, **kw)
+    if url.startswith("sqlite"):
+        from sqlalchemy import event
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_pragmas(conn, _):  # API and worker are separate processes sharing one file
+            cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA busy_timeout=10000")
+            cur.close()
     Base.metadata.create_all(engine)
     return sessionmaker(engine, expire_on_commit=False)

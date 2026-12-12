@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -41,6 +42,9 @@ async def main() -> None:
     # coalesce prevent overlapping runs; the DB cycle key makes reruns idempotent.
     sched.add_job(scan_job, CronTrigger(minute=rt.settings.scan_minute, timezone=rt.settings.timezone),
                   id="hourly_scan", max_instances=1, coalesce=True, misfire_grace_time=600)
+    # Also scan once right after start-up, so the dashboard has data without waiting for :01.
+    # The hourly cycle key makes this a no-op if this hour's scan already ran.
+    sched.add_job(scan_job, "date", run_date=datetime.now(timezone.utc) + timedelta(seconds=10), id="startup_scan")
     sched.add_job(monitor_job, "interval", minutes=5, id="monitor", max_instances=1, coalesce=True)
 
     async def news_job():

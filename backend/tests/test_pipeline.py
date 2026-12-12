@@ -73,3 +73,54 @@ def test_notification_dedupe(tmp_path):
         assert db.query(Notification).count() == 1
         text = format_signal(db.get(Signal, sid), "published", "http://x")
     assert "NEW TRADING OPPORTUNITY" in text and "2650.00" in text and "1:2 / 1:3 / 1:4" in text
+
+
+def test_closed_market_is_shown_but_never_traded(tmp_path, monkeypatch):
+    """Weekend: FX shows its last close and feeds currency strength, but produces no setups."""
+    from app.db.models import InstrumentSnapshot
+    from app.engine import scanner as scanner_mod
+    from app.instruments import INSTRUMENTS
+    monkeypatch.setattr(scanner_mod.sessions, "market_open", lambda inst, now: inst.trades_24_7)
+    s = sim_settings(tmp_path)
+    sf = make_session_factory(s.database_url)
+    md = MarketData(s)
+    sc = Scanner(s, md, Calendar(), sf, Notifier(None, None, "http://x"))
+    syms = ["EURUSD", "GBPUSD", "USDJPY", "EURJPY", "GBPJPY", "BTCUSD"]
+
+    async def go():
+        r = await sc.run(datetime.now(timezone.utc), symbols=syms)
+        await md.aclose()
+        return r
+    res = asyncio.run(go())
+    with sf() as db:
+        run = db.query(ScanRun).one()
+        snaps = {x.symbol: x for x in db.query(InstrumentSnapshot).all()}
+        sigs = db.query(Signal).all()
+    assert snaps["EURUSD"].data_status == "market_closed" and snaps["EURUSD"].price
+    assert "market closed" in snaps["EURUSD"].tags
+    assert run.strength.get("table") and "closed" in run.strength.get("note", "")
+    assert all(INSTRUMENTS[x.symbol].trades_24_7 for x in sigs)
+    assert all(INSTRUMENTS[r["symbol"]].trades_24_7 for r in run.top_opportunities)
+    assert "EURUSD" not in res["failed"]
+
+
+def test_off_session_setups_limited_to_crypto(tmp_path, monkeypatch):
+    from app.engine import scanner as scanner_mod
+    from app.instruments import INSTRUMENTS
+    monkeypatch.setattr(scanner_mod.sessions, "market_open", lambda inst, now: True)
+    s = sim_settings(tmp_path)
+    sf = make_session_factory(s.database_url)
+    md = MarketData(s)
+    sc = Scanner(s, md, Calendar(), sf, Notifier(None, None, "http://x"))
+
+    async def go():
+        r = await sc.run(datetime.now(timezone.utc), symbols=["EURUSD", "GBPUSD", "BTCUSD", "ETHUSD"],
+                         setup_symbols={"BTCUSD", "ETHUSD"})
+        await md.aclose()
+        return r
+    asyncio.run(go())
+    with sf() as db:
+        run = db.query(ScanRun).one()
+        sigs = db.query(Signal).all()
+    assert all(INSTRUMENTS[x.symbol].trades_24_7 for x in sigs)
+    assert {r["symbol"] for r in run.top_opportunities} <= {"BTCUSD", "ETHUSD"}

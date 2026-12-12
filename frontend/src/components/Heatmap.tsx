@@ -16,7 +16,7 @@ export function Heatmap({ strength }: { strength: any }) {
         ))}
       </div>
       {rows.length === 0 ? (
-        <p className="text-sm text-zinc-500">No currency strength yet. It needs forex data from a configured provider.</p>
+        <p className="text-sm text-zinc-500">No currency strength yet. It appears after the first scan that has forex data.</p>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5">
           {rows.map(([c, v]) => {
@@ -30,6 +30,7 @@ export function Heatmap({ strength }: { strength: any }) {
           })}
         </div>
       )}
+      {strength?.note && <p className="mt-2 text-xs text-amber-400">{strength.note}{strength.as_of && ` Last candle: ${new Date(strength.as_of).toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" })} WAT.`}</p>}
       {strength?.disclaimer && <p className="mt-2 text-xs text-zinc-500">{strength.disclaimer}</p>}
     </div>
   );
