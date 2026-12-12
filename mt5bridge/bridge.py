@@ -57,6 +57,7 @@ class Bridge:
         self._resolved: dict[str, str | None] = {}
         self._clock: tuple[float, str] | None = None   # (checked_at, mode)
         self.connected = False
+        self.probe_wait = 1.0
 
     # ------------------------------------------------------------------ terminal
     def connect(self) -> None:
@@ -106,17 +107,28 @@ class Bridge:
         return mode
 
     def _detect_offset(self) -> int:
-        probes = [self.resolve(s) for s in ("EURUSD", "GBPUSD", "USDJPY", "BTCUSD")]
-        for name in filter(None, probes):
+        """Offset of the server clock from UTC, from a tick that is provably live.
+
+        A tick's timestamp alone cannot tell a server offset from a stale tick (at weekends the
+        last EURUSD tick is many hours old). So a probe only counts if its tick time moves
+        between two reads a few seconds apart. 24/7 symbols are probed first.
+        """
+        probes = [self.resolve(s) for s in ("BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "XAUUSD")]
+        for name in dict.fromkeys(filter(None, probes)):
             self.mt5.symbol_select(name, True)
-            tick = self.mt5.symbol_info_tick(name)
-            if tick is None or not tick.time:
+            first = self.mt5.symbol_info_tick(name)
+            if first is None or not first.time:
                 continue
-            diff = tick.time - time.time()
-            rounded = round(diff / 1800) * 1800
-            if abs(diff - rounded) < 120:   # a tick from the last two minutes
-                return int(rounded)
-        raise HTTPException(503, "Cannot detect the broker server time offset (no fresh ticks). "
+            for _ in range(6):
+                time.sleep(self.probe_wait)
+                tick = self.mt5.symbol_info_tick(name)
+                if tick is not None and _tick_ms(tick) > _tick_ms(first):
+                    diff = _tick_ms(tick) / 1000 - time.time()
+                    rounded = round(diff / 1800) * 1800
+                    if abs(diff - rounded) < 120 and -12 * 3600 <= rounded <= 14 * 3600:
+                        return int(rounded)
+                    break
+        raise HTTPException(503, "Cannot detect the broker server time offset (no live ticks). "
                                  "Set MT5_SERVER_TIMEZONE to utc, nyclose or an offset like +2.")
 
     def to_utc(self, server_ts: float, mode: str) -> datetime:
@@ -220,6 +232,10 @@ class Bridge:
         return {"connected": True, "server": getattr(acc, "server", None), "company": getattr(acc, "company", None),
                 "demo_account": demo, "terminal_connected": bool(getattr(term, "connected", False)),
                 "server_time": mode}
+
+
+def _tick_ms(tick) -> int:
+    return int(getattr(tick, "time_msc", 0) or tick.time * 1000)
 
 
 def pick_symbol(canonical: str, names: list[str]) -> str | None:

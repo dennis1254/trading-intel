@@ -4,8 +4,9 @@ Feeds forex, metals and index prices from a MetaTrader 5 terminal to the backend
 it uses the official `MetaTrader5` Python package to read candles and bid/ask, and has no code that
 places orders.
 
-**Status:** tested against a simulated terminal only (`tests/test_bridge.py`). It has not yet run
-against a real MT5 terminal. Treat it as unverified until the checks at the end pass on your PC.
+**Status:** connected to a real Exness MT5 demo terminal (Exness-MT5Trial9) on Dec 12, 2026: login,
+symbol mapping and quotes worked. That run exposed a weekend server-time bug, fixed in the next
+release; re-run the checks after updating.
 
 ## Why a bridge
 
@@ -87,9 +88,11 @@ offer return 404, and the backend moves on to the next provider or skips them.
 ### Server time
 
 MT5 stamps candles in the broker's server time. The bridge converts everything to UTC. In `auto`
-mode it compares a fresh tick's time with the real clock. Exness should come out as `utc`, which
-`/health` shows as `server_time`. Auto-detection needs a tick from the last two minutes, so at
-weekends set `MT5_SERVER_TIMEZONE=utc` explicitly for Exness.
+mode it watches a symbol whose ticks are moving (Bitcoin first, since it trades at weekends) and
+compares its tick time with the real clock. Stale ticks are ignored, because a Friday-close tick
+read on Saturday would otherwise look like a 12-hour offset. If no live tick is found the bridge
+refuses to serve data instead of guessing. Exness demo servers report UTC, which `/health` shows as
+`server_time: "utc"`. You can pin it with `MT5_SERVER_TIMEZONE=utc`.
 
 ## 4. Connect the backend
 

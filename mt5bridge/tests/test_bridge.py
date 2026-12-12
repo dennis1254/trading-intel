@@ -17,9 +17,10 @@ class FakeMT5:
     TIMEFRAME_H4, TIMEFRAME_D1, TIMEFRAME_W1, TIMEFRAME_MN1 = 16388, 16408, 32769, 49153
     SYMBOL_TRADE_MODE_DISABLED, ACCOUNT_TRADE_MODE_DEMO = 0, 0
 
-    def __init__(self, names, server_offset_h=0.0):
+    def __init__(self, names, server_offset_h=0.0, stale=None):
         self.names, self.off = names, server_offset_h * 3600
         self.selected = set()
+        self.stale = stale or {}   # symbol -> fixed server timestamp of its last tick
 
     def initialize(self, **kw): return True
     def terminal_info(self): return SimpleNamespace(connected=True)
@@ -30,7 +31,7 @@ class FakeMT5:
     def symbol_info(self, n): return SimpleNamespace(trade_mode=4)
 
     def symbol_info_tick(self, n):
-        t = time.time() + self.off
+        t = self.stale.get(n, time.time() + self.off)
         return SimpleNamespace(bid=1.1, ask=1.1001, time=int(t), time_msc=int(t * 1000))
 
     def _bars(self, tf_min, n_bars, end_server):
@@ -55,6 +56,7 @@ class FakeMT5:
 
 def client(fake, **env):
     b = Bridge(fake, {"BRIDGE_TOKEN": "t", **env})
+    b.probe_wait = 0.01
     return TestClient(create_app(b), headers={"X-Bridge-Token": "t"}), b
 
 
@@ -127,3 +129,21 @@ def test_missing_symbol_is_404():
     c, _ = client(FakeMT5(EXNESS_STANDARD))
     assert c.get("/quote/USDTRY").status_code == 404
     assert c.get("/symbols", params={"names": "EURUSD,USDTRY"}).json() == {"EURUSD": "EURUSDm", "USDTRY": None}
+
+
+def test_weekend_stale_tick_is_not_mistaken_for_an_offset():
+    # Saturday: EURUSD's last tick is 12.5 h old (Friday close); BTC is live. Server runs on UTC.
+    stale = time.time() - 12.5 * 3600 + 30
+    names = ["EURUSD", "XAUUSD", "BTCUSD"]
+    _, b = client(FakeMT5(names, stale={"EURUSD": stale, "XAUUSD": stale}))
+    assert b.clock_mode() == "utc"
+
+
+def test_no_live_ticks_refuses_instead_of_guessing():
+    import pytest
+    from fastapi import HTTPException
+    stale = time.time() - 12.5 * 3600
+    _, b = client(FakeMT5(["EURUSD"], stale={"EURUSD": stale}))
+    with pytest.raises(HTTPException) as e:
+        b.clock_mode()
+    assert e.value.status_code == 503
