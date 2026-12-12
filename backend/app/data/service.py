@@ -50,6 +50,15 @@ class MarketData:
                 log.warning("candles %s %s failed on %s: %s", inst.symbol, timeframe, p.name, exc)
         raise DataUnavailable("; ".join(errors) or f"no configured provider covers {inst.symbol}")
 
+    async def history(self, inst: Instrument, timeframe: str, start: datetime, end: datetime) -> CandleSet:
+        errors = []
+        for p in self.chain(inst):
+            try:
+                return await p.history(inst, timeframe, start, end)
+            except DataUnavailable as exc:
+                errors.append(f"{p.name}: {exc}")
+        raise DataUnavailable("; ".join(errors) or f"no configured provider covers {inst.symbol}")
+
     async def quote(self, inst: Instrument) -> Quote:
         errors = []
         for p in self.chain(inst):

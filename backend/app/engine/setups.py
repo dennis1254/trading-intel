@@ -88,7 +88,7 @@ class Context:
     session_label: str
     session_score: float
     strength_diff: float | None     # base - quote, -100..100
-    event_risk: list[dict]          # high-impact events near now affecting this instrument
+    event_risk: list[dict] | None   # high-impact events near now; None = unknown (e.g. backtests)
     cfg: risk_mod.RiskConfig
     simulated: bool = False
 
@@ -323,7 +323,10 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     else:
         fn += 2
         s.fundamental.append("No currency-strength differential available for this instrument.")
-    if not ctx.event_risk:
+    if ctx.event_risk is None:
+        fn += 2.5
+        s.fundamental.append("Scheduled-event risk unknown (no historical calendar): neutral half credit.")
+    elif not ctx.event_risk:
         fn += 5
         s.fundamental.append("No high-impact scheduled events for related currencies in the next 2 hours.")
     else:
