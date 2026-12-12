@@ -1,0 +1,127 @@
+"""Trading session intelligence, DST-aware.
+
+Sessions are defined in the local time of their financial centre, so daylight
+saving shifts are handled by the tz database, then converted to WAT for display.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from ..instruments import Category, Instrument
+
+WAT = ZoneInfo("Africa/Lagos")
+NY = ZoneInfo("America/New_York")
+
+
+@dataclass(frozen=True)
+class SessionDef:
+    name: str
+    tz: str
+    start: time
+    end: time
+
+
+SESSIONS = [
+    SessionDef("Asian", "Asia/Tokyo", time(9, 0), time(18, 0)),
+    SessionDef("London", "Europe/London", time(8, 0), time(17, 0)),
+    SessionDef("New York", "America/New_York", time(8, 0), time(17, 0)),
+]
+
+# Currencies/assets most liquid in each session (used for session suitability).
+SESSION_AFFINITY = {
+    "Asian": {"JPY", "AUD", "NZD", "CNH", "SGD", "HKD", "THB", "INR", "JPN225"},
+    "London": {"EUR", "GBP", "CHF", "NOK", "SEK", "PLN", "HUF", "ZAR", "TRY", "XAU", "XAG", "GER40", "UK100", "ILS"},
+    "New York": {"USD", "CAD", "MXN", "XAU", "XAG", "NAS100", "US30", "SPX500"},
+}
+
+
+def _window(sd: SessionDef, now: datetime) -> tuple[datetime, datetime]:
+    tz = ZoneInfo(sd.tz)
+    local = now.astimezone(tz)
+    start = datetime.combine(local.date(), sd.start, tz)
+    end = datetime.combine(local.date(), sd.end, tz)
+    return start, end
+
+
+def fx_market_open(now: datetime) -> bool:
+    """Spot FX trades from Sunday 17:00 to Friday 17:00 New York time."""
+    ny = now.astimezone(NY)
+    wd, t = ny.weekday(), ny.time()  # Mon=0 .. Sun=6
+    if wd == 5:
+        return False
+    if wd == 4 and t >= time(17, 0):
+        return False
+    if wd == 6 and t < time(17, 0):
+        return False
+    return True
+
+
+def market_open(inst: Instrument, now: datetime) -> bool:
+    if inst.trades_24_7:
+        return True
+    if not fx_market_open(now):
+        return False
+    ny_t = now.astimezone(NY).time()
+    # Metals and index CFDs pause for the daily 17:00-18:00 NY maintenance break.
+    if inst.category in (Category.METAL, Category.INDEX) and time(17, 0) <= ny_t < time(18, 0):
+        return False
+    return True
+
+
+def active_sessions(now: datetime) -> list[str]:
+    if not fx_market_open(now):
+        return []
+    out = []
+    for sd in SESSIONS:
+        s, e = _window(sd, now)
+        if s.weekday() < 5 and s <= now.astimezone(s.tzinfo) < e:
+            out.append(sd.name)
+    if "London" in out and "New York" in out:
+        out.append("London/New York overlap")
+    return out
+
+
+def session_label(now: datetime) -> str:
+    act = active_sessions(now)
+    if "London/New York overlap" in act:
+        return "London/New York"
+    return " + ".join(act) if act else "Off-session"
+
+
+def schedule_wat(now: datetime) -> list[dict]:
+    """Today's session windows expressed in WAT, for the dashboard."""
+    rows = []
+    for sd in SESSIONS:
+        s, e = _window(sd, now)
+        rows.append({"session": sd.name, "start_wat": s.astimezone(WAT).strftime("%H:%M"),
+                     "end_wat": e.astimezone(WAT).strftime("%H:%M")})
+    return rows
+
+
+def suitability(inst: Instrument, now: datetime) -> dict:
+    """How suitable the current session is for this instrument (0-1) and its best session."""
+    act = set(active_sessions(now))
+    assets = {inst.base, inst.quote}
+    best = [s for s, aff in SESSION_AFFINITY.items() if assets & aff] or ["London"]
+    if inst.trades_24_7:
+        # Crypto liquidity peaks during London/NY but trades around the clock.
+        score = 1.0 if act & {"London", "New York"} else 0.6
+        return {"score": score, "best_sessions": ["London", "New York"], "active": sorted(act)}
+    if not act:
+        return {"score": 0.0, "best_sessions": best, "active": []}
+    overlap = len(act & set(best))
+    score = 1.0 if overlap else 0.4
+    if "London/New York overlap" in act and ("London" in best or "New York" in best):
+        score = 1.0
+    return {"score": score, "best_sessions": best, "active": sorted(act)}
+
+
+def asian_range_window(now: datetime) -> tuple[datetime, datetime]:
+    """Most recent completed (or in-progress) Tokyo session window, UTC-aware."""
+    sd = SESSIONS[0]
+    s, e = _window(sd, now)
+    if now < s:
+        s, e = s - timedelta(days=1), e - timedelta(days=1)
+    return s, e

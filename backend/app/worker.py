@@ -1,0 +1,58 @@
+"""Background worker: timezone-aware hourly scan + 5-minute signal monitor.
+
+Run with:  python -m app.worker
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+from .runtime import Runtime
+
+log = logging.getLogger("worker")
+
+
+async def main() -> None:
+    rt = Runtime()
+    logging.basicConfig(level=rt.settings.log_level,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    sched = AsyncIOScheduler(timezone=rt.settings.timezone)
+
+    async def scan_job():
+        try:
+            res = await rt.scheduled_scan()
+            log.info("scan result: %s", {k: v for k, v in res.items() if k != "published"})
+        except Exception:
+            log.exception("scan job failed")
+
+    async def monitor_job():
+        try:
+            events = await rt.monitor()
+            if events:
+                log.info("monitor events: %s", events)
+        except Exception:
+            log.exception("monitor job failed")
+
+    # Minute past every hour in WAT, after the H1 candle has closed. max_instances=1 +
+    # coalesce prevent overlapping runs; the DB cycle key makes reruns idempotent.
+    sched.add_job(scan_job, CronTrigger(minute=rt.settings.scan_minute, timezone=rt.settings.timezone),
+                  id="hourly_scan", max_instances=1, coalesce=True, misfire_grace_time=600)
+    sched.add_job(monitor_job, "interval", minutes=5, id="monitor", max_instances=1, coalesce=True)
+    sched.start()
+    log.info("worker started (tz=%s)", rt.settings.timezone)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    await stop.wait()
+    sched.shutdown(wait=False)
+    await rt.aclose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

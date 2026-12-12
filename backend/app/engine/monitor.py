@@ -1,0 +1,150 @@
+"""Signal lifecycle monitor and theoretical trade journal.
+
+Runs every few minutes. Walks completed candles forward in time from where it last
+stopped (no look-ahead) and records: entry triggered, TP1/TP2/TP3, stop-loss,
+invalidation and expiry, plus maximum favourable/adverse excursion in R.
+
+Hypothetical outcome convention (documented in docs/ARCHITECTURE.md):
+  * one third of the position closes at each TP;
+  * after TP1 the stop on the remainder moves to break-even;
+  * if a candle touches both stop and target, the stop is assumed first (conservative);
+  * a triggered trade still open after 5 days is closed at the last close ("time exit").
+This is theoretical signal performance, not executed trading performance.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+from sqlalchemy import select
+
+from ..data.base import DataUnavailable
+from ..data.service import MarketData
+from ..db.models import Signal, SignalEvent
+from ..instruments import get as get_inst
+
+log = logging.getLogger(__name__)
+MAX_OPEN = timedelta(days=5)
+
+
+def _r(sig: Signal, price: float) -> float:
+    risk = abs(sig.entry - sig.stop)
+    sign = 1 if sig.direction == "BUY" else -1
+    return (price - sig.entry) * sign / risk if risk else 0.0
+
+
+def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, float | None, str]]:
+    """Advance a signal through new candles. Mutates sig; returns emitted events."""
+    out: list[tuple[str, float | None, str]] = []
+    buy = sig.direction == "BUY"
+    targets = [sig.tp1, sig.tp2, sig.tp3]
+    stop_now = sig.entry if sig.max_tp_hit >= 1 else sig.stop
+
+    def close(kind: str, price: float, reason: str, ts):
+        # Realised R: thirds at each TP already hit, remainder at `price`.
+        hit = sig.max_tp_hit
+        realised = sum(_r(sig, targets[i]) for i in range(hit)) / 3
+        remaining = (3 - hit) / 3
+        sig.outcome_r = round(realised + remaining * _r(sig, price), 3)
+        sig.closed_at = ts
+        sig.outcome_reason = reason
+        if kind != "tp3":  # the tp3 event was already emitted by the target loop
+            out.append((kind, price, reason))
+
+    for ts, c in candles.iterrows():
+        ts = ts.to_pydatetime()
+        hi, lo = float(c["high"]), float(c["low"])
+        if sig.status == "pending":
+            if ts >= sig.expires_at:
+                sig.status, sig.closed_at = "expired", ts
+                sig.outcome_reason = "Entry not reached before expiry."
+                out.append(("expired", float(c["close"]), sig.outcome_reason))
+                break
+            stop_breached = lo <= sig.stop if buy else hi >= sig.stop
+            entry_hit = (lo <= sig.entry if sig.order_type == "limit" else hi >= sig.entry) if buy else \
+                        (hi >= sig.entry if sig.order_type == "limit" else lo <= sig.entry)
+            tp1_first = hi >= sig.tp1 if buy else lo <= sig.tp1
+            if entry_hit and not stop_breached:
+                sig.status, sig.triggered_at = "triggered", ts
+                out.append(("triggered", sig.entry, "Entry price reached."))
+            elif stop_breached:
+                sig.status, sig.closed_at = "invalidated", ts
+                sig.outcome_reason = "Price breached the invalidation level before entry."
+                out.append(("invalidated", sig.stop, sig.outcome_reason))
+                break
+            elif tp1_first:
+                sig.status, sig.closed_at = "invalidated", ts
+                sig.outcome_reason = "Price reached TP1 without filling the entry: setup missed, do not chase."
+                out.append(("invalidated", sig.tp1, sig.outcome_reason))
+                break
+            else:
+                continue
+        if sig.status == "triggered":
+            fav = hi if buy else lo
+            adv = lo if buy else hi
+            sig.mfe = round(max(sig.mfe, _r(sig, fav)), 3)
+            sig.mae = round(min(sig.mae, _r(sig, adv)), 3)
+            if (adv <= stop_now) if buy else (adv >= stop_now):
+                sig.status = "stopped"
+                reason = ("Stopped at break-even after TP1." if sig.max_tp_hit else "Stop-loss hit.")
+                close("stopped", stop_now, reason, ts)
+                break
+            for i in range(sig.max_tp_hit, 3):
+                if (hi >= targets[i]) if buy else (lo <= targets[i]):
+                    sig.max_tp_hit = i + 1
+                    out.append((f"tp{i + 1}", targets[i], f"TP{i + 1} reached."))
+                    stop_now = sig.entry
+                else:
+                    break
+            if sig.max_tp_hit == 3:
+                sig.status = "tp3"
+                close("tp3", sig.tp3, "All targets reached.", ts)
+                break
+            if sig.triggered_at and ts - sig.triggered_at > MAX_OPEN:
+                sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
+                close("expired", float(c["close"]), "Time exit after 5 days.", ts)
+                break
+    return out
+
+
+async def run_monitor(md: MarketData, session_factory, notifier=None, account_risk: float = 50.0) -> list[dict]:
+    now = datetime.now(timezone.utc)
+    results = []
+    with session_factory() as db:
+        sigs = list(db.scalars(select(Signal).where(Signal.status.in_(["pending", "triggered"]))))
+        for sig in sigs:
+            inst = get_inst(sig.symbol)
+            age = now - sig.created_at.replace(tzinfo=sig.created_at.tzinfo or timezone.utc)
+            tf, count = ("M5", 300) if age < timedelta(hours=24) else ("M15", 500) if age < timedelta(days=5) else ("H1", 200)
+            try:
+                cs = await md.candles(inst, tf, count)
+            except DataUnavailable as exc:
+                log.warning("monitor: no data for %s: %s", sig.symbol, exc)
+                continue
+            last = (sig.payload or {}).get("monitor_last_ts")
+            start = pd.Timestamp(last) if last else pd.Timestamp(sig.created_at)
+            if start.tzinfo is None:
+                start = start.tz_localize("UTC")
+            new = cs.df[cs.df.index > start]
+            if new.empty:
+                continue
+            # make stored datetimes tz-aware for comparisons
+            for attr in ("expires_at", "triggered_at", "created_at"):
+                v = getattr(sig, attr)
+                if v is not None and v.tzinfo is None:
+                    setattr(sig, attr, v.replace(tzinfo=timezone.utc))
+            events = step(sig, new, now)
+            sig.payload = {**(sig.payload or {}), "monitor_last_ts": new.index[-1].isoformat()}
+            if sig.outcome_r is not None:
+                sig.outcome_pnl = round(sig.outcome_r * account_risk, 2)
+            for kind, price, note in events:
+                sig.events.append(SignalEvent(kind=kind, price=price, note=note))
+                db.flush()
+                if notifier and not sig.simulated:
+                    notifier.queue(sig.id, kind)
+                results.append({"signal_id": sig.id, "symbol": sig.symbol, "event": kind, "price": price})
+        db.commit()
+    if notifier:
+        await notifier.flush(session_factory)
+    return results

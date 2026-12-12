@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading Intelligence (phase 1 dashboard)</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8eb; --muted:#8b93a1; --up:#2fbf71; --down:#e5534b; --warn:#d4a72c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  nav button { background:none; border:0; color:var(--muted); padding:6px 10px; cursor:pointer; font:inherit; }
+  nav button.on { color:var(--text); border-bottom:2px solid var(--text); }
+  main { padding:20px; max-width:1400px; margin:auto; }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  tr.click { cursor:pointer; } tr.click:hover { background:#1d212a; }
+  .up { color:var(--up); } .down { color:var(--down); } .muted { color:var(--muted); } .warn { color:var(--warn); }
+  .banner { padding:10px 14px; border-radius:6px; margin-bottom:16px; border:1px solid var(--line); }
+  .banner.sim { border-color:var(--warn); color:var(--warn); }
+  .heat { display:grid; grid-template-columns:repeat(auto-fill,minmax(70px,1fr)); gap:6px; }
+  .heat div { padding:8px; border-radius:6px; text-align:center; font-weight:600; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; background:#232835; color:var(--muted); font-size:12px; margin-right:4px; }
+  input, select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  .setup { border-left:3px solid var(--line); padding-left:10px; margin-bottom:14px; }
+  .setup.BUY { border-color:var(--up); } .setup.SELL { border-color:var(--down); }
+  #chart { height:420px; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Trading Intelligence</h1>
+  <span id="clock" class="muted"></span>
+  <span id="sess"></span>
+  <nav>
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="scanner">Scanner</button>
+    <button data-tab="signals">Signals</button>
+    <button data-tab="performance">Performance</button>
+    <button data-tab="instrument" id="instTab" hidden>Instrument</button>
+  </nav>
+</header>
+<main>
+  <div id="banner"></div>
+  <section id="overview"></section>
+  <section id="scanner" hidden></section>
+  <section id="signals" hidden></section>
+  <section id="performance" hidden></section>
+  <section id="instrument" hidden></section>
+</main>
+<script>
+const $ = (s, el=document) => el.querySelector(s);
+const api = p => fetch(p).then(r => r.ok ? r.json() : Promise.reject(r.status));
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num = (x, d=5) => x == null ? "-" : (+x).toPrecision(d);
+const dirCls = d => /bull|BUY/.test(d) ? "up" : /bear|SELL/.test(d) ? "down" : "muted";
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.tab));
+function show(tab) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== tab);
+  ({overview, scanner, signals, performance})[tab]?.();
+}
+
+async function header() {
+  const [st, s] = await Promise.all([api("/api/status"), api("/api/sessions")]);
+  $("#clock").textContent = s.now_wat;
+  $("#sess").innerHTML = (s.active.length ? s.active : [s.fx_market_open ? "Off-session" : "FX market closed"])
+    .map(x => `<span class="pill">${esc(x)}</span>`).join("");
+  const warn = [];
+  if (st.last_scan?.simulated) warn.push("Last scan used SIMULATED development data. Nothing shown is tradable.");
+  if (st.instruments_without_provider.length) warn.push(`${st.instruments_without_provider.length} instruments have no data provider configured and are not scanned: ${st.instruments_without_provider.slice(0,8).join(", ")}${st.instruments_without_provider.length>8?"…":""}`);
+  if (st.calendar_error) warn.push(st.calendar_error);
+  $("#banner").innerHTML = warn.map(w => `<div class="banner sim">${esc(w)}</div>`).join("");
+}
+
+function setupCard(p) {
+  const pos = p.position;
+  return `<div class="setup ${p.direction}">
+    <b class="${dirCls(p.direction)}">${p.direction} ${esc(p.symbol)}</b> <span class="pill">${p.score}/100 ${esc(p.classification)}</span>
+    <span class="pill">${esc(p.status === "actionable" ? "Actionable" : "Needs confirmation")}</span><br>
+    Entry ${num(p.entry)} · SL ${num(p.stop)} · TP ${p.targets.map(t => num(t)).join(" / ")} · R:R ${p.rr.map(r => "1:"+r).join(" / ")}<br>
+    <span class="muted">${esc(p.setup_type)} · ${esc(p.entry_timeframe)} · ${esc(p.session)} · expires ${new Date(p.expiry).toLocaleString()}</span>
+    ${pos ? `<br><span class="muted">Size ${pos.lots} lots, risk $${pos.risk_amount}</span>` : ""}
+    <ul>${p.technical.map(t => `<li>${esc(t)}</li>`).join("")}</ul>
+    ${p.ai_summary ? `<p>${esc(p.ai_summary)}</p>` : ""}
+    <div class="muted">Confirm: ${esc(p.confirmation)}<br>Invalidate: ${esc(p.invalidation)}</div>
+    ${(p.warnings||[]).map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}
+  </div>`;
+}
+
+function heatmap(strength, win="24H") {
+  const sc = strength?.heatmap?.[win] || {};
+  const rows = Object.entries(sc).sort((a,b) => b[1]-a[1]);
+  if (!rows.length) return `<p class="muted">No currency strength yet (needs FX data).</p>`;
+  return `<div class="heat">${rows.map(([c,v]) => {
+    const t = (v-50)/50, col = t>=0 ? `rgba(47,191,113,${.15+.6*t})` : `rgba(229,83,75,${.15+.6*-t})`;
+    return `<div style="background:${col}">${c}<br>${v.toFixed(0)}</div>`; }).join("")}</div>
+    <p class="muted">${esc(strength.disclaimer)}</p>`;
+}
+
+async function overview() {
+  const [scan, strength, cal] = await Promise.all([api("/api/scan/latest"), api("/api/strength"), api("/api/calendar")]);
+  const pub = scan.published || [];
+  $("#overview").innerHTML = `<div class="grid">
+    <div class="card" style="grid-column:1/-1"><h2>Latest setups ${scan.cycle_key ? "· scan " + esc(scan.cycle_key) : ""}</h2>
+      ${pub.length ? pub.map(setupCard).join("") : `<b>${esc(scan.message || "No scan has completed yet.")}</b>`}</div>
+    <div class="card"><h2>Currency strength</h2>
+      <select id="win">${["1H","4H","24H","1W"].map(w => `<option ${w==="24H"?"selected":""}>${w}</option>`).join("")}</select>
+      <div id="heat">${heatmap(strength)}</div></div>
+    <div class="card"><h2>Top opportunities</h2><div class="scroll"><table><tr><th>Instrument</th><th>Direction</th><th>Score</th><th>Tags</th></tr>
+      ${(scan.top_opportunities||[]).map(r => `<tr class="click" data-sym="${r.symbol}"><td>${r.symbol}</td><td class="${dirCls(r.direction)}">${r.direction}</td>
+      <td>${r.setup_score ?? r.pre_score}</td><td>${r.tags.map(t=>`<span class="pill">${esc(t)}</span>`).join("")}</td></tr>`).join("")}</table></div></div>
+    <div class="card"><h2>Upcoming events (WAT)</h2><table>${(cal.events||[]).slice(0,15).map(e =>
+      `<tr><td>${esc(e.time_wat)}</td><td>${esc(e.currency)}</td><td class="${e.impact==="High"?"down":"warn"}">${esc(e.impact)}</td><td>${esc(e.title)}</td></tr>`).join("") || "<tr><td class=muted>No events loaded yet.</td></tr>"}</table></div>
+  </div>`;
+  $("#win").onchange = e => $("#heat").innerHTML = heatmap(strength, e.target.value);
+  bindRows($("#overview"));
+}
+
+async function scanner() {
+  const rows = await api("/api/scanner");
+  const render = (q="", cat="") => rows.filter(r => r.symbol.includes(q.toUpperCase()) && (!cat || r.category===cat)).map(r =>
+    `<tr class="click" data-sym="${r.symbol}"><td>${r.symbol}${r.simulated?' <span class="warn">SIM</span>':""}</td><td>${num(r.price,6)}</td>
+     <td class="${dirCls(r.direction)}">${r.direction ?? "-"}</td><td>${r.trend_strength ?? "-"}</td>
+     <td class="${r.change_pct_24h>0?"up":"down"}">${r.change_pct_24h==null?"-":r.change_pct_24h.toFixed(2)+"%"}</td>
+     <td>${r.volatility_pct==null?"-":r.volatility_pct.toFixed(2)+"%"}</td><td>${r.strength_diff ?? "-"}</td>
+     <td>${r.spread_pips ?? "-"}</td><td>${(r.best_sessions||[]).join(", ")}</td><td>${r.opportunity_score ?? "-"}</td>
+     <td class="muted">${r.data_status==="ok"?r.tags.join(", "):esc(r.data_status)}</td></tr>`).join("");
+  $("#scanner").innerHTML = `<div class="card"><h2>Market scanner</h2>
+    <input id="q" placeholder="Search"> <select id="cat"><option value="">All</option>${["major","minor","exotic","metal","index","crypto"].map(c=>`<option>${c}</option>`).join("")}</select>
+    <div class="scroll"><table><thead><tr><th>Instrument</th><th>Price</th><th>Direction</th><th>Trend str.</th><th>24h %</th><th>Volatility (ATR D1)</th>
+    <th>Strength diff</th><th>Spread (pips)</th><th>Best session</th><th>Opportunity</th><th>Tags / status</th></tr></thead><tbody id="rows">${render()}</tbody></table></div></div>`;
+  const upd = () => { $("#rows").innerHTML = render($("#q").value, $("#cat").value); bindRows($("#scanner")); };
+  $("#q").oninput = upd; $("#cat").onchange = upd; bindRows($("#scanner"));
+}
+
+async function signals() {
+  const rows = await api("/api/signals?days=90");
+  $("#signals").innerHTML = `<div class="card"><h2>Trade signals (last 90 days)</h2><div class="scroll"><table>
+    <tr><th>Time</th><th>Instrument</th><th>Dir</th><th>Setup</th><th>Entry</th><th>SL</th><th>TP1/2/3</th><th>Score</th><th>Session</th><th>Status</th><th>Result (R)</th></tr>
+    ${rows.map(s => `<tr class="click" data-sym="${s.symbol}"><td>${new Date(s.created_at).toLocaleString()}</td><td>${s.symbol}</td><td class="${dirCls(s.direction)}">${s.direction}</td>
+     <td>${esc(s.setup_type)}</td><td>${num(s.entry)}</td><td>${num(s.stop)}</td><td>${s.tp.map(t=>num(t)).join(" / ")}</td><td>${s.score}</td>
+     <td>${esc(s.session)}</td><td>${s.status}</td><td class="${s.outcome_r>0?"up":s.outcome_r<0?"down":""}">${s.outcome_r ?? "-"}</td></tr>`).join("") || "<tr><td class=muted colspan=11>No signals yet.</td></tr>"}
+  </table></div></div>`;
+  bindRows($("#signals"));
+}
+
+async function performance() {
+  const p = await api("/api/journal/stats");
+  const grp = (title, g) => `<div class="card"><h2>${title}</h2><table><tr><th></th><th>Closed</th><th>Wins</th><th>Total R</th></tr>
+    ${Object.entries(g).map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${v.wins}</td><td>${v.r}</td></tr>`).join("") || "<tr><td class=muted>No closed signals yet.</td></tr>"}</table></div>`;
+  $("#performance").innerHTML = `<p class="muted">${esc(p.label)}</p><div class="grid">
+    <div class="card"><h2>Summary</h2><table>
+    ${[["Total signals",p.total_signals],["Triggered",p.triggered],["Closed",p.closed],["Wins",p.wins],["Losses",p.losses],
+       ["Win rate",p.win_rate==null?"-":(p.win_rate*100).toFixed(1)+"%"],["Profit factor",p.profit_factor ?? "-"],
+       ["Expectancy (R)",p.expectancy_r ?? "-"],["Max drawdown (R)",p.max_drawdown_r]].map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table></div>
+    ${grp("By instrument", p.by_instrument)}${grp("By session", p.by_session)}${grp("By setup", p.by_setup)}${grp("By score band", p.by_score_band)}</div>`;
+}
+
+async function instrument(sym) {
+  $("#instTab").hidden = false; show("instrument");
+  const d = await api("/api/instruments/" + sym);
+  const a = d.snapshot?.analysis || {};
+  const tfs = a.mtf?.timeframes || {};
+  $("#instrument").innerHTML = `<div class="grid">
+    <div class="card" style="grid-column:1/-1"><h2>${esc(d.symbol)} · ${esc(d.category)} · data: ${esc(d.providers.join(", ") || "none")}</h2><div id="chart"></div></div>
+    <div class="card"><h2>Multi-timeframe (bias: <span class="${dirCls(a.mtf?.bias||"")}">${esc(a.mtf?.bias || "not analysed this cycle")}</span>)</h2>
+      <table><tr><th>TF</th><th>Structure</th><th>EMA stack</th><th>RSI</th><th>ADX</th><th>Last event</th></tr>
+      ${["MN1","W1","D1","H4","H1","M30","M15","M5"].filter(t=>tfs[t]).map(t => { const v=tfs[t]; return `<tr><td>${t}</td><td class="${dirCls(v.trend)}">${v.trend} (${v.strength})</td>
+      <td class="${dirCls(v.ema_stack)}">${v.ema_stack}</td><td>${v.rsi==null?"-":v.rsi.toFixed(0)}</td><td>${v.adx==null?"-":v.adx.toFixed(0)}</td>
+      <td>${v.last_event?`${v.last_event.kind} ${v.last_event.direction} @ ${num(v.last_event.level)}`:"-"}</td></tr>`;}).join("")}</table>
+      ${(a.mtf?.conflicts||[]).map(c=>`<div class="warn">⚠ ${esc(c)}</div>`).join("")}</div>
+    <div class="card"><h2>Key levels</h2><table><tr><th>Price</th><th>Type</th><th>Source</th></tr>
+      ${(a.levels||[]).map(l => `<tr title="${esc(l.why + " | Confirm: " + l.confirm + " | Invalidate: " + l.invalidate)}"><td>${num(l.price,6)}</td><td>${esc(l.kind)} (${l.scope})</td><td>${esc(l.source)}</td></tr>`).join("") || "<tr><td class=muted>Not in this cycle's shortlist.</td></tr>"}</table>
+      <p class="muted">Hover a level for why it matters and what confirms or invalidates it.</p></div>
+    <div class="card"><h2>Evaluated setups</h2>${(a.setups||[]).map(s => setupCard(s) + (s.rejected_reason?`<div class="down">Rejected: ${esc(s.rejected_reason)}</div>`:"")
+      + `<div class="muted">Score breakdown: ${Object.entries(s.score_breakdown).map(([k,v])=>`${k} ${v}`).join(", ")}</div>`).join("") || "<p class=muted>No setup met the preconditions.</p>"}</div>
+  </div>`;
+  const s = document.createElement("script");
+  s.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js"; s.async = true;
+  s.innerHTML = JSON.stringify({symbol: d.tradingview_symbol, interval: "60", timezone: "Africa/Lagos", theme: "dark", autosize: true, allow_symbol_change: true});
+  $("#chart").appendChild(s);
+}
+
+function bindRows(root) { root.querySelectorAll("tr[data-sym]").forEach(tr => tr.onclick = () => instrument(tr.dataset.sym)); }
+
+header(); overview(); setInterval(header, 60000);
+</script>
+</body>
+</html>

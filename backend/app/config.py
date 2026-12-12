@@ -1,0 +1,66 @@
+"""Runtime configuration. Secrets come only from environment variables / .env, never code."""
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- general ---
+    app_env: str = "development"
+    timezone: str = "Africa/Lagos"  # WAT
+    database_url: str = "sqlite:///./trading_intel.db"
+    redis_url: str | None = None
+    log_level: str = "INFO"
+    api_token: str | None = None  # required for write endpoints (manual scan etc.)
+
+    # --- data providers ---
+    # Order of preference per asset class. "simulated" exists for development only and
+    # every artefact produced from it is labelled SIMULATED and never notified.
+    fx_providers: list[str] = Field(default_factory=lambda: ["oanda", "twelvedata"])
+    crypto_providers: list[str] = Field(default_factory=lambda: ["binance", "twelvedata"])
+    oanda_api_key: str | None = None
+    oanda_account_id: str | None = None
+    oanda_environment: str = "practice"  # practice | live
+    twelvedata_api_key: str | None = None
+    twelvedata_requests_per_minute: int = 8  # free plan; raise on paid plans
+    binance_base_url: str = "https://data-api.binance.vision"
+    allow_simulated_data: bool = False
+
+    # --- calendar ---
+    calendar_provider: str | None = "faireconomy"
+
+    # --- notifications ---
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    public_base_url: str = "http://localhost:3000"
+
+    # --- AI ---
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-opus-5-5"
+
+    # --- risk defaults (user-overridable in DB settings) ---
+    account_balance: float = 5_000.0
+    account_currency: str = "USD"
+    risk_per_trade_pct: float = 1.0
+    max_daily_loss_pct: float = 2.0
+    max_trades_per_day: int = 2
+    min_rr: float = 2.0
+    preferred_rr: float = 3.0
+    max_currency_exposure_multiple: float = 1.5
+
+    # --- scanner ---
+    publish_min_score: int = 75
+    max_published_per_cycle: int = 5
+    shortlist_size: int = 15
+    max_spread_to_stop_ratio: float = 0.15
+    scan_minute: int = 1  # minute past each hour (WAT) to run, after the H1 candle closes
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

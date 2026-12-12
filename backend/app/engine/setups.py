@@ -1,0 +1,390 @@
+"""Trade setup generation and quality scoring.
+
+Setups are built only from detected structure and levels in real candles. If a
+setup type's preconditions are not present, nothing is produced: the engine never
+forces a trade. Targets come from real opposing levels; where fewer than three
+exist, the remainder are labelled as R-multiple projections.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+
+from ..analysis.levels import Level
+from ..analysis.mtf import MTFResult
+from ..instruments import Instrument
+from . import risk as risk_mod
+
+SCORE_WEIGHTS = {
+    "htf_alignment": 20, "structure": 15, "sr_liquidity": 15, "entry_confirmation": 15,
+    "risk_reward": 15, "momentum_volatility": 10, "fundamental_news": 10,
+}
+
+
+def classify(score: float) -> str:
+    if score >= 90:
+        return "Excellent"
+    if score >= 80:
+        return "High quality"
+    if score >= 75:
+        return "Qualified"
+    if score >= 60:
+        return "Moderate (not actionable)"
+    return "Avoid"
+
+
+@dataclass
+class Setup:
+    symbol: str
+    direction: str                  # BUY | SELL
+    setup_type: str
+    order_type: str                 # market | limit | stop
+    status: str                     # actionable | pending_confirmation
+    entry: float
+    entry_zone: tuple[float, float]
+    stop: float
+    targets: list[float]
+    target_sources: list[str]
+    entry_timeframe: str
+    current_price: float
+    technical: list[str] = field(default_factory=list)
+    confirmation: str = ""
+    invalidation: str = ""
+    expiry: datetime | None = None
+    rr: list[float] = field(default_factory=list)
+    score: float = 0.0
+    score_breakdown: dict = field(default_factory=dict)
+    classification: str = ""
+    warnings: list[str] = field(default_factory=list)
+    rejected_reason: str | None = None
+    fundamental: list[str] = field(default_factory=list)
+    spread: float | None = None
+    spread_note: str = ""
+    session: str = ""
+    htf_bias: str = ""
+    simulated: bool = False
+
+    @property
+    def dedupe_key(self) -> str:
+        # Same instrument/direction/type with entry within ~half a stop distance = same idea.
+        bucket = round(self.entry / max(abs(self.entry - self.stop) * 0.5, 1e-12))
+        return f"{self.symbol}:{self.direction}:{self.setup_type}:{bucket}"
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["expiry"] = self.expiry.isoformat() if self.expiry else None
+        d["dedupe_key"] = self.dedupe_key
+        return d
+
+
+@dataclass
+class Context:
+    inst: Instrument
+    mtf: MTFResult
+    levels: list[Level]
+    price: float                    # current mid
+    spread: float | None            # None = unknown (provider has no bid/ask)
+    now: datetime
+    session_label: str
+    session_score: float
+    strength_diff: float | None     # base - quote, -100..100
+    event_risk: list[dict]          # high-impact events near now affecting this instrument
+    cfg: risk_mod.RiskConfig
+    simulated: bool = False
+
+
+# ------------------------------------------------------------------ helpers
+def _buffer(ctx: Context, tf: str) -> float:
+    a = ctx.mtf.indicators.get(tf, {}).get("atr") or 0
+    return max(0.1 * a, 2 * (ctx.spread or 0), ctx.inst.pip_size)
+
+
+def _targets(ctx: Context, direction: str, entry: float, stop: float) -> tuple[list[float], list[str], bool]:
+    """Pick TP1-3 from real opposing levels. Returns (targets, sources, path_blocked_by_major)."""
+    risk = abs(entry - stop)
+    sign = 1 if direction == "BUY" else -1
+    kinds = {"resistance", "supply", "liquidity", "session"} if sign > 0 else {"support", "demand", "liquidity", "session"}
+    beyond = sorted([lv for lv in ctx.levels if lv.kind in kinds and (lv.price - entry) * sign > 0],
+                    key=lambda lv: (lv.price - entry) * sign)
+    blocked = any(lv.scope == "major" and (lv.price - entry) * sign < ctx.cfg.min_rr * risk * 0.6 for lv in beyond)
+    targets: list[float] = []
+    sources: list[str] = []
+    for lv in beyond:
+        r = (lv.price - entry) * sign / risk
+        if r < ctx.cfg.min_rr and not targets:
+            continue
+        if targets and (lv.price - targets[-1]) * sign < 0.5 * risk:
+            continue
+        # Aim slightly in front of the level so the order fills before the reaction.
+        front = lv.price - sign * min(0.05 * risk, abs(lv.price - entry) * 0.05)
+        targets.append(round(front, 10))
+        sources.append(lv.source)
+        if len(targets) == 3:
+            break
+    mult = [ctx.cfg.min_rr, ctx.cfg.preferred_rr, ctx.cfg.preferred_rr + 1]
+    while len(targets) < 3:
+        m = mult[len(targets)]
+        candidate = entry + sign * m * risk
+        if targets and (candidate - targets[-1]) * sign <= 0:
+            candidate = targets[-1] + sign * risk
+        targets.append(round(candidate, 10))
+        sources.append(f"Projection ({abs(candidate - entry) / risk:.1f}R, no structural level)")
+    return targets, sources, blocked
+
+
+def _expiry(ctx: Context, tf: str) -> datetime:
+    return ctx.now + (timedelta(hours=4) if tf in ("M5", "M15") else timedelta(hours=12))
+
+
+def _recent(st, kind: str, direction: str, n_bars: int, within: int):
+    for e in reversed(st.events):
+        if e.idx < n_bars - within:
+            return None
+        if e.kind == kind and e.direction == direction:
+            return e
+    return None
+
+
+# ------------------------------------------------------------- setup types
+def _sweep_mss(ctx: Context, direction: str, frames) -> Setup | None:
+    """Liquidity sweep followed by a market-structure shift (CHOCH) on M15."""
+    st = ctx.mtf.structures.get("M15")
+    df = frames.get("M15")
+    if st is None or df is None:
+        return None
+    d = "bullish" if direction == "BUY" else "bearish"
+    n = len(df)
+    choch = _recent(st, "CHOCH", d, n, 16)
+    if not choch:
+        return None
+    sweep = next((e for e in reversed(st.events) if e.kind == "SWEEP" and e.direction == d
+                  and choch.idx - 24 <= e.idx <= choch.idx), None)
+    if not sweep:
+        return None
+    seg = df.iloc[sweep.idx:]
+    extreme = float(seg["low"].min()) if direction == "BUY" else float(seg["high"].max())
+    stop = extreme - _buffer(ctx, "M15") if direction == "BUY" else extreme + _buffer(ctx, "M15")
+    zones = [z for z in st.fvgs + st.order_blocks if not z.mitigated and z.idx >= sweep.idx
+             and z.kind.startswith(d)]
+    if zones:
+        z = zones[-1]
+        zone = (z.bottom, z.top)
+        zone_src = f"M15 {'FVG' if 'fvg' in z.kind else 'order block'} left by the displacement"
+    else:
+        zone = (choch.level, choch.level)
+        zone_src = "retest of the broken M15 structure level"
+    entry = zone[1] if direction == "BUY" else zone[0]
+    return Setup(
+        ctx.inst.symbol, direction, "Liquidity sweep + market structure shift", "limit", "actionable",
+        entry, zone, stop, [], [], "M15", ctx.price,
+        technical=[f"M15 {sweep.detail} at {sweep.level:.5g} ({sweep.time[:16]} UTC)",
+                   f"M15 {d} CHOCH through {choch.level:.5g} ({choch.time[:16]} UTC)",
+                   f"Entry at {zone_src}"],
+        confirmation="Confirmed: sweep + CHOCH printed. Enter on the retrace into the zone; do not chase.",
+        invalidation=f"M15 close {'below' if direction == 'BUY' else 'above'} {extreme:.5g} (sweep extreme).",
+        expiry=_expiry(ctx, "M15"),
+    )
+
+
+def _zone_pullback(ctx: Context, direction: str, frames) -> Setup | None:
+    """Trend pullback into an unmitigated H1 demand/supply zone (order block or FVG)."""
+    st = ctx.mtf.structures.get("H1")
+    if st is None:
+        return None
+    d = "bullish" if direction == "BUY" else "bearish"
+    atr_h1 = ctx.mtf.indicators.get("H1", {}).get("atr") or 0
+    zones = [z for z in st.order_blocks + st.fvgs if not z.mitigated and z.kind.startswith(d)]
+    if direction == "BUY":
+        zones = [z for z in zones if z.bottom <= ctx.price and ctx.price - z.top <= 1.0 * atr_h1]
+        zones.sort(key=lambda z: ctx.price - z.top)
+    else:
+        zones = [z for z in zones if z.top >= ctx.price and z.bottom - ctx.price <= 1.0 * atr_h1]
+        zones.sort(key=lambda z: z.bottom - ctx.price)
+    if not zones:
+        return None
+    z = zones[0]
+    stop = z.bottom - _buffer(ctx, "H1") if direction == "BUY" else z.top + _buffer(ctx, "H1")
+    entry = z.top if direction == "BUY" else z.bottom
+    inside = z.bottom <= ctx.price <= z.top
+    m15 = ctx.mtf.structures.get("M15")
+    confirmed = bool(m15 and frames.get("M15") is not None and inside and
+                     _recent(m15, "CHOCH", d, len(frames["M15"]), 8))
+    if inside:
+        entry = ctx.price
+    return Setup(
+        ctx.inst.symbol, direction, "Trend pullback to " + ("demand" if direction == "BUY" else "supply"),
+        "market" if (inside and confirmed) else "limit", "actionable" if confirmed else "pending_confirmation",
+        entry, (z.bottom, z.top), stop, [], [], "H1", ctx.price,
+        technical=[f"H1 unmitigated {'order block' if 'ob' in z.kind else 'FVG'} {z.bottom:.5g}-{z.top:.5g} "
+                   f"({z.time[:16]} UTC) in the direction of the higher-timeframe trend"],
+        confirmation=("Confirmed: M15 CHOCH inside the zone." if confirmed else
+                      f"Wait for price to reach the zone and print an M15 {d} CHOCH before entering."),
+        invalidation=f"H1 close {'below' if direction == 'BUY' else 'above'} "
+                     f"{z.bottom if direction == 'BUY' else z.top:.5g}.",
+        expiry=_expiry(ctx, "H1"),
+    )
+
+
+def _breakout_retest(ctx: Context, direction: str, frames) -> Setup | None:
+    """Recent H1 break of structure, price retesting the broken level."""
+    st = ctx.mtf.structures.get("H1")
+    df = frames.get("H1")
+    if st is None or df is None:
+        return None
+    d = "bullish" if direction == "BUY" else "bearish"
+    bos = _recent(st, "BOS", d, len(df), 10)
+    if not bos:
+        return None
+    atr_h1 = ctx.mtf.indicators.get("H1", {}).get("atr") or 0
+    dist = (ctx.price - bos.level) if direction == "BUY" else (bos.level - ctx.price)
+    if not (0 <= dist <= 0.6 * atr_h1):
+        return None
+    prior = [s for s in st.swings if s.idx < bos.idx and s.kind == ("low" if direction == "BUY" else "high")]
+    if not prior:
+        return None
+    ref = prior[-1].price
+    stop = ref - _buffer(ctx, "H1") if direction == "BUY" else ref + _buffer(ctx, "H1")
+    return Setup(
+        ctx.inst.symbol, direction, "Breakout and retest", "limit", "pending_confirmation",
+        bos.level, (min(bos.level, ctx.price), max(bos.level, ctx.price)), stop, [], [], "H1", ctx.price,
+        technical=[f"H1 {d} BOS through {bos.level:.5g} ({bos.time[:16]} UTC); price now retesting it"],
+        confirmation=f"Wait for a rejection candle / M15 {d} CHOCH at {bos.level:.5g}.",
+        invalidation=f"H1 close back {'below' if direction == 'BUY' else 'above'} {ref:.5g}.",
+        expiry=_expiry(ctx, "H1"),
+    )
+
+
+# ------------------------------------------------------------------ scoring
+def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
+    sign = 1 if s.direction == "BUY" else -1
+    want = "bullish" if sign > 0 else "bearish"
+    v = ctx.mtf.views
+    b: dict[str, float] = {}
+
+    htf = 0.0
+    for tf, pts in (("D1", 8), ("H4", 7), ("W1", 5)):
+        tv = v.get(tf)
+        if not tv:
+            continue
+        if tv.trend == want:
+            htf += pts
+        elif tv.trend == "ranging" and tv.ema_stack == want:
+            htf += pts * 0.5
+    b["htf_alignment"] = htf
+
+    st_pts = 0.0
+    etf = v.get(s.entry_timeframe)
+    if etf and etf.trend == want:
+        st_pts += 5
+    if etf and etf.last_event and etf.last_event["direction"] == want:
+        st_pts += 5
+    h1 = v.get("H1")
+    if h1 and h1.trend == want:
+        st_pts += 5
+    b["structure"] = st_pts
+
+    sr = 6.0  # every setup type is anchored on a detected zone/level by construction
+    if "sweep" in s.setup_type.lower():
+        sr += 4
+    else:
+        sweep = ctx.mtf.structures.get("H1")
+        if sweep and any(e.kind == "SWEEP" and e.direction == want for e in sweep.events[-6:]):
+            sr += 2
+    sr += 0 if path_blocked else 5
+    b["sr_liquidity"] = min(sr, 15)
+
+    b["entry_confirmation"] = 15.0 if s.status == "actionable" else 6.0
+
+    rr2 = s.rr[1] if len(s.rr) > 1 else 0
+    b["risk_reward"] = 15.0 if rr2 >= 4 else 13.0 if rr2 >= 3 else 11.0 if rr2 >= 2.5 else 9.0 if rr2 >= 2 else 0.0
+
+    ind = ctx.mtf.indicators.get("H1", {})
+    mv = 0.0
+    r = ind.get("rsi")
+    if r is not None:
+        if (sign > 0 and 45 <= r <= 70) or (sign < 0 and 30 <= r <= 55):
+            mv += 3
+        elif (sign > 0 and r < 75) or (sign < 0 and r > 25):
+            mv += 1
+    mh = ind.get("macd_hist")
+    if mh is not None and mh * sign > 0:
+        mv += 3
+    ar = ind.get("atr_ratio")
+    if ar is not None:
+        mv += 4 if 0.7 <= ar <= 1.8 else 1 if ar <= 2.5 else 0
+    b["momentum_volatility"] = mv
+
+    fn = 0.0
+    if ctx.strength_diff is not None:
+        dd = ctx.strength_diff * sign
+        fn += 5 if dd >= 30 else 3 if dd >= 15 else 1 if dd >= 0 else 0
+        s.fundamental.append(f"Currency strength differential {ctx.strength_diff:+.0f} "
+                             f"({'supports' if dd > 0 else 'opposes'} {s.direction}).")
+    else:
+        fn += 2
+        s.fundamental.append("No currency-strength differential available for this instrument.")
+    if not ctx.event_risk:
+        fn += 5
+        s.fundamental.append("No high-impact scheduled events for related currencies in the next 2 hours.")
+    else:
+        names = ", ".join(f"{e['currency']} {e['title']} ({e['time_wat']} WAT)" for e in ctx.event_risk[:3])
+        s.fundamental.append(f"High-impact event risk: {names}.")
+    b["fundamental_news"] = fn
+
+    for k, mx in SCORE_WEIGHTS.items():
+        b[k] = round(min(b.get(k, 0), mx), 1)
+    return b
+
+
+# ---------------------------------------------------------------- pipeline
+def generate(ctx: Context, frames) -> list[Setup]:
+    if ctx.mtf.bias == "neutral":
+        return []
+    direction = "BUY" if ctx.mtf.bias == "bullish" else "SELL"
+    sign = 1 if direction == "BUY" else -1
+    out: list[Setup] = []
+    for builder in (_sweep_mss, _zone_pullback, _breakout_retest):
+        s = builder(ctx, direction, frames)
+        if s is None:
+            continue
+        s.simulated, s.session, s.htf_bias = ctx.simulated, ctx.session_label, ctx.mtf.bias
+        risk = abs(s.entry - s.stop)
+        if risk <= 0 or (s.entry - s.stop) * sign <= 0:
+            continue
+        s.targets, s.target_sources, blocked = _targets(ctx, direction, s.entry, s.stop)
+        s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
+        s.spread = ctx.spread
+        s.warnings += ctx.mtf.conflicts
+
+        # --- hard gates (a failed gate rejects; it is never scored around) ---
+        if s.rr[0] < ctx.cfg.min_rr:
+            s.rejected_reason = f"TP1 R:R {s.rr[0]} below minimum {ctx.cfg.min_rr}"
+        moved = (ctx.price - s.entry) * sign
+        if s.order_type != "market" and moved > 0.5 * risk:
+            s.rejected_reason = "Price already moved more than 0.5R beyond entry: do not chase."
+        if ctx.spread is None:
+            s.spread_note = "Spread unknown (provider has no bid/ask). Check broker spread before entry."
+            s.warnings.append(s.spread_note)
+        else:
+            ratio = ctx.spread / risk
+            s.spread_note = f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips = {ratio:.0%} of stop distance."
+            if ratio > ctx.cfg.max_spread_to_stop_ratio:
+                s.rejected_reason = f"Spread too large relative to stop ({ratio:.0%})."
+            if ctx.spread / ctx.inst.pip_size > ctx.inst.max_spread_pips:
+                s.rejected_reason = f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips exceeds instrument limit."
+        if ctx.event_risk:
+            s.warnings.append("High-impact news inside the next 2 hours: wait until after the release.")
+            if s.status == "actionable":
+                s.status = "pending_confirmation"
+        if ctx.session_score < 0.5 and not ctx.inst.trades_24_7:
+            s.warnings.append("Current session is not this instrument's most liquid window.")
+
+        s.score_breakdown = score(ctx, s, blocked)
+        if blocked:
+            s.warnings.append("A major opposing level sits before TP1; expect a reaction there.")
+        s.score = round(sum(s.score_breakdown.values()), 1)
+        s.classification = classify(s.score)
+        out.append(s)
+    # One idea per instrument: keep the best-scoring non-rejected setup first.
+    out.sort(key=lambda x: (x.rejected_reason is not None, -x.score))
+    return out
