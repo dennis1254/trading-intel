@@ -84,11 +84,23 @@ if ($SkipInstall) {
 }
 
 # ------------------------------------------------------------------ launch
+# The dashboard runs as a production build (faster, and free of dev-server quirks). Rebuild only
+# when the source changed since the last build, e.g. after a git pull.
+$buildId = Join-Path $Frontend '.next\BUILD_ID'
+$needBuild = -not (Test-Path $buildId)
+if (-not $needBuild) {
+    $built = (Get-Item $buildId).LastWriteTime
+    $newer = Get-ChildItem -Recurse -File (Join-Path $Frontend 'src'), (Join-Path $Frontend 'package-lock.json'), (Join-Path $Frontend 'next.config.ts') |
+             Where-Object { $_.LastWriteTime -gt $built } | Select-Object -First 1
+    $needBuild = [bool]$newer
+}
+$dashCmd = if ($needBuild) { "Write-Host 'Building the dashboard (about a minute)...'`nnpm run build`nif (`$LASTEXITCODE -eq 0) { npm start }" } else { 'npm start' }
+
 $services = @(
     @{ Title = 'MT5 bridge';  Dir = $Bridge;   Cmd = "& '$bridgePy' bridge.py" },
     @{ Title = 'Backend API'; Dir = $Backend;  Cmd = "& '$backendPy' -m uvicorn app.api.main:app --port 8000" },
     @{ Title = 'Worker';      Dir = $Backend;  Cmd = "& '$backendPy' -m app.worker" },
-    @{ Title = 'Dashboard';   Dir = $Frontend; Cmd = 'npm run dev' }
+    @{ Title = 'Dashboard';   Dir = $Frontend; Cmd = $dashCmd }
 )
 
 function Start-One($svc) {
@@ -126,6 +138,13 @@ for ($i = 0; $i -lt 30; $i++) {
     try { if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri 'http://127.0.0.1:8000/health').StatusCode -eq 200) { Say 'Backend API is up.' 'Green'; break } } catch { }
     Start-Sleep -Seconds 2
 }
-if (-not $NoBrowser) { Start-Sleep -Seconds 6; Start-Process 'http://localhost:3000' }
+if (-not $NoBrowser) {
+    # Wait for the dashboard (a first build takes a while), then open it.
+    for ($i = 0; $i -lt 90; $i++) {
+        try { if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri 'http://localhost:3000').StatusCode -eq 200) { break } } catch { }
+        Start-Sleep -Seconds 2
+    }
+    Start-Process 'http://localhost:3000'
+}
 
 Say 'All started. Close a tab or press Ctrl+C in it to stop that part. Keep this PC awake during trading hours.' 'Green'
