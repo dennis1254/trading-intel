@@ -51,7 +51,7 @@ class Runtime:
     async def get_sentiment(self, max_age_s: int = 3600) -> dict:
         now = datetime.now(timezone.utc)
         if not self._sentiment_at or (now - self._sentiment_at).total_seconds() > max_age_s:
-            self.sentiment = await sentiment.snapshot()
+            self.sentiment = await sentiment.snapshot(self.sf, self.settings.cftc_app_token)
             self._sentiment_at = now
         return self.sentiment
 

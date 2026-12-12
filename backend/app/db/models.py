@@ -213,6 +213,14 @@ class BestSessionOverride(Base):
     sessions: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class CacheEntry(Base):
+    """Last good copy of slow-changing external data (e.g. the weekly COT report)."""
+    __tablename__ = "cache_entries"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

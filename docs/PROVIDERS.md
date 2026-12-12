@@ -97,6 +97,19 @@ readers from some networks; a blocked feed shows in the News page banner and is 
 worked around. ForexFactory publishes no news feed and forbids scraping its site, so only its
 calendar export (above) is used.
 
+## Sentiment
+
+- **CFTC Commitments of Traders** (official, weekly): `publicreporting.cftc.gov` Socrata API.
+  If the dashboard says the CFTC refused the request (HTTP 403) or is rate-limiting (429), create a
+  free app token: sign up / sign in at publicreporting.cftc.gov, open your profile's
+  *Developer Settings*, choose *Create New App Token*, and put the token in `CFTC_APP_TOKEN` in
+  `backend/.env`. The platform sends it as `X-App-Token`. Until COT can be fetched again, the last
+  report fetched successfully is shown with its report date (COT only changes once a week).
+- **Crypto Fear & Greed** (alternative.me): a daily index; the card shows today's value, the value
+  seven days earlier, and when it was last updated.
+- **Binance funding and open interest**: unavailable where Binance restricts its futures API; this is
+  reported, never worked around.
+
 ## Charting
 
 The dashboard embeds TradingView's free Advanced Chart widget (permitted embed; no private API).

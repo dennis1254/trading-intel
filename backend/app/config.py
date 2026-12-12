@@ -35,6 +35,7 @@ class Settings(BaseSettings):
 
     # --- calendar ---
     calendar_provider: str | None = "faireconomy"
+    cftc_app_token: str | None = None    # optional free Socrata app token for the CFTC COT API
     news_media_feeds: bool = True   # FXStreet/CoinDesk/Investing.com/Myfxbook RSS besides central banks
     news_disabled_feeds: list[str] = []   # e.g. ["Myfxbook", "Investing.com Crypto"]
 
