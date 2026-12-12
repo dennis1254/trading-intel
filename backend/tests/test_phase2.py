@@ -303,3 +303,40 @@ def test_backtest_left_running_by_a_restart_is_marked_interrupted(monkeypatch, t
     with TestClient(main.app) as c:            # backend restarted
         [run] = c.get("/api/backtests").json()
         assert run["status"] == "failed" and run["error"].startswith("Interrupted")
+
+
+def test_backtest_reports_progress_from_the_worker_process(tmp_path):
+    from app.db.models import CacheEntry, make_session_factory
+    url = f"sqlite:///{tmp_path}/p.db"
+    sf = make_session_factory(url)
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["EURUSD", "BTCUSD"], start=start, end=start + timedelta(days=5), step_hours=1)
+
+    async def go():
+        seen = []
+        task = asyncio.create_task(bt.run(None, None, cfg, history_loader=loader, offload=True,
+                                          progress=bt.Progress(url, 7)))
+        while not task.done():
+            await asyncio.sleep(0.05)
+            with sf() as db:
+                row = db.get(CacheEntry, "backtest.progress.7")
+                if row and (not seen or seen[-1] != (row.value["pct"], row.value["stage"])):
+                    seen.append((row.value["pct"], row.value["stage"]))
+        await task
+        return seen
+
+    try:
+        seen = asyncio.run(go())
+    finally:
+        bt.shutdown_pool()
+    pcts = [p for p, _ in seen]
+    assert pcts == sorted(pcts) and pcts[-1] == 98.0 and seen[-1][1] == "Building report"
+    assert any(s.startswith("Simulating EURUSD") and 0 < p < 49 for p, s in seen)
+    assert any(s.startswith("Simulating BTCUSD") and p >= 49 for p, s in seen)
+    assert len({p for p, s in seen if s.startswith("Simulating")}) >= 4    # the worker updates as it goes

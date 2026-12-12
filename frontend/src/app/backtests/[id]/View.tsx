@@ -3,9 +3,10 @@ import { useApi } from "@/lib/useApi";
 import { dirClass, fmt, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
+import { RunProgress } from "@/components/RunProgress";
 
 export function BacktestDetailView({ id }: { id: string }) {
-  const { data, loading, error } = useApi<any>(`/api/backtests/${id}?include_trades=true`, 20_000);
+  const { data, loading, error, reload } = useApi<any>(`/api/backtests/${id}?include_trades=true`);
   // The summary is filled in only when a run finishes: running and failed runs have an empty one.
   const s = data?.status === "ok" && data?.summary?.config ? data.summary : null;
   const cfg = data?.config;
@@ -20,7 +21,9 @@ export function BacktestDetailView({ id }: { id: string }) {
       {data && !s && cfg && (
         <h1 className="text-lg font-semibold">Backtest #{data.id}: {cfg.symbols?.join(", ")} · {cfg.start?.slice(0, 10)} → {cfg.end?.slice(0, 10)}</h1>
       )}
-      {data?.status === "running" && <Banner>Still running. This page refreshes on its own.</Banner>}
+      {data?.status === "running" && (
+        <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">Results appear here when it finishes. The estimate improves as it runs.</p></Card>
+      )}
       {data?.status === "failed" && <Banner tone="red">Failed: {data.error}</Banner>}
       {data?.simulated && <Banner>This run used SIMULATED development data. Its results say nothing about real markets.</Banner>}
       {s && (

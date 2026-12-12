@@ -5,9 +5,10 @@ import { useSearchParams } from "next/navigation";
 import { useApi, useToken } from "@/lib/useApi";
 import { pct, post, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
+import { ProgressBar } from "@/components/RunProgress";
 
 export function BacktestsView() {
-  const list = useApi<any[]>("/api/backtests", 15_000);
+  const list = useApi<any[]>("/api/backtests", 4_000);
   const strategies = useApi<any>("/api/strategies", 60_000);
   const preset = useSearchParams().get("custom");
   // null = not touched yet: use the strategies that are switched on (or the one passed in the link).
@@ -75,7 +76,8 @@ export function BacktestsView() {
                 <td><Link className="link" href={`/backtests/${r.id}`}>#{r.id}</Link></td><td>{wat(r.created_at)}</td>
                 <td>{r.config?.symbols?.join(", ")}{r.simulated && <Pill tone="amber">SIM</Pill>}</td>
                 <td>{r.config?.start?.slice(0, 10)} → {r.config?.end?.slice(0, 10)}</td>
-                <td>{r.status === "failed" ? <span className="text-rose-400" title={r.error}>failed</span> : r.status}</td>
+                <td>{r.status === "failed" ? <span className="text-rose-400" title={r.error}>failed</span>
+                  : r.status === "running" ? <ProgressBar p={r.progress} compact /> : r.status}</td>
                 <td>{r.published?.triggered ?? "-"}</td><td>{pct(r.published?.win_rate)}</td>
                 <td className={r.published?.expectancy_r > 0 ? "text-emerald-400" : r.published?.expectancy_r < 0 ? "text-rose-400" : ""}>{r.published?.expectancy_r ?? "-"}</td>
                 <td>{r.published?.profit_factor ?? "-"}</td>

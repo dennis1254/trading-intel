@@ -14,7 +14,7 @@ from sqlalchemy import desc, select
 import asyncio
 import logging
 
-from ..db.models import BacktestRun, BestSessionOverride, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, BestSessionOverride, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
 from ..engine import risk as risk_mod
@@ -577,7 +577,9 @@ class BacktestRequest(BaseModel):
 
 async def _run_backtest(run_id: int, cfg: bt.BTConfig):
     try:
-        rep = await bt.run(rt.md, rt.sf, cfg, offload=True)
+        rep = await bt.run(rt.md, rt.sf, cfg, offload=True,
+                           progress=bt.Progress(rt.settings.database_url, run_id, stage="Starting"))
+
         def save():
             with rt.sf() as db:
                 r = db.get(BacktestRun, run_id)
@@ -592,6 +594,25 @@ async def _run_backtest(run_id: int, cfg: bt.BTConfig):
             r = db.get(BacktestRun, run_id)
             r.status, r.error, r.finished_at = "failed", str(exc)[:1000], datetime.now(timezone.utc)
             db.commit()
+    finally:
+        with rt.sf() as db:
+            row = db.get(CacheEntry, f"backtest.progress.{run_id}")
+            if row:
+                db.delete(row)
+                db.commit()
+
+
+def _progress(db, r: BacktestRun) -> dict | None:
+    """Percent complete, current stage and an ETA for a running backtest."""
+    if r.status != "running":
+        return None
+    row = db.get(CacheEntry, f"backtest.progress.{r.id}")
+    pct = float(row.value.get("pct", 0)) if row else 0.0
+    stage = row.value.get("stage", "Starting") if row else "Queued"
+    start = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)
+    elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+    eta = round(elapsed / pct * (100 - pct)) if pct >= 3 else None
+    return {"pct": pct, "stage": stage, "elapsed_s": round(elapsed), "eta_s": eta}
 
 
 _bt_tasks: set = set()
@@ -638,9 +659,9 @@ async def start_backtest(req: BacktestRequest):
 def list_backtests():
     with rt.sf() as db:
         rows = db.scalars(select(BacktestRun).order_by(desc(BacktestRun.created_at)).limit(50)).all()
-    return [{"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "status": r.status,
-             "config": r.config, "published": (r.summary or {}).get("published"), "error": r.error,
-             "simulated": r.simulated} for r in rows]
+        return [{"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "status": r.status,
+                 "config": r.config, "published": (r.summary or {}).get("published"), "error": r.error,
+                 "simulated": r.simulated, "progress": _progress(db, r)} for r in rows]
 
 
 @app.get("/api/backtests/{run_id}")
@@ -650,7 +671,8 @@ def get_backtest(run_id: int, include_trades: bool = False):
         if not r:
             raise HTTPException(404)
         out = {"id": r.id, "status": r.status, "config": r.config, "summary": r.summary, "error": r.error,
-               "created_at": r.created_at, "finished_at": r.finished_at, "simulated": r.simulated}
+               "created_at": r.created_at, "finished_at": r.finished_at, "simulated": r.simulated,
+               "progress": _progress(db, r)}
         if include_trades:
             out["trades"] = r.trades
         return out
