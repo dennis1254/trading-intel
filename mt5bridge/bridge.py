@@ -42,6 +42,21 @@ ALIASES: dict[str, list[str]] = {
 SUFFIX = re.compile(r"^[a-z0-9]{0,4}$|^[._#-][A-Za-z0-9]{0,6}$|^(cash|Cash|\.cash)$")
 
 
+def load_env_file(path: str, env: dict) -> None:
+    """Read KEY=VALUE lines from a .env file into env, without overriding variables already set."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8-sig") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip().strip('"').strip("'")
+            if key.strip() and value:
+                env.setdefault(key.strip(), value)
+
+
 def load_mt5():  # separated so tests can inject a fake terminal
     import MetaTrader5  # type: ignore  # Windows-only official package
     return MetaTrader5
@@ -299,6 +314,7 @@ def create_app(bridge: Bridge) -> FastAPI:
 if __name__ == "__main__":  # pragma: no cover
     import uvicorn
     logging.basicConfig(level=logging.INFO)
+    load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), os.environ)
     b = Bridge(load_mt5())
     b.connect()
     uvicorn.run(create_app(b), host=os.environ.get("BRIDGE_HOST", "127.0.0.1"),

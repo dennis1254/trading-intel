@@ -55,6 +55,13 @@ or set `NEXT_PUBLIC_API_URL`).
 
 ## Running natively on Windows (next to the MT5 bridge)
 
+**One command:** after creating `mt5bridge\.env` (from `.env.example`) and `backend\.env`, double-click
+`start-all.cmd` in the repository root. It checks that the two tokens match, installs missing
+dependencies on first run, then opens the bridge, API, worker and dashboard in separate Windows
+Terminal tabs (or PowerShell windows) and opens the dashboard in your browser.
+
+Manual steps, if you prefer:
+
 Tested pieces: the bridge on Windows with Python 3.14. The backend runs the same way:
 
 ```powershell

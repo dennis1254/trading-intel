@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { notifyTokenChange, useApi, useToken } from "@/lib/useApi";
 import { API_URL, post, setToken } from "@/lib/api";
-import { Card, Pill, Table } from "@/components/ui";
+import { Card, Pill, State, Table } from "@/components/ui";
 
 export default function Settings() {
   const status = useApi<any>("/api/status");
@@ -40,6 +40,7 @@ export default function Settings() {
       </Card>
 
       <Card title="Integrations">
+        <State loading={status.loading} error={status.error && `${status.error}. Is the backend API running on ${API_URL}?`} />
         {st && (
           <Table head={["Integration", "State"]}>
             <tr><td>Market data</td><td>{st.providers_configured.length ? st.providers_configured.join(", ") : <Pill tone="red">none configured</Pill>}{st.simulated_data_enabled && <Pill tone="amber">simulated data enabled</Pill>}</td></tr>

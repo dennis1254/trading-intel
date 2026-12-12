@@ -37,6 +37,10 @@ a separate, explicit approval mechanism.
 
 ## Quick start
 
+**Windows with MT5 (Exness):** fill in `mt5bridge\.env` and `backend\.env`, then double-click `start-all.cmd`.
+
+**Docker:**
+
 ```bash
 cp backend/.env.example backend/.env    # add your keys (see docs/PROVIDERS.md)
 docker compose up -d --build            # Postgres + API (8000) + worker + dashboard (3000)
