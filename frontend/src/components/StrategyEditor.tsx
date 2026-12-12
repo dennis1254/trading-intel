@@ -68,7 +68,34 @@ function CondRow({ c, set, del }: { c: Def; set: (c: Def) => void; del: () => vo
   );
 }
 
-export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: number; onDone: () => void }) {
+const PARAM_LABEL: Record<string, Record<string, string>> = {
+  sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
+  zone_pullback: { max_atr_distance: "Price within (× H1 ATR of the zone)", confirm_within_bars: "M15 CHOCH within (candles)", zone: "Zone type" },
+  breakout_retest: { bos_within_bars: "H1 BOS within (candles)", retest_max_atr: "Retest within (× H1 ATR beyond the level)" },
+};
+
+function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
+  const v: Def = { entry_pips: 0, stop_pips: 0, tp_pips: 0, ...(o ?? {}) };
+  const f = (k: string, label: string, help: string) => (
+    <label className="flex flex-col gap-1" title={help}>{label}
+      <span><Num v={v[k]} step="0.1" on={(x) => set({ ...v, [k]: x })} /> pips</span>
+      <span className="text-xs text-zinc-500">{help}</span></label>
+  );
+  return (
+    <div className="space-y-1 rounded border border-zinc-800 p-2">
+      <div className="font-medium">Pip offsets (to allow for the spread)</div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {f("entry_pips", "Entry", "Positive: BUY entry higher, SELL entry lower, so the order fills despite the spread.")}
+        {f("stop_pips", "Stop-loss", "Positive: stop moved further away (wider), so the spread alone does not stop you out.")}
+        {f("tp_pips", "Take-profits", "Positive: every target moved closer, so it fills before the level.")}
+      </div>
+      <p className="text-xs text-zinc-500">One pip is 0.0001 on most pairs, 0.01 on JPY pairs, 0.1 on gold, 1 point on indices and BTC. Risk, R:R and lot size are worked out after the offsets; negative values move the other way.</p>
+    </div>
+  );
+}
+
+export function StrategyEditor({ initial, id, enabled = true, builtins = [], onDone }:
+  { initial: Def; id?: number; enabled?: boolean; builtins?: Def[]; onDone: () => void }) {
   const [d, setD] = useState<Def>(() => structuredClone(initial));
   const [mode, setMode] = useState<"form" | "json">("form");
   const [json, setJson] = useState("");
@@ -99,7 +126,7 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
     const def = current(); if (!def) return;
     setBusy(true); setErr(null);
     try {
-      if (id) await send("PUT", `/api/strategies/custom/${id}`, { definition: def, enabled: true });
+      if (id) await send("PUT", `/api/strategies/custom/${id}`, { definition: def, enabled });
       else await post("/api/strategies", { definition: def, enabled: true });
       onDone();
     } catch (e) { setErr(String(e)); } finally { setBusy(false); }
@@ -133,8 +160,29 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
               Only trade each instrument in its best sessions</label>
           </div>
 
+          {d.base && (() => {
+            const b = builtins.find((x) => x.key === d.base);
+            const params = { ...(b?.params ?? {}), ...(d.base_params ?? {}) };
+            return (
+              <div className="space-y-2 rounded border border-sky-900 p-2">
+                <div className="font-medium">Based on the built-in: {b?.name ?? d.base}</div>
+                <p className="text-xs text-zinc-400">Entry, stop-loss and confirmation follow the built-in&apos;s rules with the settings below. Change them, add extra conditions, or use the pip offsets.</p>
+                <div className="flex flex-wrap gap-4">
+                  {Object.keys(params).map((k) => (
+                    <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[d.base]?.[k] ?? k}
+                      {k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
+                        on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}
+                    </label>
+                  ))}
+                  {b?.params && <button type="button" className="secondary self-end" onClick={() => u("base_params")(b.params)}>Reset to built-in</button>}
+                </div>
+              </div>
+            );
+          })()}
+
           <div>
-            <div className="mb-1 font-medium">Conditions (all must be true on closed candles)</div>
+            <div className="mb-1 font-medium">{d.base ? "Extra conditions (optional, all must be true)" : "Conditions (all must be true on closed candles)"}</div>
             <div className="space-y-2">
               {(d.conditions ?? []).map((c: Def, i: number) => (
                 <CondRow key={i} c={c} set={(n) => u("conditions")(d.conditions.map((x: Def, j: number) => (j === i ? n : x)))}
@@ -145,6 +193,7 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
           </div>
 
           <div className="grid gap-3 md:grid-cols-3">
+            {!d.base && <>
             <div className="space-y-1 rounded border border-zinc-800 p-2">
               <div className="font-medium">Entry</div>
               <Sel v={d.entry?.type ?? "market"} opts={["market", "zone", "impulse_retrace"]}
@@ -162,6 +211,7 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
                 labels={{ swing: "Beyond the last swing", atr: "ATR multiple", zone: "Beyond the entry zone", impulse: "Beyond the impulse candle" }} on={(t) => u("stop")({ type: t })} />
               {d.stop?.type === "atr" && <div><Num v={d.stop.multiple ?? 1.5} on={us("multiple")} w="w-16" /> × ATR</div>}
             </div>
+            </>}
             <div className="space-y-1 rounded border border-zinc-800 p-2">
               <div className="font-medium">Take-profits</div>
               <Sel v={targets.type} opts={["levels", "r_multiples"]} labels={{ levels: "Next real levels (recommended)", r_multiples: "Fixed R multiples" }}
@@ -171,6 +221,7 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
               ))}</div>}
             </div>
           </div>
+          <Offsets o={d.offsets} set={u("offsets")} />
         </>
       )}
       {err && <Banner tone="red">{err}</Banner>}

@@ -154,3 +154,97 @@ def test_best_sessions_api(monkeypatch, tmp_path):
         assert strat.load_active(main.rt.sf).best_for(main.get_inst("USDJPY")) == ["Asian", "London"]
         r = c.put("/api/sessions/best/USDJPY", headers=h, json={"sessions": None}).json()
         assert not r["edited"] and r["sessions"] == ["Asian", "New York"]
+
+
+# ------------------------------------------------- copies of built-ins, pip offsets
+def _loader():
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+    return loader
+
+
+def _bt(strategies, symbols=("EURUSD", "GBPUSD"), days=30):
+    start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=list(symbols), start=start, end=start + timedelta(days=days), step_hours=2,
+                      record_min_score=0, strategies=strategies)
+    return asyncio.run(bt.run(None, None, cfg, history_loader=_loader(), offload=False))
+
+
+def test_a_copy_of_a_builtin_validates_and_takes_its_settings():
+    for key in strat.BUILTIN:
+        cs = strat.CustomStrategy.model_validate(strat.duplicate_builtin(key, "My copy"))
+        assert cs.base == key and cs.entry is None and cs.stop is None and cs.conditions == []
+        assert cs.base_params == strat.BASE_PARAMS[key]().model_dump()
+    d = strat.duplicate_builtin("zone_pullback", "My copy")
+    with pytest.raises(ValidationError, match="max_atr_distance"):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"max_atr_distance": 9}})
+    with pytest.raises(ValidationError, match="surprise"):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"surprise": 1}})
+    with pytest.raises(ValidationError, match="base_params needs base"):
+        strat.CustomStrategy.model_validate({**strat.EXAMPLE, "base_params": {"zone": "fvg"}})
+    with pytest.raises(ValidationError, match="entry and stop"):
+        strat.CustomStrategy.model_validate({k: v for k, v in strat.EXAMPLE.items() if k != "stop"})
+
+
+def test_unchanged_copies_trade_exactly_like_the_builtins():
+    a = _bt({"builtins": list(strat.BUILTIN), "custom": []})
+    b = _bt({"builtins": [], "custom": [strat.duplicate_builtin(k, f"Copy {k}") for k in strat.BUILTIN]})
+    key = lambda t: (t["time"], t["symbol"], t["direction"], t["entry"], t["stop"], tuple(t["targets"]), t["status"])
+    assert a["trades"], "simulated data should give the built-ins something to trade"
+    assert sorted(map(key, a["trades"])) == sorted(map(key, b["trades"]))
+    assert {t["setup_type"] for t in b["trades"]} <= {f"Custom: Copy {k}" for k in strat.BUILTIN}
+
+
+def test_pip_offsets_move_entry_stop_and_targets():
+    plain = strat.duplicate_builtin("sweep_mss", "Plain")
+    moved = {**plain, "name": "Moved", "offsets": {"entry_pips": 2, "stop_pips": 3, "tp_pips": 0}}
+    tp = {**plain, "name": "Moved TP", "offsets": {"entry_pips": 2, "stop_pips": 3, "tp_pips": 1}}
+    a, b, c = ({(t["time"], t["symbol"]): t for t in _bt({"builtins": [], "custom": [d]})["trades"]}
+               for d in (plain, moved, tp))
+    assert a.keys() & b.keys() and b.keys() & c.keys()   # later trades can differ once fills differ
+    pip = 0.0001
+    for k in a.keys() & b.keys():
+        x, y = a[k], b[k]
+        s = 1 if x["direction"] == "BUY" else -1
+        assert y["entry"] - x["entry"] == pytest.approx(s * 2 * pip, abs=1e-9)      # earlier fill
+        assert x["stop"] - y["stop"] == pytest.approx(s * 3 * pip, abs=1e-9)       # wider stop
+    for k in b.keys() & c.keys():
+        y, z = b[k], c[k]
+        s = 1 if y["direction"] == "BUY" else -1
+        assert (z["entry"], z["stop"]) == (y["entry"], y["stop"])
+        for ty, tz in zip(y["targets"], z["targets"]):
+            assert ty - tz == pytest.approx(s * 1 * pip, abs=1e-9)                 # each target 1 pip closer
+
+
+def test_offsets_apply_before_fixed_r_targets():
+    d = {**strat.duplicate_builtin("sweep_mss", "R copy"), "targets": {"type": "r_multiples", "values": [2, 3, 4]},
+         "offsets": {"entry_pips": 1, "stop_pips": 2, "tp_pips": 0}}
+    trades = _bt({"builtins": [], "custom": [d]})["trades"]
+    assert trades
+    for t in trades:
+        assert t["rr"][0] == pytest.approx(2.0, abs=0.01)
+
+
+def test_duplicate_api(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    from app.api import main
+    h = {"X-API-Token": "tok"}
+    with TestClient(main.app) as c:
+        assert c.post("/api/strategies/duplicate/sweep_mss").status_code == 401
+        assert c.post("/api/strategies/duplicate/nope", headers=h).status_code == 404
+        one = c.post("/api/strategies/duplicate/sweep_mss", headers=h).json()
+        two = c.post("/api/strategies/duplicate/sweep_mss", headers=h).json()
+        assert one["name"] == "Copy of Liquidity sweep + market structure shift"
+        assert two["name"] == one["name"] + " (2)"
+        assert not one["enabled"] and one["valid"] and one["definition"]["base"] == "sweep_mss"
+        edited = {**one["definition"], "base_params": {"choch_within_bars": 8, "sweep_window_bars": 30},
+                  "offsets": {"entry_pips": 1.5, "stop_pips": 2, "tp_pips": 1}}
+        r = c.put(f"/api/strategies/custom/{one['id']}", headers=h, json={"definition": edited, "enabled": True})
+        assert r.status_code == 200 and r.json()["definition"]["base_params"]["choch_within_bars"] == 8
+        listed = c.get("/api/strategies").json()
+        assert listed["builtin"][0]["params"] == strat.SweepParams().model_dump()

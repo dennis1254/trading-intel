@@ -427,7 +427,8 @@ def list_strategies():
         off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
         rows = db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()
         custom = [_custom_out(r) for r in rows]
-    return {"builtin": [{"key": k, "enabled": k not in off, **v} for k, v in strat.BUILTIN.items()],
+    return {"builtin": [{"key": k, "enabled": k not in off, "params": strat.BASE_PARAMS[k]().model_dump(), **v}
+                        for k, v in strat.BUILTIN.items()],
             "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
             "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS)}
 
@@ -454,6 +455,24 @@ def create_strategy(body: StrategyIn):
         if db.scalar(select(CustomStrategyRow.id).where(CustomStrategyRow.name == cs.name)):
             raise HTTPException(409, f"A strategy named '{cs.name}' already exists.")
         r = CustomStrategyRow(name=cs.name, definition=cs.model_dump(by_alias=True), enabled=body.enabled)
+        db.add(r)
+        db.commit()
+        return _custom_out(r)
+
+
+@app.post("/api/strategies/duplicate/{key}", dependencies=[Depends(require_token)])
+def duplicate_builtin(key: str):
+    """Save an editable copy of a built-in. It starts switched off so it does not double the built-in's signals."""
+    if key not in strat.BUILTIN:
+        raise HTTPException(404)
+    with rt.sf() as db:
+        names = set(db.scalars(select(CustomStrategyRow.name)).all())
+        base, n = f"Copy of {strat.BUILTIN[key]['name']}", 1
+        name = base
+        while name in names:
+            n += 1
+            name = f"{base} ({n})"
+        r = CustomStrategyRow(name=name, definition=strat.duplicate_builtin(key, name), enabled=False)
         db.add(r)
         db.commit()
         return _custom_out(r)

@@ -212,6 +212,40 @@ class Targets(BaseModel):
         return v
 
 
+class SweepParams(BaseModel):
+    choch_within_bars: int = Field(16, ge=2, le=100, description="M15 CHOCH within this many candles")
+    sweep_window_bars: int = Field(24, ge=2, le=200, description="sweep within this many candles before the CHOCH")
+    model_config = {"extra": "forbid"}
+
+
+class PullbackParams(BaseModel):
+    max_atr_distance: float = Field(1.0, ge=0, le=5, description="price within this many H1 ATRs of the zone")
+    confirm_within_bars: int = Field(8, ge=1, le=100, description="M15 CHOCH within this many candles")
+    zone: Literal["any", "order_block", "fvg"] = "any"
+    model_config = {"extra": "forbid"}
+
+
+class BreakoutParams(BaseModel):
+    bos_within_bars: int = Field(10, ge=1, le=100, description="H1 BOS within this many candles")
+    retest_max_atr: float = Field(0.6, gt=0, le=5, description="price within this many H1 ATRs beyond the level")
+    model_config = {"extra": "forbid"}
+
+
+BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams}
+BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12}
+
+
+class Offsets(BaseModel):
+    """Pip adjustments, e.g. to allow for the spread. Positive values:
+    entry: placed earlier (BUY higher / SELL lower), so a limit fills even with the spread;
+    stop: wider (BUY lower / SELL higher), so the spread alone does not stop you out;
+    take-profit: closer (BUY lower / SELL higher), so it fills before the level."""
+    entry_pips: float = Field(0, ge=-500, le=500)
+    stop_pips: float = Field(0, ge=-500, le=500)
+    tp_pips: float = Field(0, ge=-500, le=500)
+    model_config = {"extra": "forbid"}
+
+
 class CustomStrategy(BaseModel):
     name: str = Field(min_length=3, max_length=60)
     description: str = Field("", max_length=1000)
@@ -219,10 +253,14 @@ class CustomStrategy(BaseModel):
     direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
-    conditions: list[Condition] = Field(min_length=1, max_length=20)
-    entry: Entry
-    stop: Stop
+    base: Literal["sweep_mss", "zone_pullback", "breakout_retest"] | None = Field(
+        None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
+    base_params: dict = Field(default_factory=dict)
+    conditions: list[Condition] = Field(default_factory=list, max_length=20)
+    entry: Entry | None = None
+    stop: Stop | None = None
     targets: Targets = Field(default_factory=Targets)
+    offsets: Offsets = Field(default_factory=Offsets)
     expiry_hours: int = Field(12, ge=1, le=120)
     model_config = {"extra": "forbid", "populate_by_name": True}
 
@@ -238,6 +276,16 @@ class CustomStrategy(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self):
+        if self.base:
+            self.base_params = BASE_PARAMS[self.base].model_validate(self.base_params).model_dump()
+            self.entry = self.stop = None        # the built-in places entry and stop itself
+            return self
+        if self.base_params:
+            raise ValueError("base_params needs base")
+        if not self.conditions:
+            raise ValueError("conditions: add at least one condition")
+        if self.entry is None or self.stop is None:
+            raise ValueError("entry and stop are required")
         if self.stop.type == "zone" and self.entry.type != "zone":
             raise ValueError("stop type 'zone' needs entry type 'zone'")
         if self.stop.type == "impulse" and self.entry.type != "impulse_retrace":
@@ -245,7 +293,9 @@ class CustomStrategy(BaseModel):
         return self
 
     def notes(self) -> list[str]:
-        used = {c.tf for c in self.conditions if hasattr(c, "tf")} | {self.entry_timeframe, self.entry.tf or self.entry_timeframe}
+        used = {c.tf for c in self.conditions if hasattr(c, "tf")} | {self.entry_timeframe}
+        if self.entry is not None:
+            used.add(self.entry.tf or self.entry_timeframe)
         missing = sorted(used - set(BACKTEST_TIMEFRAMES))
         return [f"Backtests have no {', '.join(missing)} candles: conditions on them never pass in a backtest."] \
             if missing else []
@@ -392,6 +442,8 @@ def build(strat: CustomStrategy, ctx, direction: str, frames, best: list[str] | 
             return None
         if line:
             lines.append(line)
+    if strat.base:
+        return _from_base(strat, ctx, direction, frames, lines)
     d = _want(direction)
     sign = 1 if direction == "BUY" else -1
     etf = strat.entry.tf or strat.entry_timeframe
@@ -450,22 +502,61 @@ def build(strat: CustomStrategy, ctx, direction: str, frames, best: list[str] | 
         stop = sw[-1].price - sign * buf
         stop_txt = f"beyond the last {etf} swing {kind} {sw[-1].price:.5g}"
 
-    targets: list[float] = []
-    sources: list[str] = []
-    if strat.targets.type == "r_multiples":
-        risk = abs(entry - stop)
-        targets = [round(entry + sign * m * risk, 10) for m in strat.targets.values]
-        sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
-
     exp = ctx.now + timedelta(hours=strat.expiry_hours)
-    return Setup(
+    s = Setup(
         ctx.inst.symbol, direction, f"Custom: {strat.name}", order, "actionable",
-        entry, ezone, stop, targets, sources, etf, ctx.price,
+        entry, ezone, stop, [], [], etf, ctx.price,
         technical=lines,
         confirmation="All strategy conditions are met on closed candles.",
         invalidation=f"Stop {stop_txt}: {stop:.5g}.",
         expiry=exp,
     )
+    return _finish(strat, ctx, s)
+
+
+def _from_base(strat: CustomStrategy, ctx, direction: str, frames, lines: list[str]):
+    """A copy of a built-in: run the built-in builder with this strategy's parameters."""
+    from .setups import BUILDERS
+    if ctx.mtf.bias == "neutral" and strat.direction == "with_bias":
+        return None
+    s = BUILDERS[strat.base](ctx, direction, frames, strat.base_params)
+    if s is None:
+        return None
+    s.setup_type = f"Custom: {strat.name}"
+    s.technical = lines + s.technical
+    s.expiry = ctx.now + timedelta(hours=strat.expiry_hours)
+    return _finish(strat, ctx, s)
+
+
+def _finish(strat: CustomStrategy, ctx, s):
+    """Apply pip offsets, then fixed-R targets (from the adjusted entry and stop)."""
+    sign = 1 if s.direction == "BUY" else -1
+    pip = ctx.inst.pip_size
+    o = strat.offsets
+    if o.entry_pips:
+        s.entry = round(s.entry + sign * o.entry_pips * pip, 10)
+    if o.stop_pips:
+        s.stop = round(s.stop - sign * o.stop_pips * pip, 10)
+    if o.tp_pips:
+        s.tp_offset = o.tp_pips * pip
+    if o.entry_pips or o.stop_pips or o.tp_pips:
+        s.technical.append(f"Offsets applied: entry {o.entry_pips:+g}, stop {o.stop_pips:+g}, "
+                           f"take-profit {o.tp_pips:+g} pips (pip = {pip:g})")
+    if strat.targets.type == "r_multiples":
+        risk = abs(s.entry - s.stop)
+        s.targets = [round(s.entry + sign * m * risk, 10) for m in strat.targets.values]
+        s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
+    return s
+
+
+def duplicate_builtin(key: str, name: str) -> dict:
+    """A custom-strategy definition that behaves exactly like the built-in, ready to edit."""
+    return CustomStrategy.model_validate({
+        "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
+        "direction": "with_bias", "entry_timeframe": "M15" if key == "sweep_mss" else "H1",
+        "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
+        "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
+    }).model_dump(by_alias=True)
 
 
 # ----------------------------------------------------------------- active set
