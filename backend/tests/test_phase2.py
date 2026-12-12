@@ -253,3 +253,36 @@ def test_telegram_errors_reach_the_browser_with_cors(monkeypatch, tmp_path):
         r = c.get("/__boom", headers={"Origin": "http://localhost:3000"})
         assert r.status_code == 500 and "kaboom" in r.json()["detail"]
         assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_backtest_offloaded_to_process_keeps_event_loop_free():
+    """The simulation runs in a separate process: the event loop keeps ticking meanwhile,
+    and the result matches the in-process run."""
+    import time
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["BTCUSD"], start=start, end=start + timedelta(days=5), step_hours=1)
+
+    async def go():
+        ticks, gaps = 0, []
+        task = asyncio.create_task(bt.run(None, None, cfg, history_loader=loader, offload=True))
+        last = time.perf_counter()
+        while not task.done():
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last, ticks = now, ticks + 1
+        return await task, ticks, max(gaps)
+
+    try:
+        rep, ticks, worst = asyncio.run(go())
+    finally:
+        bt.shutdown_pool()
+    inline = asyncio.run(bt.run(None, None, cfg, history_loader=loader))
+    assert ticks > 5 and worst < 0.5
+    assert [t["time"] for t in rep["trades"]] == [t["time"] for t in inline["trades"]]

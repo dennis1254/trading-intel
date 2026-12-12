@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI):
     global rt
     rt = Runtime()
     yield
+    bt.shutdown_pool()
     await rt.aclose()
 
 
@@ -407,13 +408,15 @@ class BacktestRequest(BaseModel):
 
 async def _run_backtest(run_id: int, cfg: bt.BTConfig):
     try:
-        rep = await bt.run(rt.md, rt.sf, cfg)
-        with rt.sf() as db:
-            r = db.get(BacktestRun, run_id)
-            r.trades = rep.pop("trades")
-            r.summary, r.status, r.simulated = rep, "ok", rep.get("simulated", False)
-            r.finished_at = datetime.now(timezone.utc)
-            db.commit()
+        rep = await bt.run(rt.md, rt.sf, cfg, offload=True)
+        def save():
+            with rt.sf() as db:
+                r = db.get(BacktestRun, run_id)
+                r.trades = rep.pop("trades")
+                r.summary, r.status, r.simulated = rep, "ok", rep.get("simulated", False)
+                r.finished_at = datetime.now(timezone.utc)
+                db.commit()
+        await asyncio.to_thread(save)
     except Exception as exc:
         logging.getLogger(__name__).exception("backtest %s failed", run_id)
         with rt.sf() as db:
