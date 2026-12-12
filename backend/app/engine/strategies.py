@@ -22,7 +22,7 @@ TIMEFRAMES = ("W1", "D1", "H4", "H1", "M30", "M15", "M5")
 BACKTEST_TIMEFRAMES = ("W1", "D1", "H4", "H1", "M15")
 TF = Literal["W1", "D1", "H4", "H1", "M30", "M15", "M5"]
 Rel = Literal["with", "against"]
-SESSIONS = ("Asian", "London", "New York", "London/New York", "Off-session")
+SESSIONS = ("Sydney", "Asian", "London", "New York", "London/New York", "Off-session")
 
 # ----------------------------------------------------------------- built-in rules
 BUILTIN = {
@@ -175,7 +175,7 @@ class ImpulseCond(_Cond):
 
 class SessionCond(_Cond):
     type: Literal["session"]
-    in_: list[Literal["Asian", "London", "New York", "London/New York", "Off-session"]] = Field(alias="in", min_length=1)
+    in_: list[Literal["Sydney", "Asian", "London", "New York", "London/New York", "Off-session"]] = Field(alias="in", min_length=1)
 
 
 Condition = Annotated[Union[TrendCond, EmaStackCond, IndicatorCond, PriceVsEmaCond, EventCond, InZoneCond,
@@ -217,6 +217,7 @@ class CustomStrategy(BaseModel):
     description: str = Field("", max_length=1000)
     symbols: list[str] = Field(default_factory=list, description="Empty = every instrument.")
     direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
+    best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
     conditions: list[Condition] = Field(min_length=1, max_length=20)
     entry: Entry
@@ -371,12 +372,20 @@ def directions(strat: CustomStrategy, bias: str) -> list[str]:
     return [] if bias == "neutral" else ["BUY" if bias == "bullish" else "SELL"]
 
 
-def build(strat: CustomStrategy, ctx, direction: str, frames):
-    """Return a Setup if every condition passes and entry/stop can be placed from real structure."""
+def build(strat: CustomStrategy, ctx, direction: str, frames, best: list[str] | None = None):
+    """Return a Setup if every condition passes and entry/stop can be placed from real structure.
+
+    best: the instrument's best sessions (used when the strategy has best_sessions_only)."""
+    from . import sessions
     from .setups import Setup, _buffer
     if strat.symbols and ctx.inst.symbol not in strat.symbols:
         return None
     lines = []
+    if strat.best_sessions_only:
+        best = best or sessions.default_best_sessions(ctx.inst)
+        if not sessions.in_best_session(best, ctx.now):
+            return None
+        lines.append(f"In {ctx.inst.symbol}'s best session ({', '.join(best)})")
     for c in strat.conditions:
         ok, line = check(c, ctx, frames, direction)
         if not ok:
@@ -464,15 +473,22 @@ def build(strat: CustomStrategy, ctx, direction: str, frames):
 class StrategySet:
     builtins: list[str] = field(default_factory=lambda: list(BUILTIN))
     custom: list[CustomStrategy] = field(default_factory=list)
+    best_sessions: dict[str, list[str]] = field(default_factory=dict)   # your edits; others use the default
+
+    def best_for(self, inst) -> list[str]:
+        from . import sessions
+        return self.best_sessions.get(inst.symbol) or sessions.default_best_sessions(inst)
 
     def to_config(self) -> dict:
-        return {"builtins": list(self.builtins), "custom": [c.model_dump(by_alias=True) for c in self.custom]}
+        return {"builtins": list(self.builtins), "custom": [c.model_dump(by_alias=True) for c in self.custom],
+                "best_sessions": dict(self.best_sessions)}
 
     @classmethod
     def from_config(cls, cfg: dict | None) -> "StrategySet":
         if not cfg:
             return cls()
-        return cls(list(cfg.get("builtins", [])), [CustomStrategy.model_validate(c) for c in cfg.get("custom", [])])
+        return cls(list(cfg.get("builtins", [])), [CustomStrategy.model_validate(c) for c in cfg.get("custom", [])],
+                   dict(cfg.get("best_sessions", {})))
 
     @property
     def needs_neutral_bias(self) -> bool:
@@ -484,6 +500,7 @@ def load_active(session_factory) -> StrategySet:
     """Enabled built-ins and custom strategies, read fresh (API and worker are separate processes)."""
     from sqlalchemy import select
     from ..db.models import CustomStrategyRow, StrategyToggle
+    best = load_best_sessions(session_factory)
     with session_factory() as db:
         off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
         rows = db.scalars(select(CustomStrategyRow).where(CustomStrategyRow.enabled.is_(True))).all()
@@ -493,4 +510,12 @@ def load_active(session_factory) -> StrategySet:
             custom.append(CustomStrategy.model_validate(r.definition))
         except Exception:  # an invalid stored definition is skipped, never half-applied
             continue
-    return StrategySet([k for k in BUILTIN if k not in off], custom)
+    return StrategySet([k for k in BUILTIN if k not in off], custom, best)
+
+
+def load_best_sessions(session_factory) -> dict[str, list[str]]:
+    """Your edited best-session lists, by symbol."""
+    from sqlalchemy import select
+    from ..db.models import BestSessionOverride
+    with session_factory() as db:
+        return {r.symbol: list(r.sessions) for r in db.scalars(select(BestSessionOverride)).all()}

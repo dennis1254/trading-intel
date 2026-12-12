@@ -5,7 +5,7 @@ import { Banner } from "./ui";
 
 type Def = Record<string, any>;
 const TFS = ["W1", "D1", "H4", "H1", "M30", "M15", "M5"];
-const SESSIONS = ["Asian", "London", "New York", "London/New York", "Off-session"];
+const SESSIONS = ["Sydney", "Asian", "London", "New York", "London/New York", "Off-session"];
 
 const NEW_COND: Record<string, Def> = {
   trend: { type: "trend", tf: "D1", is: "with" },
@@ -128,6 +128,9 @@ export function StrategyEditor({ initial, id, onDone }: { initial: Def; id?: num
               labels={{ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" }} on={u("direction")} /></label>
             <label>Entry timeframe <Sel v={d.entry_timeframe ?? "H1"} opts={TFS} on={u("entry_timeframe")} /></label>
             <label>Idea expires after <Num v={d.expiry_hours ?? 12} on={u("expiry_hours")} step="1" w="w-16" /> h</label>
+            <label title="Each instrument has its own best sessions (EURUSD: London and the London/New York overlap, AUDJPY: Sydney and Tokyo, ...). Edit them under Best sessions per instrument.">
+              <input type="checkbox" checked={!!d.best_sessions_only} onChange={(e) => u("best_sessions_only")(e.target.checked)} />
+              Only trade each instrument in its best sessions</label>
           </div>
 
           <div>

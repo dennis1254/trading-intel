@@ -206,6 +206,13 @@ class StrategyToggle(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class BestSessionOverride(Base):
+    """Your choice of the sessions an instrument trades best in (absent = platform default)."""
+    __tablename__ = "best_session_overrides"
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    sessions: Mapped[list] = mapped_column(JSON, default=list)
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

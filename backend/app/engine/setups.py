@@ -368,7 +368,7 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
                 out.append(s)
     for cs in active.custom:
         for direction in strat_mod.directions(cs, ctx.mtf.bias):
-            s = strat_mod.build(cs, ctx, direction, frames)
+            s = strat_mod.build(cs, ctx, direction, frames, active.best_for(ctx.inst))
             if s is not None:
                 out.append(s)
     return out
