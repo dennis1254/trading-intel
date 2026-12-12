@@ -14,7 +14,7 @@ from sqlalchemy import desc, select
 import asyncio
 import logging
 
-from ..db.models import BacktestRun, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, BestSessionOverride, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
 from ..engine import risk as risk_mod
@@ -508,6 +508,43 @@ def toggle_builtin(key: str, body: EnabledIn):
     return {"key": key, "enabled": body.enabled}
 
 
+@app.get("/api/sessions/best")
+def best_sessions():
+    edits = strat.load_best_sessions(rt.sf)
+    rows = [{"symbol": i.symbol, "category": i.category.value, "default": sessions.default_best_sessions(i),
+             "sessions": edits.get(i.symbol) or sessions.default_best_sessions(i), "edited": i.symbol in edits}
+            for i in INSTRUMENTS.values()]
+    return {"choices": list(sessions.BEST_SESSION_CHOICES), "instruments": rows,
+            "schedule": sessions.schedule_wat(datetime.now(timezone.utc))}
+
+
+class BestSessionsIn(BaseModel):
+    sessions: list[str] | None = None      # None or empty = back to the default
+
+
+@app.put("/api/sessions/best/{symbol}", dependencies=[Depends(require_token)])
+def set_best_sessions(symbol: str, body: BestSessionsIn):
+    try:
+        inst = get_inst(symbol)
+    except KeyError:
+        raise HTTPException(404, f"unknown instrument {symbol}")
+    bad = [x for x in body.sessions or [] if x not in sessions.BEST_SESSION_CHOICES]
+    if bad:
+        raise HTTPException(422, f"unknown sessions: {', '.join(bad)}")
+    with rt.sf() as db:
+        row = db.get(BestSessionOverride, inst.symbol)
+        if body.sessions:
+            row = row or BestSessionOverride(symbol=inst.symbol)
+            row.sessions = [x for x in sessions.BEST_SESSION_CHOICES if x in body.sessions]
+            db.merge(row)
+        elif row:
+            db.delete(row)
+        db.commit()
+    edits = strat.load_best_sessions(rt.sf)
+    return {"symbol": inst.symbol, "sessions": edits.get(inst.symbol) or sessions.default_best_sessions(inst),
+            "edited": inst.symbol in edits}
+
+
 def _backtest_strategies(req) -> strat.StrategySet:
     if req.builtins is None and req.custom_ids is None:
         return strat.load_active(rt.sf)
@@ -523,7 +560,7 @@ def _backtest_strategies(req) -> strat.StrategySet:
             custom.append(_validate_strategy(r.definition))
     if not (req.builtins or custom):
         raise HTTPException(422, "choose at least one strategy")
-    return strat.StrategySet(list(req.builtins or []), custom)
+    return strat.StrategySet(list(req.builtins or []), custom, strat.load_best_sessions(rt.sf))
 
 
 # ------------------------------------------------------------------ backtests

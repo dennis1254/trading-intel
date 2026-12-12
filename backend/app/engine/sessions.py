@@ -24,6 +24,7 @@ class SessionDef:
 
 
 SESSIONS = [
+    SessionDef("Sydney", "Australia/Sydney", time(7, 0), time(16, 0)),
     SessionDef("Asian", "Asia/Tokyo", time(9, 0), time(18, 0)),
     SessionDef("London", "Europe/London", time(8, 0), time(17, 0)),
     SessionDef("New York", "America/New_York", time(8, 0), time(17, 0)),
@@ -31,6 +32,7 @@ SESSIONS = [
 
 # Currencies/assets most liquid in each session (used for session suitability).
 SESSION_AFFINITY = {
+    "Sydney": {"AUD", "NZD"},
     "Asian": {"JPY", "AUD", "NZD", "CNH", "SGD", "HKD", "THB", "INR", "JPN225"},
     "London": {"EUR", "GBP", "CHF", "NOK", "SEK", "PLN", "HUF", "ZAR", "TRY", "XAU", "XAG", "GER40", "UK100", "ILS"},
     "New York": {"USD", "CAD", "MXN", "XAU", "XAG", "NAS100", "US30", "SPX500"},
@@ -118,9 +120,32 @@ def suitability(inst: Instrument, now: datetime) -> dict:
     return {"score": score, "best_sessions": best, "active": sorted(act)}
 
 
+# ---------------------------------------------------------------- best sessions
+BEST_SESSION_CHOICES = ("Sydney", "Asian", "London", "New York", "London/New York overlap")
+
+
+def default_best_sessions(inst: Instrument) -> list[str]:
+    """Default sessions an instrument trades best in.
+
+    Indices: their home session only. Crypto: London and New York. Currencies and metals:
+    the sessions of their two currencies; when that is London plus New York, the New York
+    part is narrowed to the London/New York overlap (the most liquid window)."""
+    if inst.trades_24_7:
+        return ["London", "New York"]
+    names = [n for n, aff in SESSION_AFFINITY.items() if inst.base in aff] if inst.category == Category.INDEX \
+        else [n for n, aff in SESSION_AFFINITY.items() if {inst.base, inst.quote} & aff]
+    if "London" in names and "New York" in names:
+        names = [n for n in names if n != "New York"] + ["London/New York overlap"]
+    return names or ["London"]
+
+
+def in_best_session(best: list[str], now: datetime) -> bool:
+    return bool(set(active_sessions(now)) & set(best))
+
+
 def asian_range_window(now: datetime) -> tuple[datetime, datetime]:
     """Most recent completed (or in-progress) Tokyo session window, UTC-aware."""
-    sd = SESSIONS[0]
+    sd = next(x for x in SESSIONS if x.name == "Asian")
     s, e = _window(sd, now)
     if now < s:
         s, e = s - timedelta(days=1), e - timedelta(days=1)

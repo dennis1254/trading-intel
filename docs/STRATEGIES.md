@@ -30,7 +30,8 @@ A custom strategy decides only *where* an idea exists. Every idea still:
   "entry": {"type": "market"},
   "stop": {"type": "swing"},
   "targets": {"type": "levels"},       // or {"type": "r_multiples", "values": [2, 3, 4]}
-  "expiry_hours": 4
+  "expiry_hours": 4,
+  "best_sessions_only": false          // true = trade each instrument only in its best sessions
 }
 ```
 
@@ -46,7 +47,7 @@ Conditions (`"is": "with"` means in the trade's direction; any condition can add
 | `event` | `tf`, `kind`: BOS/CHOCH/SWEEP, `within_bars`, `is` | such an event printed recently |
 | `in_zone` | `tf`, `zone`: order_block/fvg/any, `is` | price is inside an unmitigated zone |
 | `impulse` | `tf`, `min_atr`, `within_bars`, `is` | a candle of at least `min_atr` x ATR closed recently |
-| `session` | `in`: Asian/London/New York/London/New York/Off-session | current session is one of these |
+| `session` | `in`: Sydney/Asian/London/New York/London/New York/Off-session | current session is one of these |
 
 Entry: `market`; `zone` (`zone`, `max_atr_distance`) for a limit at the nearest order block/FVG;
 `impulse_retrace` (`min_atr`, `within_bars`, `fraction`) for a limit on a retrace of a big candle.
@@ -55,3 +56,20 @@ Stop: `swing` (beyond the last swing), `atr` (`multiple`), `zone` (with zone ent
 
 Backtests load W1, D1, H4, H1 and M15 candles only: conditions on M30 or M5 never pass in a backtest
 (the page warns about this).
+
+## Best sessions per instrument
+With `"best_sessions_only": true` a strategy trades each instrument only while one of that
+instrument's best sessions is open (live scans and backtests). Defaults
+(`engine/sessions.py`, `default_best_sessions`):
+
+- Currencies and metals: the sessions where their two currencies are most liquid (Sydney: AUD,
+  NZD; Tokyo: JPY and Asian currencies; London: EUR, GBP, CHF, Nordics, CEE, ZAR, TRY, gold,
+  silver; New York: USD, CAD, MXN, gold, silver). London plus New York becomes London plus the
+  London/New York overlap. Examples: EURUSD and XAUUSD London + overlap, AUDJPY Sydney + Tokyo,
+  USDJPY Tokyo + New York, USDCAD New York.
+- Indices: their home session (NAS100/US30/SPX500 New York, GER40/UK100 London, JPN225 Tokyo).
+- Crypto: London and New York.
+
+Change any instrument under **Best sessions per instrument** on the Strategies page; edits are
+stored in `best_session_overrides` and "Reset to default" removes them. Session hours are DST-aware
+and shown in WAT.

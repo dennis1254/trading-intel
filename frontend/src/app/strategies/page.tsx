@@ -5,6 +5,7 @@ import { useApi, useToken } from "@/lib/useApi";
 import { send } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { StrategyEditor } from "@/components/StrategyEditor";
+import { BestSessions } from "@/components/BestSessions";
 
 function Rule({ label, children }: { label: string; children: React.ReactNode }) {
   return <div><span className="text-zinc-500">{label}: </span>{children}</div>;
@@ -75,6 +76,7 @@ export default function Strategies() {
                       <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>
                       <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ") : "next real levels"}</Rule>
                       <Rule label="Expires">{d.expiry_hours} h</Rule>
+                      <Rule label="Sessions">{d.best_sessions_only ? "only each instrument's best sessions" : "any (unless a condition limits them)"}</Rule>
                     </div>
                     <ul className="mt-2 list-disc pl-5 text-zinc-300">{d.conditions.map((x: any, i: number) => <li key={i}>{describe(x)}</li>)}</ul>
                     {c.notes.map((n: string) => <p key={n} className="mt-1 text-xs text-amber-400">{n}</p>)}
@@ -105,6 +107,8 @@ export default function Strategies() {
               ))}
             </div>
           </Card>
+
+          <BestSessions />
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Card title="How every setup is scored (100 points)">
