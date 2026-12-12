@@ -40,12 +40,20 @@ function Read-EnvFile($path) {
 
 function Ensure-Venv($dir) {
     $py = Join-Path $dir '.venv\Scripts\python.exe'
+    $req = Join-Path $dir 'requirements.txt'
+    $marker = Join-Path $dir '.venv\.installed'
     if (-not (Test-Path $py)) {
-        Say "Creating virtual environment in $dir ..." 'Cyan'
-        & py -m venv (Join-Path $dir '.venv')
+        Say "Creating virtual environment in $dir (first run only) ..." 'Cyan'
+        # Send tool output to the screen, not into this function's return value.
+        & py -m venv (Join-Path $dir '.venv') | Out-Host
         if ($LASTEXITCODE -ne 0) { Fail "could not create a virtual environment in $dir (is Python installed?)" }
-        & $py -m pip install -r (Join-Path $dir 'requirements.txt')
+    }
+    # (Re)install when requirements.txt is newer than the last successful install, e.g. after a git pull.
+    if ((-not (Test-Path $marker)) -or ((Get-Item $req).LastWriteTime -gt (Get-Item -Force $marker).LastWriteTime)) {
+        Say "Installing Python packages for $dir ..." 'Cyan'
+        & $py -m pip install -r $req | Out-Host
         if ($LASTEXITCODE -ne 0) { Fail "pip install failed in $dir" }
+        Set-Content -Path $marker -Value (Get-Date -Format o)
     }
     return $py
 }
