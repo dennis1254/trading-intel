@@ -44,6 +44,9 @@ pip install -r requirements.txt
 
 ## 3. Configure and run
 
+Easiest: copy `.env.example` to `.env` in this folder, set `BRIDGE_TOKEN` there, then use
+`start-all.cmd` in the repository root (starts everything). Or run the bridge alone:
+
 ```bat
 set BRIDGE_TOKEN=pick-a-long-random-string
 rem Optional. Without these the bridge attaches to the terminal that is already open and logged in.

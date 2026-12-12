@@ -147,3 +147,12 @@ def test_no_live_ticks_refuses_instead_of_guessing():
     with pytest.raises(HTTPException) as e:
         b.clock_mode()
     assert e.value.status_code == 503
+
+
+def test_env_file_loading(tmp_path):
+    from bridge import load_env_file
+    f = tmp_path / ".env"
+    f.write_text('BRIDGE_TOKEN=abc123   # comment\nMT5_SYMBOL_MAP={"NAS100": "USTEC"}\n# x=y\nEMPTY=\nBRIDGE_PORT=9000\n')
+    env = {"BRIDGE_PORT": "8765"}
+    load_env_file(str(f), env)
+    assert env == {"BRIDGE_TOKEN": "abc123", "MT5_SYMBOL_MAP": '{"NAS100": "USTEC"}', "BRIDGE_PORT": "8765"}
