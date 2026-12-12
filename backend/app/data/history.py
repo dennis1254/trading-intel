@@ -1,6 +1,8 @@
 """Historical candle store: downloads once from the provider chain, then serves from the DB."""
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from datetime import datetime, timedelta
 
@@ -34,11 +36,29 @@ def _covers(df: pd.DataFrame, tf: str, start: datetime, end: datetime) -> bool:
     return df.index[0].to_pydatetime() <= start + slack and df.index[-1].to_pydatetime() >= end - slack
 
 
+def _read(session_factory, symbol: str, tf: str, start: datetime, end: datetime) -> pd.DataFrame:
+    with session_factory() as db:
+        return _from_db(db, symbol, tf, start, end)
+
+
+def _store(session_factory, symbol: str, tf: str, df: pd.DataFrame, provider: str) -> None:
+    with session_factory() as db:
+        db.execute(delete(Candle).where(Candle.symbol == symbol, Candle.timeframe == tf,
+                                        Candle.ts >= df.index[0].to_pydatetime(),
+                                        Candle.ts <= df.index[-1].to_pydatetime()))
+        db.bulk_insert_mappings(Candle, [
+            {"symbol": symbol, "timeframe": tf, "ts": ts.to_pydatetime(), "open": r.open, "high": r.high,
+             "low": r.low, "close": r.close, "volume": r.volume, "provider": provider}
+            for ts, r in df.iterrows()])
+        db.commit()
+
+
 async def load(md: MarketData, session_factory, inst: Instrument, tf: str, start: datetime,
                end: datetime) -> tuple[pd.DataFrame, str, bool]:
-    """Return (candles, provider, simulated) for [start, end)."""
-    with session_factory() as db:
-        df = _from_db(db, inst.symbol, tf, start, end)
+    """Return (candles, provider, simulated) for [start, end).
+
+    Database work runs in a thread so that a large history load never blocks the API."""
+    df = await asyncio.to_thread(_read, session_factory, inst.symbol, tf, start, end)
     if _covers(df, tf, start, end):
         provider = str(df["provider"].iloc[-1])
         return df.drop(columns=["provider"]).astype(float), provider, provider == "simulated"
@@ -46,14 +66,6 @@ async def load(md: MarketData, session_factory, inst: Instrument, tf: str, start
     if cs.df.empty:
         raise DataUnavailable(f"{inst.symbol} {tf}: provider returned no history")
     if not cs.simulated:  # never persist simulated candles
-        with session_factory() as db:
-            db.execute(delete(Candle).where(Candle.symbol == inst.symbol, Candle.timeframe == tf,
-                                            Candle.ts >= cs.df.index[0].to_pydatetime(),
-                                            Candle.ts <= cs.df.index[-1].to_pydatetime()))
-            db.bulk_insert_mappings(Candle, [
-                {"symbol": inst.symbol, "timeframe": tf, "ts": ts.to_pydatetime(), "open": r.open, "high": r.high,
-                 "low": r.low, "close": r.close, "volume": r.volume, "provider": cs.provider}
-                for ts, r in cs.df.iterrows()])
-            db.commit()
+        await asyncio.to_thread(_store, session_factory, inst.symbol, tf, cs.df, cs.provider)
     log.info("downloaded %d %s %s candles from %s", len(cs.df), inst.symbol, tf, cs.provider)
     return cs.df, cs.provider, cs.simulated

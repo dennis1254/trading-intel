@@ -15,7 +15,12 @@ Limitations (reported with every result):
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -280,7 +285,42 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
     }
 
 
-async def run(md, session_factory, cfg: BTConfig, history_loader=None) -> dict:
+# ------------------------------------------------------------------ background execution
+# The simulation is CPU-bound. Run inside the API's event loop it would stop every other
+# request until it finished, so it runs in a separate process (one at a time). "spawn"
+# is used on every OS so behaviour matches Windows, where it is the only option.
+log = logging.getLogger(__name__)
+_pool: ProcessPoolExecutor | None = None
+
+
+def _executor() -> ProcessPoolExecutor:
+    global _pool
+    if _pool is None:
+        _pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+    return _pool
+
+
+def shutdown_pool() -> None:
+    global _pool
+    if _pool is not None:
+        _pool.shutdown(wait=False, cancel_futures=True)
+        _pool = None
+
+
+async def _run_symbol_offloaded(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -> list[BTTrade]:
+    global _pool
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(_executor(), run_symbol, inst, data, cfg)
+    except BrokenProcessPool:
+        # The worker process died (e.g. killed by antivirus or out of memory): fall back to a
+        # thread, which keeps the API responsive though slower than a separate process.
+        log.warning("backtest process pool broke; running %s in a thread", inst.symbol)
+        _pool = None
+        return await asyncio.to_thread(run_symbol, inst, data, cfg)
+
+
+async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: bool = False) -> dict:
     from ..data import history as hist
     from ..instruments import get as get_inst
     loader = history_loader or (lambda inst, tf, s, e: hist.load(md, session_factory, inst, tf, s, e))
@@ -296,9 +336,12 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None) -> dict:
             sim = sim or simulated
         info[sym] = {"providers": sorted(prov), "simulated": sim,
                      "candles": {tf: len(df) for tf, df in data.items()}}
-        all_trades += run_symbol(inst, data, cfg)
+        if offload:
+            all_trades += await _run_symbol_offloaded(inst, data, cfg)
+        else:
+            all_trades += run_symbol(inst, data, cfg)
     all_trades.sort(key=lambda t: t.time)
-    rep = report(all_trades, cfg, info)
+    rep = await asyncio.to_thread(report, all_trades, cfg, info) if offload else report(all_trades, cfg, info)
     rep["simulated"] = any(v["simulated"] for v in info.values())
     rep["generated_at"] = datetime.now(timezone.utc).isoformat()
     return rep
