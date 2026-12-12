@@ -52,3 +52,17 @@ Settings page; it stays in that browser only.
 
 For local development: `cd frontend && npm install && npm run dev` (expects the API on port 8000,
 or set `NEXT_PUBLIC_API_URL`).
+
+## Running natively on Windows (next to the MT5 bridge)
+
+Tested pieces: the bridge on Windows with Python 3.14. The backend runs the same way:
+
+```powershell
+cd backend; py -m venv .venv; .venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env      # set MT5_BRIDGE_URL, MT5_BRIDGE_TOKEN, API_TOKEN
+uvicorn app.api.main:app --port 8000     # window 1
+python -m app.worker                      # window 2 (Ctrl+C stops it cleanly)
+```
+
+SQLite (`trading_intel.db` in `backend/`) is the default database; Postgres is optional.
