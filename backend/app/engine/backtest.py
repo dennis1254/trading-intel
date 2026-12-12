@@ -143,7 +143,50 @@ def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: dat
 
 
 # ------------------------------------------------------------------ main loop
-def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -> list[BTTrade]:
+# ------------------------------------------------------------------ progress
+_progress_sf: dict = {}
+_progress_last: dict = {}
+
+
+@dataclass
+class Progress:
+    """Reports how far a run is, into the cache table (key backtest.progress.<run_id>).
+
+    Plain data, so it can be sent to the worker process, which writes its own updates.
+    lo/hi map this stage's 0-1 onto the run's overall 0-1. Writes are throttled."""
+    db_url: str | None
+    run_id: int
+    lo: float = 0.0
+    hi: float = 1.0
+    stage: str = ""
+
+    def span(self, lo: float, hi: float, stage: str) -> "Progress":
+        return Progress(self.db_url, self.run_id, lo, hi, stage)
+
+    def __call__(self, frac: float, force: bool = False) -> None:
+        if not self.db_url:
+            return
+        import time
+        pct = round(100 * (self.lo + (self.hi - self.lo) * max(0.0, min(frac, 1.0))), 1)
+        last = _progress_last.get(self.run_id)
+        now = time.monotonic()
+        if not force and last and pct - last[0] < 1 and now - last[1] < 3:
+            return
+        _progress_last[self.run_id] = (pct, now)
+        try:
+            from ..db.models import CacheEntry, make_session_factory
+            sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
+            with sf() as db:
+                db.merge(CacheEntry(key=f"backtest.progress.{self.run_id}",
+                                    value={"pct": pct, "stage": self.stage},
+                                    updated_at=datetime.now(timezone.utc)))
+                db.commit()
+        except Exception:  # progress is informational: never fail a run because of it
+            log.debug("progress write failed", exc_info=True)
+
+
+def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
+               progress: Progress | None = None) -> list[BTTrade]:
     trades: list[BTTrade] = []
     h1 = data["H1"]
     m15 = data["M15"]
@@ -153,7 +196,10 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -
     cand_busy: pd.Timestamp | None = None       # candidate lock, so recorded trades never overlap
     from .strategies import StrategySet
     active = StrategySet.from_config(cfg.strategies)
-    for t in times:
+    n_times = max(len(times), 1)
+    for k, t in enumerate(times):
+        if progress is not None and k % 10 == 0:
+            progress(k / n_times)
         if not sessions.market_open(inst, t.to_pydatetime()):
             continue
         if cand_busy is not None and t < cand_busy:
@@ -319,39 +365,51 @@ def shutdown_pool() -> None:
         _pool = None
 
 
-async def _run_symbol_offloaded(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig) -> list[BTTrade]:
+async def _run_symbol_offloaded(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
+                                progress: Progress | None = None) -> list[BTTrade]:
     global _pool
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(_executor(), run_symbol, inst, data, cfg)
+        return await loop.run_in_executor(_executor(), run_symbol, inst, data, cfg, progress)
     except BrokenProcessPool:
         # The worker process died (e.g. killed by antivirus or out of memory): fall back to a
         # thread, which keeps the API responsive though slower than a separate process.
         log.warning("backtest process pool broke; running %s in a thread", inst.symbol)
         _pool = None
-        return await asyncio.to_thread(run_symbol, inst, data, cfg)
+        return await asyncio.to_thread(run_symbol, inst, data, cfg, progress)
 
 
-async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: bool = False) -> dict:
+async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: bool = False,
+              progress: Progress | None = None) -> dict:
     from ..data import history as hist
     from ..instruments import get as get_inst
     loader = history_loader or (lambda inst, tf, s, e: hist.load(md, session_factory, inst, tf, s, e))
     all_trades: list[BTTrade] = []
     info = {}
-    for sym in cfg.symbols:
+    n = max(len(cfg.symbols), 1)
+    for i, sym in enumerate(cfg.symbols):
         inst = get_inst(sym)
+        lo, hi = 0.98 * i / n, 0.98 * (i + 1) / n         # last 2% = report
+        load_p = progress.span(lo, lo + 0.1 * (hi - lo), f"Loading {sym} history ({i + 1}/{n})") if progress else None
+        sim_p = progress.span(lo + 0.1 * (hi - lo), hi, f"Simulating {sym} ({i + 1}/{n})") if progress else None
         data, prov, sim = {}, set(), False
-        for tf in ("W1", "D1", "H1", "M15"):
+        for j, tf in enumerate(("W1", "D1", "H1", "M15")):
+            if load_p:
+                load_p(j / 4, force=True)
             df, provider, simulated = await loader(inst, tf, cfg.start - WARMUP[tf], cfg.end + timedelta(days=6))
             data[tf] = df
             prov.add(provider)
             sim = sim or simulated
         info[sym] = {"providers": sorted(prov), "simulated": sim,
                      "candles": {tf: len(df) for tf, df in data.items()}}
+        if sim_p:
+            sim_p(0, force=True)
         if offload:
-            all_trades += await _run_symbol_offloaded(inst, data, cfg)
+            all_trades += await _run_symbol_offloaded(inst, data, cfg, sim_p)
         else:
-            all_trades += run_symbol(inst, data, cfg)
+            all_trades += run_symbol(inst, data, cfg, sim_p)
+    if progress:
+        progress.span(0.98, 1.0, "Building report")(0, force=True)
     all_trades.sort(key=lambda t: t.time)
     rep = await asyncio.to_thread(report, all_trades, cfg, info) if offload else report(all_trades, cfg, info)
     rep["simulated"] = any(v["simulated"] for v in info.values())
