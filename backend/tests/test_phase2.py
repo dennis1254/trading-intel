@@ -222,3 +222,34 @@ def test_parse_feed_accepts_plain_datetime_pubdate():
           "<pubDate>2026-12-12 17:00:00</pubDate></item></channel></rss>"
     [it] = parse_feed(xml)
     assert it["date"] == datetime(2026, 12, 12, 17, tzinfo=timezone.utc)
+
+def test_telegram_errors_reach_the_browser_with_cors(monkeypatch, tmp_path):
+    import httpx
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:SECRET")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    from app.config import get_settings
+    get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None
+    from app.api import main
+
+    real = httpx.AsyncClient
+
+    def fake_client(*a, **k):
+        k["transport"] = httpx.MockTransport(lambda req: httpx.Response(
+            400, json={"ok": False, "description": "Bad Request: chat not found"}))
+        return real(*a, **k)
+    monkeypatch.setattr("app.notify.telegram.httpx.AsyncClient", fake_client)
+    with TestClient(main.app) as c:
+        r = c.post("/api/notify/test", headers={"X-API-Token": "tok", "Origin": "http://localhost:3000"})
+        assert r.status_code == 502
+        assert "chat not found" in r.json()["detail"] and "SECRET" not in r.text
+        assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+        @main.app.get("/__boom")
+        def boom():
+            raise ValueError("kaboom")
+        r = c.get("/__boom", headers={"Origin": "http://localhost:3000"})
+        assert r.status_code == 500 and "kaboom" in r.json()["detail"]
+        assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"

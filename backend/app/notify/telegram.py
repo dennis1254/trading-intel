@@ -96,12 +96,22 @@ class Notifier:
         self._queue.append((signal_id, kind))
 
     async def send_telegram(self, text: str) -> None:
-        async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
-                             json={"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
-                                   "disable_web_page_preview": True})
-            if r.status_code != 200:
-                raise RuntimeError(f"telegram HTTP {r.status_code}: {r.text[:200]}")
+        """Send one message. Errors never contain the bot token (it is part of the URL)."""
+        try:
+            async with httpx.AsyncClient(timeout=15) as c:
+                r = await c.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
+                                 json={"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
+                                       "disable_web_page_preview": True})
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"network error reaching Telegram ({type(exc).__name__})") from None
+        if r.status_code != 200:
+            try:
+                desc = r.json().get("description", "")
+            except ValueError:
+                desc = r.text[:200]
+            hint = {401: " (check TELEGRAM_BOT_TOKEN)", 400: " (check TELEGRAM_CHAT_ID, and send your bot a message first)",
+                    403: " (the bot was blocked or removed from the chat)", 404: " (check TELEGRAM_BOT_TOKEN)"}
+            raise RuntimeError(f"Telegram HTTP {r.status_code}: {desc}{hint.get(r.status_code, '')}")
 
     async def flush(self, session_factory) -> list[dict]:
         results = []

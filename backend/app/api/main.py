@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
@@ -35,6 +35,22 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Trading Intelligence Platform", version="0.2.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _errors_as_json(request, call_next):
+    """Turn unexpected errors into JSON *inside* the CORS layer.
+
+    Starlette's default 500 page is produced outside CORSMiddleware, so the browser sees a
+    missing CORS header and reports only "Failed to fetch", hiding the real error.
+    """
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        logging.getLogger(__name__).exception("unhandled error on %s", request.url.path)
+        return JSONResponse({"detail": f"{type(exc).__name__}: {str(exc)[:300]}"}, status_code=500)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["GET", "POST"],
                    allow_headers=["X-API-Token", "Content-Type"])
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -289,7 +305,10 @@ async def manual_monitor():
 async def test_notification():
     if not rt.notifier.telegram_enabled:
         raise HTTPException(400, "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
-    await rt.notifier.send_telegram("Trading Intelligence Platform: Telegram connection test (no signal).")
+    try:
+        await rt.notifier.send_telegram("Trading Intelligence Platform: Telegram connection test (no signal).")
+    except Exception as exc:
+        raise HTTPException(502, f"Telegram refused or could not be reached: {exc}")
     return {"sent": True}
 
 
