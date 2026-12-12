@@ -1,0 +1,285 @@
+"""REST API (FastAPI). Read endpoints for the dashboard; write endpoints require X-API-Token."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import desc, select
+
+from ..db.models import InstrumentSnapshot, Notification, ScanRun, Signal
+from ..engine import risk as risk_mod
+from ..engine import sessions
+from ..engine.scanner import risk_config
+from ..instruments import INSTRUMENTS, get as get_inst
+from ..runtime import Runtime
+
+rt: Runtime | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global rt
+    rt = Runtime()
+    yield
+    await rt.aclose()
+
+
+app = FastAPI(title="Trading Intelligence Platform", version="0.1.0", lifespan=lifespan)
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+
+def require_token(x_api_token: str | None = Header(default=None)):
+    expected = rt.settings.api_token
+    if not expected:
+        raise HTTPException(503, "API_TOKEN not configured; write endpoints disabled")
+    if x_api_token != expected:
+        raise HTTPException(401, "invalid token")
+
+
+def _latest_run(db) -> ScanRun | None:
+    return db.scalars(select(ScanRun).where(ScanRun.finished_at.is_not(None))
+                      .order_by(desc(ScanRun.finished_at)).limit(1)).first()
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/status")
+def status():
+    now = datetime.now(timezone.utc)
+    with rt.sf() as db:
+        run = _latest_run(db)
+    coverage = {s: rt.md.coverage(i) for s, i in INSTRUMENTS.items()}
+    return {
+        "now_wat": now.astimezone(sessions.WAT).isoformat(),
+        "providers_configured": list(rt.md.providers),
+        "simulated_data_enabled": rt.settings.allow_simulated_data,
+        "instruments_without_provider": [s for s, c in coverage.items() if not c],
+        "telegram_enabled": rt.notifier.telegram_enabled,
+        "ai_enabled": rt.ai is not None,
+        "calendar_error": rt.calendar.error,
+        "last_scan": None if run is None else {
+            "cycle_key": run.cycle_key, "finished_at": run.finished_at, "status": run.status,
+            "scanned": run.instruments_scanned, "failed": run.instruments_failed, "published": run.published,
+            "simulated": run.simulated, "message": run.message},
+    }
+
+
+@app.get("/api/sessions")
+def get_sessions():
+    now = datetime.now(timezone.utc)
+    return {"now_wat": now.astimezone(sessions.WAT).strftime("%a %d %b %H:%M WAT"),
+            "fx_market_open": sessions.fx_market_open(now), "active": sessions.active_sessions(now),
+            "schedule_wat": sessions.schedule_wat(now)}
+
+
+@app.get("/api/scan/latest")
+def latest_scan():
+    with rt.sf() as db:
+        run = _latest_run(db)
+        if run is None:
+            return {"message": "No scan has completed yet."}
+        sigs = db.scalars(select(Signal).where(Signal.scan_id == run.id)).all()
+        return {"cycle_key": run.cycle_key, "finished_at": run.finished_at, "status": run.status,
+                "simulated": run.simulated, "sessions": run.sessions,
+                "message": run.message, "top_opportunities": run.top_opportunities,
+                "published": [s.payload | {"id": s.id, "status": s.status} for s in sigs]}
+
+
+@app.get("/api/scanner")
+def scanner_table(category: str | None = None, q: str | None = None):
+    with rt.sf() as db:
+        run = _latest_run(db)
+        if run is None:
+            return []
+        stmt = select(InstrumentSnapshot).where(InstrumentSnapshot.scan_id == run.id)
+        if category:
+            stmt = stmt.where(InstrumentSnapshot.category == category)
+        rows = db.scalars(stmt).all()
+    out = []
+    for r in rows:
+        if q and q.upper() not in r.symbol:
+            continue
+        row = r.analysis.get("row", {}) if r.analysis else {}
+        out.append({"symbol": r.symbol, "category": r.category, "price": r.price, "direction": r.direction,
+                    "trend_strength": r.trend_strength, "change_pct_24h": r.change_pct_24h,
+                    "volatility_pct": r.volatility, "strength_diff": r.strength_diff,
+                    "opportunity_score": r.opportunity_score, "tags": r.tags, "data_status": r.data_status,
+                    "best_sessions": row.get("best_sessions"), "spread_pips": row.get("spread_pips"),
+                    "simulated": row.get("simulated", False)})
+    return sorted(out, key=lambda x: -(x["opportunity_score"] or -1))
+
+
+@app.get("/api/instruments/{symbol}")
+def instrument(symbol: str):
+    inst = get_inst(symbol)
+    with rt.sf() as db:
+        snap = db.scalars(select(InstrumentSnapshot).where(InstrumentSnapshot.symbol == inst.symbol)
+                          .order_by(desc(InstrumentSnapshot.id)).limit(1)).first()
+        sigs = db.scalars(select(Signal).where(Signal.symbol == inst.symbol)
+                          .order_by(desc(Signal.created_at)).limit(10)).all()
+    tv_prefix = {"oanda": "OANDA"}.get((rt.md.coverage(inst) or [""])[0], "OANDA")
+    return {"symbol": inst.symbol, "category": inst.category.value,
+            "tradingview_symbol": f"{'BINANCE' if inst.trades_24_7 else tv_prefix}:"
+                                  f"{inst.provider_symbols.get('binance', inst.provider_symbols.get('oanda', inst.symbol)).replace('_', '')}",
+            "providers": rt.md.coverage(inst), "snapshot": None if snap is None else
+            {"price": snap.price, "data_status": snap.data_status, "analysis": snap.analysis},
+            "signals": [{"id": s.id, "created_at": s.created_at, "direction": s.direction, "score": s.score,
+                         "status": s.status, "setup_type": s.setup_type} for s in sigs]}
+
+
+@app.get("/api/strength")
+def currency_strength():
+    with rt.sf() as db:
+        run = _latest_run(db)
+    return run.strength if run else {}
+
+
+@app.get("/api/signals")
+def signals(status: str | None = None, symbol: str | None = None, direction: str | None = None,
+            category: str | None = None, min_score: float = 0, min_rr: float = 0,
+            days: int = Query(30, le=365), include_simulated: bool = False):
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    with rt.sf() as db:
+        stmt = select(Signal).where(Signal.created_at >= since, Signal.score >= min_score)
+        if status:
+            stmt = stmt.where(Signal.status == status)
+        if symbol:
+            stmt = stmt.where(Signal.symbol == symbol.upper())
+        if direction:
+            stmt = stmt.where(Signal.direction == direction.upper())
+        if category:
+            stmt = stmt.where(Signal.category == category)
+        if not include_simulated:
+            stmt = stmt.where(Signal.simulated.is_(False))
+        rows = db.scalars(stmt.order_by(desc(Signal.created_at))).all()
+    return [{"id": s.id, "created_at": s.created_at, "symbol": s.symbol, "direction": s.direction,
+             "setup_type": s.setup_type, "entry": s.entry, "stop": s.stop, "tp": [s.tp1, s.tp2, s.tp3],
+             "rr": s.rr, "score": s.score, "classification": s.classification, "session": s.session,
+             "status": s.status, "outcome_r": s.outcome_r, "mfe": s.mfe, "mae": s.mae,
+             "expires_at": s.expires_at, "simulated": s.simulated}
+            for s in rows if not s.rr or s.rr[0] >= min_rr]
+
+
+@app.get("/api/signals/{signal_id}")
+def signal_detail(signal_id: int):
+    with rt.sf() as db:
+        s = db.get(Signal, signal_id)
+        if not s:
+            raise HTTPException(404)
+        return {"id": s.id, "status": s.status, "payload": s.payload, "outcome_r": s.outcome_r,
+                "outcome_pnl": s.outcome_pnl, "outcome_reason": s.outcome_reason, "mfe": s.mfe, "mae": s.mae,
+                "events": [{"at": e.at, "kind": e.kind, "price": e.price, "note": e.note} for e in s.events]}
+
+
+@app.get("/api/journal/stats")
+def journal_stats():
+    """Theoretical signal performance (hypothetical, not executed trades)."""
+    with rt.sf() as db:
+        rows = db.scalars(select(Signal).where(Signal.simulated.is_(False))).all()
+    closed = [s for s in rows if s.outcome_r is not None]
+    wins = [s for s in closed if s.outcome_r > 0]
+    losses = [s for s in closed if s.outcome_r < 0]
+    gross_win = sum(s.outcome_r for s in wins)
+    gross_loss = -sum(s.outcome_r for s in losses)
+    eq, peak, mdd = 0.0, 0.0, 0.0
+    for s in sorted(closed, key=lambda x: x.closed_at or x.created_at):
+        eq += s.outcome_r
+        peak = max(peak, eq)
+        mdd = max(mdd, peak - eq)
+
+    def group(key):
+        g: dict = {}
+        for s in closed:
+            k = key(s)
+            d = g.setdefault(k, {"n": 0, "wins": 0, "r": 0.0})
+            d["n"] += 1
+            d["wins"] += s.outcome_r > 0
+            d["r"] = round(d["r"] + s.outcome_r, 2)
+        return g
+
+    return {
+        "label": "Theoretical signal performance (hypothetical; not executed trading results)",
+        "total_signals": len(rows), "triggered": sum(1 for s in rows if s.triggered_at),
+        "closed": len(closed), "wins": len(wins), "losses": len(losses),
+        "win_rate": round(len(wins) / len(closed), 3) if closed else None,
+        "profit_factor": round(gross_win / gross_loss, 2) if gross_loss else None,
+        "expectancy_r": round(sum(s.outcome_r for s in closed) / len(closed), 3) if closed else None,
+        "max_drawdown_r": round(mdd, 2),
+        "by_instrument": group(lambda s: s.symbol), "by_session": group(lambda s: s.session),
+        "by_setup": group(lambda s: s.setup_type),
+        "by_score_band": group(lambda s: "90+" if s.score >= 90 else "80-89" if s.score >= 80 else "75-79"),
+    }
+
+
+@app.get("/api/calendar")
+async def calendar(hours: int = 48):
+    now = datetime.now(timezone.utc)
+    fetched = rt.calendar.fetched_at
+    if rt.settings.calendar_provider and (fetched is None or (now - fetched).total_seconds() > 3600):
+        await rt.calendar.refresh()
+    return {"source": "Fair Economy weekly calendar", "error": rt.calendar.error,
+            "events": [e.to_dict() for e in rt.calendar.upcoming(now, hours)]}
+
+
+@app.get("/api/notifications")
+def notifications(limit: int = 50):
+    with rt.sf() as db:
+        rows = db.scalars(select(Notification).where(Notification.channel == "inapp")
+                          .order_by(desc(Notification.sent_at)).limit(limit)).all()
+    return [{"id": n.id, "signal_id": n.signal_id, "kind": n.kind, "sent_at": n.sent_at, "body": n.body}
+            for n in rows]
+
+
+class SizeRequest(BaseModel):
+    symbol: str
+    entry: float
+    stop: float
+    targets: list[float] = []
+    account_balance: float | None = None
+    risk_per_trade_pct: float | None = None
+
+
+@app.post("/api/risk/position-size")
+def position_size(req: SizeRequest):
+    inst = get_inst(req.symbol)
+    overrides = {k: v for k, v in {"account_balance": req.account_balance,
+                                   "risk_per_trade_pct": req.risk_per_trade_pct}.items() if v is not None}
+    cfg = risk_config(rt.settings, overrides)
+    with rt.sf() as db:
+        run = _latest_run(db)
+        snaps = db.scalars(select(InstrumentSnapshot).where(InstrumentSnapshot.scan_id == run.id)).all() if run else []
+    prices = {s.symbol: s.price for s in snaps if s.price}
+    try:
+        return risk_mod.position_plan(inst, req.entry, req.stop, req.targets, cfg, prices).to_dict()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@app.post("/api/scan", dependencies=[Depends(require_token)])
+async def manual_scan(symbols: list[str] | None = None):
+    return await rt.scanner.run(datetime.now(timezone.utc), force=True, symbols=symbols)
+
+
+@app.post("/api/monitor", dependencies=[Depends(require_token)])
+async def manual_monitor():
+    return await rt.monitor()
+
+
+@app.post("/api/notify/test", dependencies=[Depends(require_token)])
+async def test_notification():
+    if not rt.notifier.telegram_enabled:
+        raise HTTPException(400, "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
+    await rt.notifier.send_telegram("Trading Intelligence Platform: Telegram connection test (no signal).")
+    return {"sent": True}

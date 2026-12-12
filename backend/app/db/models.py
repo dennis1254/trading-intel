@@ -1,0 +1,172 @@
+"""Persistence layer (PostgreSQL in production, SQLite for local tests).
+
+See docs/SCHEMA.md for the table-by-table description.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+                        UniqueConstraint, create_engine)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict: JSON, list: JSON}
+
+
+class Candle(Base):
+    """Cache of completed candles, also the dataset for backtesting (phase 2)."""
+    __tablename__ = "candles"
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(4), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    open: Mapped[float] = mapped_column(Float)
+    high: Mapped[float] = mapped_column(Float)
+    low: Mapped[float] = mapped_column(Float)
+    close: Mapped[float] = mapped_column(Float)
+    volume: Mapped[float] = mapped_column(Float, default=0)
+    provider: Mapped[str] = mapped_column(String(16))
+
+
+class ScanRun(Base):
+    __tablename__ = "scan_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cycle_key: Mapped[str] = mapped_column(String(32), unique=True)  # idempotency: one run per hour slot
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running|ok|partial|failed
+    sessions: Mapped[list] = mapped_column(JSON, default=list)
+    instruments_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    instruments_failed: Mapped[dict] = mapped_column(JSON, default=dict)
+    published: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str | None] = mapped_column(Text)
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False)
+    strength: Mapped[dict] = mapped_column(JSON, default=dict)
+    top_opportunities: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class InstrumentSnapshot(Base):
+    """Per-instrument scanner row for a run (powers the scanner table and instrument page)."""
+    __tablename__ = "instrument_snapshots"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = mapped_column(ForeignKey("scan_runs.id", ondelete="CASCADE"), index=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    category: Mapped[str] = mapped_column(String(8))
+    price: Mapped[float | None] = mapped_column(Float)
+    change_pct_24h: Mapped[float | None] = mapped_column(Float)
+    direction: Mapped[str | None] = mapped_column(String(8))
+    trend_strength: Mapped[float | None] = mapped_column(Float)
+    volatility: Mapped[float | None] = mapped_column(Float)
+    rel_volume: Mapped[float | None] = mapped_column(Float)
+    strength_diff: Mapped[float | None] = mapped_column(Float)
+    opportunity_score: Mapped[float | None] = mapped_column(Float)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    data_status: Mapped[str] = mapped_column(String(32), default="ok")
+
+
+class Signal(Base):
+    """A published (or evaluated) setup plus its journal outcome.
+
+    Theoretical signal performance lives here. Real executions go in executed_trades.
+    """
+    __tablename__ = "signals"
+    __table_args__ = (Index("ix_signals_status_symbol", "status", "symbol"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int | None] = mapped_column(ForeignKey("scan_runs.id", ondelete="SET NULL"))
+    dedupe_key: Mapped[str] = mapped_column(String(96), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    symbol: Mapped[str] = mapped_column(String(16))
+    category: Mapped[str] = mapped_column(String(8))
+    direction: Mapped[str] = mapped_column(String(4))
+    setup_type: Mapped[str] = mapped_column(String(64))
+    order_type: Mapped[str] = mapped_column(String(8))
+    entry: Mapped[float] = mapped_column(Float)
+    entry_zone_low: Mapped[float] = mapped_column(Float)
+    entry_zone_high: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    tp1: Mapped[float] = mapped_column(Float)
+    tp2: Mapped[float] = mapped_column(Float)
+    tp3: Mapped[float] = mapped_column(Float)
+    rr: Mapped[list] = mapped_column(JSON)
+    score: Mapped[float] = mapped_column(Float)
+    score_breakdown: Mapped[dict] = mapped_column(JSON)
+    classification: Mapped[str] = mapped_column(String(32))
+    entry_timeframe: Mapped[str] = mapped_column(String(4))
+    session: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict] = mapped_column(JSON)     # full setup incl. justification, levels, sizing
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False)
+    # lifecycle: pending -> triggered -> tp1/tp2/tp3/stopped, or invalidated/expired
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    max_tp_hit: Mapped[int] = mapped_column(Integer, default=0)
+    mfe: Mapped[float] = mapped_column(Float, default=0.0)          # in R
+    mae: Mapped[float] = mapped_column(Float, default=0.0)          # in R
+    outcome_r: Mapped[float | None] = mapped_column(Float)          # hypothetical result in R
+    outcome_pnl: Mapped[float | None] = mapped_column(Float)        # hypothetical, account currency
+    outcome_reason: Mapped[str | None] = mapped_column(Text)
+    events: Mapped[list["SignalEvent"]] = relationship(back_populates="signal", cascade="all, delete-orphan")
+
+
+class SignalEvent(Base):
+    __tablename__ = "signal_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signal_id: Mapped[int] = mapped_column(ForeignKey("signals.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    kind: Mapped[str] = mapped_column(String(24))   # published|triggered|tp1|tp2|tp3|stopped|invalidated|expired
+    price: Mapped[float | None] = mapped_column(Float)
+    note: Mapped[str | None] = mapped_column(Text)
+    signal: Mapped[Signal] = relationship(back_populates="events")
+
+
+class Notification(Base):
+    """Delivery log; the unique key makes every alert idempotent."""
+    __tablename__ = "notifications"
+    __table_args__ = (UniqueConstraint("channel", "signal_id", "kind", name="uq_notification"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    channel: Mapped[str] = mapped_column(String(16))      # telegram|email|inapp|push
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(24))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    status: Mapped[str] = mapped_column(String(16), default="sent")  # sent|failed|skipped
+    body: Mapped[str] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ExecutedTrade(Base):
+    """Trades the user actually took (manual entry). Kept apart from theoretical signals."""
+    __tablename__ = "executed_trades"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id", ondelete="SET NULL"))
+    symbol: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(4))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    entry: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    lots: Mapped[float] = mapped_column(Float)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    pnl: Mapped[float | None] = mapped_column(Float)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class UserSettings(Base):
+    __tablename__ = "user_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    risk: Mapped[dict] = mapped_column(JSON, default=dict)          # RiskConfig overrides
+    notifications: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+def make_session_factory(url: str):
+    kw = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {"pool_pre_ping": True}
+    engine = create_engine(url, **kw)
+    Base.metadata.create_all(engine)
+    return sessionmaker(engine, expire_on_commit=False)
