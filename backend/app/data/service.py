@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from ..config import Settings
 from ..instruments import Instrument
 from .base import TF_MINUTES, CandleSet, DataUnavailable, Quote
-from .providers import BinanceProvider, OandaProvider, Provider, SimulatedProvider, TwelveDataProvider
+from .providers import BinanceProvider, MT5BridgeProvider, OandaProvider, Provider, SimulatedProvider, TwelveDataProvider
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +20,8 @@ class MarketData:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.providers: dict[str, Provider] = {}
+        if settings.mt5_bridge_url:
+            self.providers["mt5"] = MT5BridgeProvider(settings.mt5_bridge_url, settings.mt5_bridge_token)
         if settings.oanda_api_key:
             self.providers["oanda"] = OandaProvider(settings.oanda_api_key, settings.oanda_account_id,
                                                     settings.oanda_environment)

@@ -158,3 +158,35 @@ def test_crypto_publish_threshold_is_80():
     sc = Scanner(Settings(), md=None, calendar=None, session_factory=None)
     assert sc.min_score(get("BTCUSD")) == 80
     assert sc.min_score(get("EURUSD")) == 75
+
+
+def test_mt5_bridge_provider_maps_responses_and_errors():
+    import asyncio
+    import httpx
+    import pytest
+    from app.data.base import DataUnavailable
+    from app.data.providers import MT5BridgeProvider
+    from app.instruments import get
+
+    def handler(req: httpx.Request):
+        assert req.headers["X-Bridge-Token"] == "tok"
+        if req.url.path == "/quote/EURUSD":
+            return httpx.Response(200, json={"bid": 1.1, "ask": 1.10012, "time": "2026-12-11T10:00:00+00:00",
+                                             "tradeable": True, "broker_symbol": "EURUSDm"})
+        if req.url.path == "/candles/EURUSD":
+            return httpx.Response(200, json={"candles": [
+                {"time": f"2026-12-11T0{i}:00:00+00:00", "open": 1, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 5}
+                for i in range(3)]})
+        return httpx.Response(404, json={"detail": "USDTRY is not offered by this MT5 account"})
+
+    p = MT5BridgeProvider("http://bridge", "tok")
+    p.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers={"X-Bridge-Token": "tok"})
+
+    async def go():
+        q = await p.quote(get("EURUSD"))
+        assert q.provider == "mt5" and round((q.ask - q.bid) / 0.0001, 1) == 1.2
+        cs = await p.candles(get("EURUSD"), "H1", 2)
+        assert len(cs.df) == 2 and str(cs.df.index.tz) == "UTC"
+        with pytest.raises(DataUnavailable, match="not offered"):
+            await p.quote(get("USDTRY"))
+    asyncio.run(go())

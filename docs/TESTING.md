@@ -6,7 +6,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-## What is covered (39 tests)
+## What is covered (40 backend tests + 9 bridge tests)
 
 | Area | Tests |
 |---|---|
@@ -25,6 +25,8 @@ pytest -q
 | News | RSS/Atom parsing, XML entity-expansion rejected, BoE hike reads GBP bullish, admin items give no bias, rumour flagged unconfirmed, oil not used for CAD tone, priced-in detection |
 | Journal | Executed-trade R multiple |
 | Thresholds | Crypto publishes at 80, other assets at 75 |
+| MT5 provider | Bridge responses mapped to quotes/candles, 404 symbol becomes DataUnavailable |
+| MT5 bridge (`mt5bridge/tests`, fake terminal) | Exness Standard/Cent/raw symbol matching, auth, completed candles only, server-time detection and UTC conversion (incl. UTC+2/+3 DST scheme), history range |
 
 The dashboard has no unit tests; `npm run build` and `npm run lint` pass, and every page was
 loaded in Chromium against the live API with no console errors.

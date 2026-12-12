@@ -14,7 +14,7 @@ a separate, explicit approval mechanism.
 | Area | State |
 |---|---|
 | Instrument registry (7 majors, 21 crosses, 16 exotics, 5 metals, 6 indices, 5 crypto) | Done |
-| Data providers: OANDA v20, Twelve Data, Binance public, with failover and freshness checks | Code done. **Binance tested live.** OANDA and Twelve Data are untested until keys exist |
+| Data providers: MT5 bridge (e.g. Exness), OANDA v20, Twelve Data, Binance public, with failover and freshness checks | Code done. **Binance tested live.** MT5 bridge tested against a simulated terminal only (setup: `mt5bridge/README.md`). OANDA and Twelve Data are untested until keys exist |
 | Indicators (EMA 20/50/100/200, RSI, MACD, ATR, ADX, relative volume) | Done, unit-tested |
 | Market structure (swings, HH/HL/LH/LL, BOS, CHOCH, liquidity sweeps, FVGs, order blocks, equal highs/lows) | Done, unit-tested |
 | Key levels (D1/H4/H1 S/R clusters, supply/demand, PDH/PDL, PWH/PWL, Asian range, liquidity pools, round numbers) | Done |

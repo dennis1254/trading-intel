@@ -21,8 +21,10 @@ class Settings(BaseSettings):
     # --- data providers ---
     # Order of preference per asset class. "simulated" exists for development only and
     # every artefact produced from it is labelled SIMULATED and never notified.
-    fx_providers: list[str] = Field(default_factory=lambda: ["oanda", "twelvedata"])
+    fx_providers: list[str] = Field(default_factory=lambda: ["mt5", "oanda", "twelvedata"])
     crypto_providers: list[str] = Field(default_factory=lambda: ["binance", "twelvedata"])
+    mt5_bridge_url: str | None = None      # e.g. http://host.docker.internal:8765 (see mt5bridge/README.md)
+    mt5_bridge_token: str | None = None
     oanda_api_key: str | None = None
     oanda_account_id: str | None = None
     oanda_environment: str = "practice"  # practice | live

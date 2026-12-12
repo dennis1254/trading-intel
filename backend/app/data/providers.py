@@ -137,6 +137,63 @@ class OandaProvider(Provider):
         await self.client.aclose()
 
 
+# --------------------------------------------------------------------------- MT5 bridge
+class MT5BridgeProvider(Provider):
+    """Broker feed from a MetaTrader 5 terminal via the mt5bridge service (see mt5bridge/README.md).
+
+    The bridge resolves broker symbol names (e.g. Exness "EURUSDm", "USTECm"), returns completed
+    candles in UTC and the broker's own bid/ask, so spreads are real broker spreads.
+    """
+    name = "mt5"
+
+    def __init__(self, url: str, token: str | None):
+        self.base = url.rstrip("/")
+        self.client = httpx.AsyncClient(timeout=30, headers={"X-Bridge-Token": token or ""})
+        self._sem = asyncio.Semaphore(4)   # the terminal serialises calls anyway
+
+    def supports(self, inst: Instrument) -> bool:
+        return True   # the bridge answers 404 for symbols the broker account lacks
+
+    async def _get(self, path: str, params=None) -> dict:
+        async with self._sem:
+            try:
+                r = await self.client.get(f"{self.base}{path}", params=params)
+            except httpx.HTTPError as exc:
+                raise DataUnavailable(f"mt5 bridge unreachable: {exc}") from exc
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            raise DataUnavailable(f"mt5 bridge HTTP {r.status_code}: {str(detail)[:200]}")
+        return r.json()
+
+    @staticmethod
+    def _frame(data: dict, what: str) -> pd.DataFrame:
+        rows = data.get("candles") or []
+        if not rows:
+            raise DataUnavailable(f"mt5 {what}: no candles")
+        return normalise(pd.DataFrame(rows).set_index("time"))
+
+    async def candles(self, inst: Instrument, timeframe: str, count: int) -> CandleSet:
+        data = await self._get(f"/candles/{inst.symbol}", {"tf": timeframe, "count": min(count, 5000)})
+        return CandleSet(inst.symbol, timeframe, self._frame(data, f"{inst.symbol} {timeframe}").tail(count), self.name)
+
+    async def history(self, inst: Instrument, timeframe: str, start: datetime, end: datetime) -> CandleSet:
+        data = await self._get(f"/history/{inst.symbol}",
+                               {"tf": timeframe, "start": start.isoformat(), "end": end.isoformat()})
+        df = self._frame(data, f"{inst.symbol} {timeframe} history")
+        return CandleSet(inst.symbol, timeframe, df[(df.index >= start) & (df.index < end)], self.name)
+
+    async def quote(self, inst: Instrument) -> Quote:
+        q = await self._get(f"/quote/{inst.symbol}")
+        return Quote(inst.symbol, float(q["bid"]), float(q["ask"]), pd.Timestamp(q["time"]).to_pydatetime(),
+                     self.name, bool(q.get("tradeable", True)))
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
+
 # ---------------------------------------------------------------------- Twelve Data
 class TwelveDataProvider(Provider):
     """Twelve Data REST. Good FX/metal/crypto coverage; no bid/ask, so spread is unknown."""
