@@ -1,0 +1,73 @@
+# Auto-trading (MT5)
+
+The platform can place published signals on your MT5 account through the bridge, then manage them:
+breakeven, exit on a confirmed change of direction, cancel unfilled limits at expiry. It is **off by
+default** and every action is recorded in the audit log on the **Auto-trading** page.
+
+## Turn it on (demo)
+
+1. Use an MT5 **demo** login in the terminal the bridge is attached to.
+2. In `mt5bridge/.env` set `MT5_TRADING=on`, then restart the bridge.
+3. In the MT5 terminal, switch on **Algo Trading** (toolbar button).
+4. Keep the **worker** running (`start-all.cmd` starts it): it runs the hourly scan that executes
+   signals and the one-minute trade manager.
+5. Open **Auto-trading** in the dashboard, check the settings, click **Switch auto-execution on**.
+
+## Live (real money)
+
+Blocked twice until you choose otherwise:
+
+- the bridge refuses real-money logins unless `MT5_ALLOW_LIVE=yes` is in `mt5bridge/.env`, and
+- the backend refuses them until you type `TRADE REAL MONEY` under *Live trading* and click Arm.
+
+Disarm with one click. Test on demo first.
+
+## What gets executed
+
+Only signals published by the **hourly scan** (manual scans never trade) that pass every check:
+
+| Check | Default |
+|---|---|
+| Score at least | 75 |
+| Signal age at most | 20 min |
+| Real market data (never simulated), still pending, has a stop-loss | always |
+| Trades per day (WAT day) | 2 |
+| Open trades and working orders at once | 2 |
+| One trade per instrument at a time | always |
+| Daily loss limit (today's closed + open P/L) | 2% of balance |
+| Market entry: price no further past the planned entry than | 0.25 R |
+| Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 2%) |
+| Take-profit placed on the order | TP2 |
+
+The bridge independently refuses an order without a stop-loss, with the stop or target on the
+wrong side or inside the broker's minimum distance, or whose loss at the stop exceeds
+`MT5_MAX_RISK_PCT` of the balance. If the minimum lot would risk more than allowed, the order is
+refused rather than rounded up.
+
+Limit signals are placed as limit orders (good till cancelled) and cancelled by the platform at
+the signal's expiry. Market signals fill at the current price with up to 20 points of slippage.
+
+## Managing open trades (every minute)
+
+- **Breakeven:** once price is `breakeven_at_r` R in profit (default 1R), the stop moves to the
+  entry plus the current spread plus `breakeven_buffer_pips`. Done once; the stop only ever moves
+  in your favour.
+- **Change of direction:** when a candle of `exit_tf` (default M15) closes and the market-structure
+  engine finds a CHOCH against the trade that formed after the entry, the trade is closed at
+  market. Checked once per newly closed candle.
+- **Closes in MT5** (stop, target, or by hand) are picked up with the net P/L (profit, swap,
+  commission) and written to the executed-trades journal, separate from theoretical signal results.
+
+## Kill switch
+
+**KILL SWITCH** on the Auto-trading page cancels every pending order and closes every open
+position the platform opened, and blocks new orders until you click Resume. Closing and
+moving stops keep working even if `MT5_TRADING` is off, so you can always get out.
+
+Only orders carrying the platform's magic number (20261212) are listed, changed or closed. Trades
+you place yourself in MT5 are never touched.
+
+## Telegram
+
+When Telegram is configured you get a message for each order, refusal, breakeven move,
+change-of-direction exit and kill switch.

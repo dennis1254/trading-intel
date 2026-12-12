@@ -47,6 +47,17 @@ async def main() -> None:
     sched.add_job(scan_job, "date", run_date=datetime.now(timezone.utc) + timedelta(seconds=10), id="startup_scan")
     sched.add_job(monitor_job, "interval", minutes=5, id="monitor", max_instances=1, coalesce=True)
 
+    async def manage_job():
+        try:
+            events = await rt.executor.manage()
+            if events:
+                log.info("trade management: %s", events)
+        except Exception:
+            log.exception("trade management failed")
+
+    # Auto-executed trades: fills, breakeven, change-of-direction exits, expiry (no-op when none).
+    sched.add_job(manage_job, "interval", minutes=1, id="manage_trades", max_instances=1, coalesce=True)
+
     async def news_job():
         try:
             n = await rt.news.refresh()

@@ -1,0 +1,284 @@
+"""Auto-execution: safeguards, order flow, breakeven, change-of-direction exit, kill switch."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from app import execution as ex
+from app.analysis import structure
+from app.data.base import CandleSet, Quote
+from app.db.models import AutoTrade, ExecLog, ExecutedTrade, Signal, make_session_factory
+
+NOW = datetime(2026, 12, 14, 10, 5, tzinfo=timezone.utc)
+
+
+class FakeTrader:
+    configured = True
+
+    def __init__(self, demo=True, bridge_on=True, balance=5000.0):
+        self.demo, self.bridge_on, self.balance = demo, bridge_on, balance
+        self.positions, self.orders, self.closed_info, self.calls = [], [], {}, []
+        self.n = 100
+
+    async def account(self):
+        return {"demo": self.demo, "balance": self.balance, "equity": self.balance, "server": "Exness-MT5Trial9",
+                "trading_enabled_on_bridge": self.bridge_on}
+
+    async def order(self, body):
+        self.calls.append(("order", body))
+        self.n += 1
+        if body["kind"] == "market":
+            self.positions.append({"ticket": self.n, "symbol": body["symbol"], "side": body["side"], "volume": 0.25,
+                                   "price_open": 1.1001, "sl": body["sl"], "tp": body["tp"], "price_current": 1.1001,
+                                   "profit": 0.0, "swap": 0.0, "comment": f"ti:{body['client_id']}",
+                                   "opened": NOW.isoformat()})
+            return {"status": "placed", "order": self.n, "position": self.n, "volume": 0.25, "price": 1.1001,
+                    "risk_money": 50.0}
+        self.orders.append({"ticket": self.n, "symbol": body["symbol"], "comment": f"ti:{body['client_id']}"})
+        return {"status": "placed", "order": self.n, "volume": 0.25, "price": body["price"], "risk_money": 50.0}
+
+    async def modify(self, ticket, sl):
+        self.calls.append(("modify", ticket, sl))
+        for p in self.positions:
+            if p["ticket"] == ticket:
+                p["sl"] = sl
+        return {"ticket": ticket, "sl": sl}
+
+    async def close(self, ticket):
+        self.calls.append(("close", ticket))
+        self.positions = [p for p in self.positions if p["ticket"] != ticket]
+        self.closed_info[ticket] = {"closed": True, "exit_price": 1.1010, "profit": 22.5, "closed_at": NOW.isoformat()}
+        return {"closed": True}
+
+    async def cancel(self, ticket):
+        self.calls.append(("cancel", ticket))
+        self.orders = [o for o in self.orders if o["ticket"] != ticket]
+        return {"cancelled": True}
+
+    async def closed(self, ticket):
+        return self.closed_info.get(ticket, {"closed": False})
+
+
+def trader(**kw):
+    t = FakeTrader(**kw)
+    # The executor calls trader.positions(); the fake keeps its book in a list of that name.
+    class Wrapper:
+        configured = True
+
+        def __getattr__(self, n):
+            return getattr(t, n)
+
+        async def positions(self):
+            return {"positions": t.positions, "orders": t.orders}
+    w = Wrapper()
+    w.fake = t
+    return w
+
+
+class FakeMD:
+    def __init__(self, bid=1.1000, ask=1.1001):
+        self.bid, self.ask = bid, ask
+
+    async def quote(self, inst):
+        return Quote(inst.symbol, self.bid, self.ask, NOW, "mt5")
+
+    async def candles(self, inst, tf, count):
+        idx = pd.date_range(NOW - timedelta(hours=5), periods=20, freq="15min", tz="UTC")
+        return CandleSet(inst.symbol, tf, pd.DataFrame({"open": 1.1, "high": 1.1, "low": 1.1, "close": 1.1,
+                                                        "volume": 1.0}, index=idx), "mt5")
+
+
+@pytest.fixture
+def sf(tmp_path):
+    return make_session_factory(f"sqlite:///{tmp_path}/x.db")
+
+
+def add_signal(sf, **kw) -> int:
+    d = dict(dedupe_key="k", created_at=NOW - timedelta(minutes=4), symbol="EURUSD", category="major",
+             direction="BUY", setup_type="t", order_type="market", entry=1.1000, entry_zone_low=1.0995,
+             entry_zone_high=1.1005, stop=1.0980, tp1=1.1040, tp2=1.1060, tp3=1.1080, rr=[2, 3, 4], score=80,
+             score_breakdown={}, classification="High", entry_timeframe="M15", session="London",
+             expires_at=NOW + timedelta(hours=4), payload={}, simulated=False, status="pending")
+    d.update(kw)
+    with sf() as db:
+        s = Signal(**d)
+        db.add(s)
+        db.commit()
+        return s.id
+
+
+def make(sf, tr=None, md=None, **settings):
+    e = ex.Executor(sf, tr or trader(), md or FakeMD())
+    e.update_settings({"enabled": True, **settings})
+    return e
+
+
+def run(c):
+    return asyncio.run(c)
+
+
+def logs(sf):
+    with sf() as db:
+        return [(l.action, l.message) for l in db.query(ExecLog).order_by(ExecLog.id).all()]
+
+
+def test_off_by_default(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    assert e.settings().enabled is False
+    sid = add_signal(sf)
+    assert run(e.on_published([{"signal_id": sid}], NOW)) == []
+    assert run(e.execute(sid, NOW))["reason"] == "auto-execution is switched off"
+
+
+@pytest.mark.parametrize("sig, reason", [
+    ({"simulated": True}, "simulated"),
+    ({"score": 70}, "below the execution minimum"),
+    ({"created_at": NOW - timedelta(minutes=45)}, "min old"),
+    ({"status": "invalidated"}, "not pending"),
+])
+def test_signal_safeguards(sf, sig, reason):
+    tr = trader()
+    e = make(sf, tr)
+    r = run(e.execute(add_signal(sf, **sig), NOW))
+    assert r["status"] == "skipped" and reason in r["reason"] and tr.fake.calls == []
+
+
+def test_live_account_needs_arming(sf):
+    tr = trader(demo=False)
+    e = make(sf, tr)
+    r = run(e.execute(add_signal(sf), NOW))
+    assert "not armed" in r["reason"] and tr.fake.calls == []
+    with pytest.raises(ValueError):
+        e.arm_live(True, "yes please")
+    e.arm_live(True, ex.LIVE_CONFIRMATION)
+    assert run(e.execute(add_signal(sf, dedupe_key="k2"), NOW))["status"] == "open"
+    with sf() as db:
+        assert db.query(AutoTrade).one().account == "live"
+
+
+def test_bridge_switch_and_drift(sf):
+    assert "switched off on the bridge" in run(make(sf, trader(bridge_on=False)).execute(add_signal(sf), NOW))["reason"]
+    tr = trader()
+    far = make(sf, tr, FakeMD(bid=1.1009, ask=1.1010))     # 0.5R past the entry
+    assert "past the planned entry" in run(far.execute(add_signal(sf, dedupe_key="d"), NOW))["reason"]
+    assert tr.fake.calls == []
+
+
+def test_market_order_placed_once_with_journal_and_audit(sf):
+    tr = trader()
+    e = make(sf, tr, take_profit="tp2", risk_pct=1.0)
+    sid = add_signal(sf)
+    r = run(e.execute(sid, NOW))
+    assert r["status"] == "open"
+    kind, body = tr.fake.calls[0]
+    assert body == {"symbol": "EURUSD", "side": "BUY", "kind": "market", "sl": 1.098, "tp": 1.106,
+                    "risk_money": 50.0, "client_id": f"s{sid}"}
+    assert run(e.execute(sid, NOW))["reason"] == "already executed" and len(tr.fake.calls) == 1
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        j = db.get(ExecutedTrade, t.executed_id)
+        assert t.entry == 1.1001 and j.lots == 0.25 and "Auto-executed" in j.notes
+    assert ("order_placed", "market BUY 0.25 lots at 1.1001, SL 1.098, TP 1.106") in logs(sf)
+
+
+def test_risk_caps(sf):
+    tr = trader()
+    e = make(sf, tr, max_trades_per_day=2, max_open_trades=1)
+    assert run(e.execute(add_signal(sf), NOW))["status"] == "open"
+    assert "open trade limit" in run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g"), NOW))["reason"]
+    e.update_settings({"max_open_trades": 3})
+    assert "already have a working EURUSD" in run(e.execute(add_signal(sf, dedupe_key="e2"), NOW))["reason"]
+    assert run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g2"), NOW))["status"] == "open"
+    assert "daily trade limit" in run(e.execute(add_signal(sf, symbol="USDJPY", dedupe_key="j"), NOW))["reason"]
+
+
+def test_daily_loss_limit(sf):
+    tr = trader()
+    e = make(sf, tr, max_open_trades=5, max_trades_per_day=5)
+    run(e.execute(add_signal(sf), NOW))
+    tr.fake.positions[0]["profit"] = -101.0          # 2% of 5000 = 100
+    r = run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g"), NOW))
+    assert "daily loss limit" in r["reason"]
+
+
+def test_limit_fill_then_breakeven_then_close(sf):
+    tr = trader()
+    e = make(sf, tr, exit_on_choch=False, breakeven_at_r=1.0)
+    sid = add_signal(sf, order_type="limit", entry=1.0995, stop=1.0975)
+    assert run(e.execute(sid, NOW))["status"] == "pending"
+    assert run(e.manage(NOW)) == []                                   # still working
+    # The limit fills.
+    tr.fake.orders.clear()
+    tr.fake.positions.append({"ticket": 555, "symbol": "EURUSD", "side": "BUY", "volume": 0.25, "price_open": 1.0995,
+                              "sl": 1.0975, "tp": 1.106, "price_current": 1.1000, "profit": 12.0, "swap": 0,
+                              "comment": f"ti:s{sid}", "opened": NOW.isoformat()})
+    assert run(e.manage(NOW))[0]["event"] == "filled"
+    # +1R (20 pips) -> stop to entry + spread (1 pip)
+    tr.fake.positions[0]["price_current"] = 1.1016
+    ev = run(e.manage(NOW + timedelta(minutes=5)))
+    assert ev[0]["event"] == "breakeven"
+    assert tr.fake.calls[-1] == ("modify", 555, pytest.approx(1.0996))
+    assert run(e.manage(NOW + timedelta(minutes=6))) == []           # only once
+    # Closed in MT5 (stop hit at breakeven)
+    tr.fake.positions.clear()
+    tr.fake.closed_info[555] = {"closed": True, "exit_price": 1.0996, "profit": 2.1, "closed_at": NOW.isoformat()}
+    ev = run(e.manage(NOW + timedelta(minutes=30)))
+    assert ev[0]["event"] == "closed"
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        assert t.status == "closed" and t.profit == 2.1 and t.close_reason == "stop-loss (breakeven)"
+        assert db.get(ExecutedTrade, t.executed_id).pnl == 2.1
+
+
+def test_unfilled_limit_cancelled_at_expiry(sf):
+    tr = trader()
+    e = make(sf, tr)
+    sid = add_signal(sf, order_type="limit", entry=1.0995, stop=1.0975, expires_at=NOW + timedelta(hours=1))
+    run(e.execute(sid, NOW))
+    ev = run(e.manage(NOW + timedelta(hours=2)))
+    assert ev[0]["event"] == "expired" and tr.fake.calls[-1][0] == "cancel"
+
+
+def test_exit_on_change_of_direction(sf, monkeypatch):
+    tr = trader()
+    e = make(sf, tr, breakeven_at_r=0, exit_on_choch=True, exit_tf="M15")
+    run(e.execute(add_signal(sf), NOW))
+    before = structure.Event("CHOCH", "bearish", 5, (NOW - timedelta(minutes=30)).isoformat(), 1.0990)
+    after = structure.Event("CHOCH", "bearish", 18, (NOW + timedelta(minutes=15)).isoformat(), 1.0995)
+    events = [before]
+    monkeypatch.setattr(structure, "analyse", lambda df, k=3: structure.Structure("bullish", 0.5, events=events))
+    assert run(e.manage(NOW + timedelta(minutes=20))) == []            # a CHOCH from before the entry is ignored
+    events.append(after)
+    assert run(e.manage(NOW + timedelta(minutes=21))) == []            # same candle: not re-checked
+    ev = run(e.manage(NOW + timedelta(minutes=31)))
+    assert ev[0]["event"] == "closed" and tr.fake.calls[-1][0] == "close"
+    with sf() as db:
+        assert "M15 CHOCH bearish" in db.query(AutoTrade).one().close_reason
+
+
+def test_kill_switch(sf):
+    tr = trader()
+    e = make(sf, tr, max_open_trades=5, max_trades_per_day=5)
+    run(e.execute(add_signal(sf), NOW))
+    run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g", order_type="limit", entry=1.0995, stop=1.0975), NOW))
+    res = run(e.kill(NOW))
+    assert res["killed"] and len(res["closed"]) == 2 and not res["errors"]
+    assert tr.fake.positions == [] and tr.fake.orders == []
+    with sf() as db:
+        assert sorted((t.status, t.close_reason) for t in db.query(AutoTrade).all()) == [("cancelled", "kill switch"), ("closed", "kill switch")]
+    assert "kill switch" in run(e.execute(add_signal(sf, symbol="USDJPY", dedupe_key="j"), NOW))["reason"]
+    e.resume()
+    assert run(e.execute(add_signal(sf, symbol="AUDUSD", dedupe_key="a"), NOW))["status"] == "open"
+
+
+def test_settings_validation_and_audit(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    with pytest.raises(Exception):
+        e.update_settings({"risk_pct": 5})
+    with pytest.raises(Exception):
+        e.update_settings({"surprise": 1})
+    e.update_settings({"enabled": True, "take_profit": "tp1"})
+    assert any(a == "settings" and "take_profit tp2 -> tp1" in m for a, m in logs(sf))

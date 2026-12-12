@@ -1,8 +1,9 @@
 """MT5 data bridge: serves candles and quotes from a running MetaTrader 5 terminal over HTTP.
 
 Runs on the Windows PC where the MT5 terminal is installed and logged in (a demo login is
-enough). Uses only the official `MetaTrader5` Python package, read-only: it never sends
-orders. The trading-intel backend calls it as the "mt5" data provider.
+enough). Uses only the official `MetaTrader5` Python package. Data endpoints are read-only;
+order endpoints (/trade/..., see trading.py) stay switched off unless MT5_TRADING=on is set.
+The trading-intel backend calls it as the "mt5" data provider.
 
 Times: MT5 stamps bars and ticks in the broker's *server* time. The bridge converts every
 timestamp to UTC before returning it (see ServerClock). Exness servers run on UTC.
@@ -308,6 +309,9 @@ def create_app(bridge: Bridge) -> FastAPI:
         e = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
         return bridge.history(symbol, tf, s, e)
 
+    from trading import Trader, router
+    bridge.trader = Trader(bridge)
+    app.include_router(router(bridge.trader))
     return app
 
 
