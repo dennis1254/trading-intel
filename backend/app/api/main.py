@@ -686,10 +686,13 @@ async def _run_backtest(run_id: int, cfg: bt.BTConfig):
             db.commit()
     finally:
         with rt.sf() as db:
-            row = db.get(CacheEntry, f"backtest.progress.{run_id}")
-            if row:
-                db.delete(row)
-                db.commit()
+            ok = db.get(BacktestRun, run_id).status == "ok"
+            # The live trade list is kept for a failed run, so what it found before failing stays visible.
+            for key in [f"backtest.progress.{run_id}"] + ([f"backtest.trades.{run_id}"] if ok else []):
+                row = db.get(CacheEntry, key)
+                if row:
+                    db.delete(row)
+            db.commit()
 
 
 def _progress(db, r: BacktestRun) -> dict | None:
@@ -752,6 +755,41 @@ def list_backtests():
         return [{"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "status": r.status,
                  "config": r.config, "published": (r.summary or {}).get("published"), "error": r.error,
                  "simulated": r.simulated, "progress": _progress(db, r)} for r in rows]
+
+
+def live_stats(trades: list[dict]) -> dict:
+    """Running totals for the trades a backtest has taken so far."""
+    done = [t for t in trades if t.get("triggered")]
+    r = [t.get("net_r") or 0 for t in done]
+    wins = [x for x in r if x > 0]
+    losses = [x for x in r if x < 0]
+    eq, peak, dd = 0.0, 0.0, 0.0
+    for x in r:
+        eq += x
+        peak = max(peak, eq)
+        dd = min(dd, eq - peak)
+    return {"candidates": len(trades), "published": sum(1 for t in trades if t.get("published")),
+            "triggered": len(done), "wins": len(wins), "losses": len(losses),
+            "win_rate": round(100 * len(wins) / len(done), 1) if done else None,
+            "net_r": round(sum(r), 2), "avg_r": round(sum(r) / len(done), 2) if done else None,
+            "profit_factor": round(sum(wins) / -sum(losses), 2) if losses else None,
+            "max_drawdown_r": round(dd, 2)}
+
+
+@app.get("/api/backtests/{run_id}/live")
+def backtest_live(run_id: int):
+    """Trades taken so far by a running backtest (each already simulated to its outcome)."""
+    with rt.sf() as db:
+        r = db.get(BacktestRun, run_id)
+        if not r:
+            raise HTTPException(404)
+        row = db.get(CacheEntry, f"backtest.trades.{run_id}")
+        trades = list((row.value or {}).get("trades", [])) if row else []
+        status = r.status
+    if status != "running":
+        trades = list(r.trades or []) if status == "ok" else trades
+    trades.sort(key=lambda t: t.get("time", ""))
+    return {"status": status, "stats": live_stats(trades), "trades": trades}
 
 
 @app.get("/api/backtests/{run_id}")
