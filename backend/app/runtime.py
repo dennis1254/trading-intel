@@ -29,7 +29,8 @@ class Runtime:
         self.calendar = Calendar()
         self.notifier = Notifier(s.telegram_bot_token, s.telegram_chat_id, s.public_base_url)
         self.ai = AIAnalyst(s.anthropic_api_key, s.anthropic_model) if s.anthropic_api_key else None
-        self.news = NewsService(self.sf, include_media=s.news_media_feeds, ai=self.ai)
+        self.news = NewsService(self.sf, include_media=s.news_media_feeds, ai=self.ai,
+                                disabled=s.news_disabled_feeds)
         self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai, self.news)
         self.sentiment: dict = {}
         self._sentiment_at: datetime | None = None

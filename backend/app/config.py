@@ -35,7 +35,8 @@ class Settings(BaseSettings):
 
     # --- calendar ---
     calendar_provider: str | None = "faireconomy"
-    news_media_feeds: bool = True   # FXStreet/CoinDesk RSS in addition to central-bank feeds
+    news_media_feeds: bool = True   # FXStreet/CoinDesk/Investing.com/Myfxbook RSS besides central banks
+    news_disabled_feeds: list[str] = []   # e.g. ["Myfxbook", "Investing.com Crypto"]
 
     # --- notifications ---
     telegram_bot_token: str | None = None
