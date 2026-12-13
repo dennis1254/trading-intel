@@ -205,3 +205,40 @@ is an adaptation and has to earn its place in your own backtests.
 - **Targets:** next real levels with the normal minimum R:R.
 
 Every number above can be changed on a copy.
+
+### Session sweep + W/M reversal
+
+Built-in, off by default. Your rules, with these readings of the parts that need a definition:
+
+- **Previous session:** the most recent trading session that has finished (Sydney, Asian, London or
+  New York, times from the Sessions page, DST-aware). Weekends are skipped, so on Monday morning it
+  is Friday's New York session. Its low (high) is taken from the M15 candles inside that window.
+- **Sweep:** an M15 candle trades below that low (above that high) after the session ended, within
+  the last 8 M15 candles (2 hours).
+- **Support (resistance) range:** the swept level itself, widened by 0.3x M15 ATR. The latest M15
+  close has to be back above the level or inside that range (mirror for sells).
+- **W (M) formation:** checked on M5 first, then M15. Two swing lows (highs), the second no more
+  than 0.5x ATR beyond the first, one of them through the swept level, and a close through the
+  neckline (the highest high between the two lows) on one of the last 6 candles.
+- **Entry:** on the close of the breakout candle (default), or on a retracement to the neckline (a
+  limit order). Choose with the "entry" setting on a copy. Expires after 2 hours.
+- **Stop:** beyond the lowest point of the sweep and the W (highest of the M) plus the usual buffer.
+- **Take-profit:** one target at 80% of the way from entry to the next H1-or-higher level (H1, H4,
+  D1 or W1 levels, previous day or week high/low). No trade if there is no such level ahead.
+- **Minimum R:R:** 1:1.5, because 80% of the way to the next level is often short of 1:2.
+
+Every number above can be changed on a copy (pattern timeframes, range width, TP fraction,
+minimum R:R, and so on). One extra switch, off by default: "If the next H1+ level is too close, aim
+for the one after". With it on, levels too close for the minimum R:R are skipped instead of the trade.
+
+Backtest, BTC and ETH, 1 Jun to 1 Dec 2026 (real Binance candles, costs included, all candidates):
+
+| Settings | Trades | Win rate | Total |
+|---|---|---|---|
+| As written (min R:R 1:1.5) | 1 (ETH) | 1 of 1 | +1.4R |
+| Skip levels that are too close | 121 | 31% | -33.4R |
+| Skip too-close levels, min R:R 1:1 | 73 | 42% | -14.5R |
+
+As written it almost never trades on crypto: the W/M shows up often (179 times on ETH), but the next
+H1 level is usually so close that 80% of the way there is well under 1:1.5. Forex has not been
+tested here because no FX history is reachable from the test machine.

@@ -149,10 +149,37 @@ BUILTIN = {
                     "The evidence is for diversified portfolios held for weeks to months; this intraday "
                     "entry is an adaptation and must be judged on its own backtest.",
     },
+    "session_sweep_wm": {
+        "name": "Session sweep + W/M reversal",
+        "timeframe": "M5/M15 entry",
+        "summary": "Buy after the previous session's low is swept and price reclaims it with a W (double "
+                   "bottom); sell after the previous session's high is swept and price falls back with an M "
+                   "(double top). One take-profit at 80% of the way to the next H1-or-higher level.",
+        "requires": [
+            "Previous session = the most recently finished of Sydney, Asian, London and New York (each in "
+            "its own local time, so DST is handled). Its low (buys) or high (sells) from M15 candles.",
+            "A sweep: one of the last 8 M15 candles since that session ended traded beyond that low (high).",
+            "The latest M15 candle closed back above the low (below the high), or within 0.3x M15 ATR of it: "
+            "the 'support (resistance) range'.",
+            "A W (buys) or M (sells) on M5 or M15: two swing lows (highs), the second no more than 0.5x ATR "
+            "beyond the first, one of them at or beyond the swept level, and a close through the neckline "
+            "(the swing between them) on one of the last 6 candles.",
+            "A next opposing level on H1 or higher (H1/H4/D1/W1 swing clusters and order blocks, equal "
+            "highs/lows, previous day/week high/low) to aim at.",
+        ],
+        "entry": "Your choice (on a copy): on the close of the neckline-break candle (default), or on a "
+                 "retracement to the neckline (limit order). At market if price is already at or better.",
+        "stop": "Beyond the sweep extreme (the lower of the two bottoms / higher of the two tops) plus a buffer.",
+        "targets": "One take-profit for the whole position at 80% of the distance from entry to the next "
+                   "H1-or-higher opposing level. This strategy's minimum R:R is 1:1.5 (set your own on a copy).",
+        "confirmation": "Already confirmed by the closed neckline-break candle (status actionable).",
+        "invalidation": "Price beyond the sweep extreme.",
+        "expiry": "2 hours.",
+    },
 }
-SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
+SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
-DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
+DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -340,11 +367,25 @@ class TrendMomentumParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class SessionSweepWMParams(BaseModel):
+    sweep_within_bars: int = Field(8, ge=1, le=48, description="sweep on one of the last N M15 candles")
+    zone_atr: float = Field(0.3, ge=0, le=3, description="support/resistance range around the level (x M15 ATR)")
+    pattern_tfs: list[Literal["M5", "M15"]] = Field(default_factory=lambda: ["M5", "M15"])
+    pattern_within_bars: int = Field(6, ge=1, le=48, description="neckline break on one of the last N candles")
+    equal_tol_atr: float = Field(0.5, ge=0, le=3, description="second bottom/top within this many ATRs of the first")
+    swing_k: int = Field(2, ge=1, le=5, description="candles each side for a swing point")
+    entry: Literal["close", "retrace"] = "close"
+    tp_fraction: float = Field(0.8, gt=0, le=1, description="share of the distance to the next H1+ level")
+    min_rr: float = Field(1.5, ge=0.5, le=10, description="minimum R:R for this strategy")
+    skip_near_levels: bool = Field(False, description="if the next H1+ level is too close for the minimum R:R, aim for the one after it")
+    model_config = {"extra": "forbid"}
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
-               "trend_momentum": TrendMomentumParams}
+               "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
-               "trend_momentum": 3}
+               "trend_momentum": 3, "session_sweep_wm": 2}
 
 
 class Offsets(BaseModel):
@@ -366,7 +407,7 @@ class CustomStrategy(BaseModel):
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
-                  "trend_momentum"] | None = Field(
+                  "trend_momentum", "session_sweep_wm"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -684,7 +725,7 @@ def duplicate_builtin(key: str, name: str) -> dict:
         "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
-        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp") else "H1",
+        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm") else "H1",
         "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
     }).model_dump(by_alias=True)

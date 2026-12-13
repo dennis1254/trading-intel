@@ -45,8 +45,18 @@ DEFAULT_COSTS = {
 }
 CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis points of price
 
-WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300}
-WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5)}
+WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300, "M5": 300}
+WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5),
+          "M5": timedelta(days=2)}
+M5_STRATEGIES = {"session_sweep_wm"}     # only these need M5 history (it is large, so it is loaded only for them)
+
+
+def needs_m5(strategies: dict | None) -> bool:
+    if not strategies:
+        return False
+    if M5_STRATEGIES & set(strategies.get("builtins") or []):
+        return True
+    return any((c.get("base") in M5_STRATEGIES) for c in strategies.get("custom") or [])
 
 
 @dataclass
@@ -476,9 +486,10 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         load_p = progress.span(lo, lo + 0.1 * (hi - lo), f"Loading {sym} history ({i + 1}/{n})") if progress else None
         sim_p = progress.span(lo + 0.1 * (hi - lo), hi, f"Simulating {sym} ({i + 1}/{n})") if progress else None
         data, prov, sim = {}, set(), False
-        for j, tf in enumerate(("W1", "D1", "H1", "M15")):
+        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) else ())
+        for j, tf in enumerate(tfs):
             if load_p:
-                load_p(j / 4, force=True)
+                load_p(j / len(tfs), force=True)
             df, provider, simulated = await loader(inst, tf, cfg.start - WARMUP[tf], cfg.end + timedelta(days=6))
             data[tf] = df
             prov.add(provider)

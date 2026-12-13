@@ -278,7 +278,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
     with TestClient(main.app) as c:
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
-                     "h4_choch_quick_tp": False, "trend_momentum": False}
+                     "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -409,3 +409,97 @@ def test_trend_momentum_is_a_switched_off_builtin_with_params():
     d = strat.duplicate_builtin("trend_momentum", "TM copy")
     assert d["direction"] == "both" and d["base_params"]["momentum_days"] == 63
     assert "trend_momentum" in strat.DEFAULT_OFF and strat.BUILTIN["trend_momentum"]["evidence"]
+
+
+def _sweep_frames(sign: int):
+    """Synthetic M15 for Wed 9 Dec 2026, 14:00 UTC: the Asian session (00:00-09:00 UTC) low at 99.5, a sweep
+    to 99.3 at 12:00, neckline 99.9 at 12:45, second bottom 99.35 at 13:15 and a close through the neckline
+    at 13:45. sign=-1 mirrors it around 100 (an M after a sweep of the session high)."""
+    import numpy as np
+    import pandas as pd
+    idx = pd.date_range("2026-12-07 00:00", "2026-12-09 13:45", freq="15min", tz="UTC")
+    anchors = [("2026-12-07 00:00", 100.4), ("2026-12-09 00:00", 100.4), ("2026-12-09 05:00", 99.5),
+               ("2026-12-09 10:00", 100.2), ("2026-12-09 12:00", 99.3), ("2026-12-09 12:45", 99.9),
+               ("2026-12-09 13:15", 99.35), ("2026-12-09 13:45", 100.0)]
+    t = np.array([pd.Timestamp(a, tz="UTC").value for a, _ in anchors], dtype=float)
+    px = np.interp(idx.as_unit("ns").asi8.astype(float), t, [p for _, p in anchors])
+    close = 100 + sign * (px - 100)
+    open_ = np.concatenate([[close[0]], close[:-1]])
+    df = pd.DataFrame({"open": open_, "close": close}, index=idx)
+    df["high"] = df[["open", "close"]].max(axis=1) + 0.02
+    df["low"] = df[["open", "close"]].min(axis=1) - 0.02
+    df["volume"] = 1.0
+    return df
+
+
+def _sweep_ctx(sign: int, levels):
+    from datetime import datetime, timezone
+    from app.analysis.mtf import MTFResult
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    return setups.Context(INSTRUMENTS["EURUSD"], MTFResult(), levels, 100.0, 0.0001,
+                          datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
+
+
+def _lvl(price, kind, source):
+    from app.analysis.levels import Level
+    return Level(price, kind, "major", source, "", "", "")
+
+
+def test_previous_session_is_the_latest_finished_one():
+    from datetime import datetime, timezone
+    from app.engine.setups import previous_session
+    assert previous_session(datetime(2026, 12, 9, 14, tzinfo=timezone.utc))[0] == "Asian"
+    assert previous_session(datetime(2026, 12, 9, 23, tzinfo=timezone.utc))[0] == "New York"
+    name, _, end = previous_session(datetime(2026, 12, 14, 1, tzinfo=timezone.utc))    # Monday: Friday's NY
+    assert name == "New York" and end.weekday() == 4
+
+
+def test_session_sweep_w_buy_and_m_sell():
+    from app.engine import setups
+    for sign, direction, kind in ((1, "BUY", "resistance"), (-1, "SELL", "support")):
+        m15 = _sweep_frames(sign)
+        far, near_ltf = 100 + sign * 2.0, 100 + sign * 0.5
+        ctx = _sweep_ctx(sign, [_lvl(near_ltf, kind, "M15 swing"), _lvl(far, kind, "H1 swing high")])
+        s = setups._session_sweep_wm(ctx, direction, {"M15": m15}, {"pattern_tfs": ["M15"]})
+        assert s is not None, direction
+        assert s.direction == direction and s.setup_type == "Session sweep + W/M reversal"
+        assert s.order_type == "market" and abs(s.entry - 100.0) < 1e-9
+        assert abs(s.targets[0] - (100 + sign * 1.6)) < 1e-6          # 80% of the way to the H1 level, not the M15 one
+        assert (s.entry - s.stop) * sign > 0.65 and s.min_rr == 1.5    # stop beyond the 99.3 sweep extreme
+        assert "Asian" in s.technical[0]
+        # opposite direction gives nothing
+        assert setups._session_sweep_wm(ctx, "SELL" if sign > 0 else "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]}) is None
+        # retracement entry: a limit at the neckline
+        r = setups._session_sweep_wm(ctx, direction, {"M15": m15}, {"pattern_tfs": ["M15"], "entry": "retrace"})
+        assert r.order_type == "limit" and abs(r.entry - (100 + sign * (99.92 - 100))) < 1e-3   # neckline swing high incl. wick
+
+
+def test_session_sweep_needs_a_level_and_a_sweep():
+    from app.engine import setups
+    m15 = _sweep_frames(1)
+    assert setups._session_sweep_wm(_sweep_ctx(1, []), "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]}) is None
+    ctx = _sweep_ctx(1, [_lvl(102.0, "resistance", "H1 swing high")])
+    assert setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M5"]}) is None   # no M5 data
+    assert setups._session_sweep_wm(ctx, "BUY", {"M15": m15.iloc[:-12]}, {"pattern_tfs": ["M15"]}) is None
+
+
+def test_session_sweep_is_a_switched_off_builtin_with_params():
+    from app.engine.backtest import needs_m5
+    d = strat.duplicate_builtin("session_sweep_wm", "Sweep copy")
+    assert d["base_params"]["entry"] == "close" and d["base_params"]["tp_fraction"] == 0.8
+    assert d["base_params"]["pattern_tfs"] == ["M5", "M15"]
+    assert "session_sweep_wm" in strat.DEFAULT_OFF
+    assert needs_m5({"builtins": ["session_sweep_wm"]}) and not needs_m5({"builtins": ["h4_trend_choch"]})
+    assert needs_m5({"custom": [{"base": "session_sweep_wm"}]})
+
+
+def test_session_sweep_skip_near_levels():
+    from app.engine import setups
+    m15 = _sweep_frames(1)
+    ctx = _sweep_ctx(1, [_lvl(100.5, "resistance", "H1 swing high"), _lvl(102.0, "resistance", "H4 swing high")])
+    near = setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]})
+    assert abs(near.targets[0] - 100.4) < 1e-6                   # faithful: 80% to the very next H1+ level
+    far = setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "skip_near_levels": True})
+    assert abs(far.targets[0] - 101.6) < 1e-6                    # that one is too close for 1:1.5, so the next
