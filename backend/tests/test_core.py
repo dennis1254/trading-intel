@@ -243,3 +243,20 @@ def test_registry_counts():
     cats = {c: sum(1 for i in INSTRUMENTS.values() if i.category == c) for c in Category}
     assert cats[Category.MAJOR] == 7 and cats[Category.MINOR] == 21 and cats[Category.EXOTIC] == 16
     assert cats[Category.METAL] == 5 and cats[Category.INDEX] == 6 and cats[Category.CRYPTO] == 5
+
+
+def test_fresh_check_ignores_the_weekend_close():
+    from datetime import datetime, timezone
+    import pandas as pd
+    from app.data.base import CandleSet
+    from app.data.service import check_fresh, weekend_closed_time
+    # last H1 candle: Friday 11 Dec 2026 21:00-22:00 UTC (17:00 New York close)
+    idx = pd.date_range("2026-12-11 12:00", "2026-12-11 21:00", freq="1h", tz="UTC")
+    df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}, index=idx)
+    cs = CandleSet("EURUSD", "H1", df, "test")
+    sunday = datetime(2026, 12, 13, 22, 37, tzinfo=timezone.utc)          # 37 min after the Sunday open
+    assert weekend_closed_time(cs.last_close_time, sunday).total_seconds() == 48 * 3600
+    assert check_fresh(cs, sunday, True) is not None                       # 24/7 rules: stale
+    assert check_fresh(cs, sunday, True, weekend_gap=True) is None         # FX: not stale
+    late = datetime(2026, 12, 14, 1, 0, tzinfo=timezone.utc)              # 3 h after the open, still no candle
+    assert check_fresh(cs, late, True, weekend_gap=True) is not None

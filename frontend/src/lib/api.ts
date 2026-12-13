@@ -37,7 +37,7 @@ export const dirClass = (d?: string | null) =>
   !d ? "text-zinc-400" : /bull|BUY|supports/.test(d) ? "text-emerald-400" : /bear|SELL|opposes/.test(d) ? "text-rose-400" : "text-zinc-400";
 
 export const wat = (iso?: string | null) =>
-  iso ? new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) + " WAT" : "-";
+  iso ? new Date(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + "Z").toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) + " WAT" : "-";
 
 export async function send<T = any>(method: "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
   return api<T>(path, {

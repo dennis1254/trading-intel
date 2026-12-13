@@ -75,8 +75,31 @@ class MarketData:
             await p.aclose()
 
 
-def check_fresh(cs: CandleSet, now: datetime, market_is_open: bool) -> str | None:
-    """Return a reason string if the candle set is stale, else None."""
+def weekend_closed_time(a: datetime, b: datetime) -> timedelta:
+    """Time between a and b that spot FX was shut for the weekend (Friday 17:00 to Sunday 17:00 New York)."""
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    if b <= a:
+        return timedelta(0)
+    total = timedelta(0)
+    d = a.astimezone(ny).date() - timedelta(days=7)
+    while d <= b.astimezone(ny).date():
+        if d.weekday() == 4:   # Friday
+            start = datetime(d.year, d.month, d.day, 17, tzinfo=ny)
+            sun = d + timedelta(days=2)
+            end = datetime(sun.year, sun.month, sun.day, 17, tzinfo=ny)
+            lo, hi = max(a, start), min(b, end)
+            if hi > lo:
+                total += hi - lo
+        d += timedelta(days=1)
+    return total
+
+
+def check_fresh(cs: CandleSet, now: datetime, market_is_open: bool, weekend_gap: bool = False) -> str | None:
+    """Return a reason string if the candle set is stale, else None.
+
+    weekend_gap: the instrument closes for the weekend, so the hours it was shut do not count towards the
+    age (on Sunday evening the last closed candle is Friday's, and that is not stale)."""
     if not market_is_open:
         return None
     tf = TF_MINUTES[cs.timeframe]
@@ -85,6 +108,8 @@ def check_fresh(cs: CandleSet, now: datetime, market_is_open: bool) -> str | Non
     else:
         max_age = timedelta(minutes=2 * tf) + FRESHNESS_SLACK
     age = now - cs.last_close_time
+    if weekend_gap:
+        age -= weekend_closed_time(cs.last_close_time, now)
     if age > max_age:
         return f"{cs.timeframe} data stale: last candle closed {age} ago (max {max_age})"
     return None

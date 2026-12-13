@@ -80,7 +80,7 @@ class Scanner:
             st.status = f"data_error: {exc}"[:200]
             return
         for cs in (h1, d1):
-            stale = check_fresh(cs, now, True)
+            stale = check_fresh(cs, now, True, weekend_gap=not inst.trades_24_7)
             if stale:
                 st.status = f"stale: {stale}"
                 return
@@ -177,7 +177,7 @@ class Scanner:
             st.status = f"data_error(stage2): {exc}"[:200]
             return
         for cs in (m15, m5):
-            stale = check_fresh(cs, now, True)
+            stale = check_fresh(cs, now, True, weekend_gap=not inst.trades_24_7)
             if stale:
                 st.status = f"stale: {stale}"
                 return

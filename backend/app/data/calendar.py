@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -38,7 +38,7 @@ class EconEvent:
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        d["time"] = self.time.isoformat()
+        d["time"] = self.time.astimezone(timezone.utc).isoformat()   # UTC, so every client parses it
         d["time_wat"] = self.time.astimezone(WAT).strftime("%a %H:%M")
         return d
 
