@@ -495,8 +495,71 @@ def _h4_trend_choch_quick_tp(ctx: Context, direction: str, frames, params: dict 
 
 
 BUILDERS["h4_choch_quick_tp"] = _h4_trend_choch_quick_tp
-# Built-ins that choose their own direction (here from the H4 trend) instead of following the overall bias.
-SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp"}
+
+
+def _trend_momentum(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """Time-series momentum with a pullback entry. Direction from the daily trend (price vs its close
+    ~3 months ago and vs the 200-day EMA), confirmed by the H4 EMA trend; enter when an H1 pullback
+    into the 20 EMA ends with a bullish (bearish) close beyond the previous candle."""
+    from ..analysis.indicators import atr as atr_s, ema, rsi
+    p = {"momentum_days": 63, "trend_ema": 200, "pullback_bars": 8, "rsi_pullback": 45.0, "min_stop_atr": 1.0,
+         **(params or {})}
+    d1, h4, h1 = frames.get("D1"), frames.get("H4"), frames.get("H1")
+    if d1 is None or h4 is None or h1 is None or len(d1) < max(p["momentum_days"], p["trend_ema"]) + 1 \
+            or len(h4) < 60 or len(h1) < 60:
+        return None
+    sign = 1 if direction == "BUY" else -1
+    dc = d1["close"]
+    mom = float(dc.iloc[-1] - dc.iloc[-1 - p["momentum_days"]])
+    d_ema = float(ema(dc, p["trend_ema"]).iloc[-1])
+    if mom * sign <= 0 or (float(dc.iloc[-1]) - d_ema) * sign <= 0:
+        return None
+    hc = h4["close"]
+    e20, e50 = float(ema(hc, 20).iloc[-1]), float(ema(hc, 50).iloc[-1])
+    if (e20 - e50) * sign <= 0 or (float(hc.iloc[-1]) - e50) * sign <= 0:
+        return None
+    c = h1["close"]
+    ema20 = ema(c, 20)
+    r = rsi(c)
+    win = h1.iloc[-p["pullback_bars"] - 1:-1]          # the pullback, before the trigger candle
+    w_ema, w_rsi = ema20.iloc[-p["pullback_bars"] - 1:-1], r.iloc[-p["pullback_bars"] - 1:-1]
+    touched = ((win["low"] <= w_ema) if sign > 0 else (win["high"] >= w_ema)).any()
+    dipped = ((w_rsi <= p["rsi_pullback"]) if sign > 0 else (w_rsi >= 100 - p["rsi_pullback"])).any()
+    last, prev = h1.iloc[-1], h1.iloc[-2]
+    resumed = (float(last["close"]) - float(ema20.iloc[-1])) * sign > 0 and \
+              (float(last["close"]) - float(prev["high"] if sign > 0 else prev["low"])) * sign > 0
+    if not (touched and dipped and resumed):
+        return None
+    a = float(atr_s(h1).iloc[-1])
+    close_px = float(last["close"])
+    extreme = float(win["low"].min() if sign > 0 else win["high"].max())
+    stop = extreme - sign * _buffer(ctx, "H1")
+    if (close_px - stop) * sign < p["min_stop_atr"] * a:     # keep the stop outside normal H1 noise
+        stop = close_px - sign * p["min_stop_atr"] * a
+    at_market = (ctx.price - close_px) * sign <= 0
+    entry = ctx.price if at_market else close_px
+    if (entry - stop) * sign <= 0:
+        return None
+    d = "bullish" if sign > 0 else "bearish"
+    return Setup(
+        ctx.inst.symbol, direction, "Trend momentum pullback", "market" if at_market else "limit", "actionable",
+        entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], "H1", ctx.price,
+        technical=[f"Daily momentum {d}: close {'above' if sign > 0 else 'below'} its close {p['momentum_days']} days ago "
+                   f"and the {p['trend_ema']}-day EMA ({d_ema:.5g})",
+                   f"H4 trend {d}: EMA20 {e20:.5g} {'>' if sign > 0 else '<'} EMA50 {e50:.5g}",
+                   f"H1 pullback to the 20 EMA with RSI {'≤' if sign > 0 else '≥'} "
+                   f"{p['rsi_pullback'] if sign > 0 else 100 - p['rsi_pullback']:g} in the last {p['pullback_bars']} candles",
+                   f"H1 candle closed {'above' if sign > 0 else 'below'} the 20 EMA and the previous candle's "
+                   f"{'high' if sign > 0 else 'low'} at {close_px:.5g}"],
+        confirmation="Confirmed: the pullback ended with a closed H1 candle back in the trend direction.",
+        invalidation=f"H1 close {'below' if sign > 0 else 'above'} {extreme:.5g} (the pullback's extreme).",
+        expiry=ctx.now + timedelta(hours=3),
+    )
+
+
+BUILDERS["trend_momentum"] = _trend_momentum
+# Built-ins that choose their own direction instead of following the overall bias.
+SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

@@ -122,10 +122,37 @@ BUILTIN = {
         "invalidation": "M15 close beyond the swing the CHOCH turned from.",
         "expiry": "2 hours.",
     },
+    "trend_momentum": {
+        "name": "Trend momentum pullback",
+        "timeframe": "H1 entry, direction from D1 and H4",
+        "summary": "Time-series momentum (trend following), the best-documented edge across currencies, "
+                   "metals, indices and crypto: trade in the direction of the last ~3 months, entering on an "
+                   "H1 pullback that has just ended.",
+        "requires": [
+            "Daily momentum: the close is above (buys) or below (sells) its close 63 trading days ago "
+            "(about 3 months) and the 200-day EMA. The overall bias is not required.",
+            "H4 trend agrees: EMA20 above EMA50 and the close above EMA50 (mirror for sells).",
+            "An H1 pullback in the last 8 candles: price reached the H1 20 EMA and RSI(14) fell to 45 "
+            "or below (55 or above for sells).",
+            "The latest closed H1 candle resumes the trend: it closes beyond the 20 EMA and beyond the "
+            "previous candle's high (low for sells).",
+        ],
+        "entry": "The close of that H1 candle: at market if price is at or better, otherwise a limit back at it.",
+        "stop": "Beyond the pullback's extreme plus a buffer, and at least 1x H1 ATR from the entry.",
+        "targets": "Same as all setups: next real opposing levels with at least the minimum R:R "
+                   "(trend following earns from the few trades that run, so targets are not capped early).",
+        "confirmation": "Already confirmed by the closed H1 candle (status actionable).",
+        "invalidation": "H1 close beyond the pullback's extreme.",
+        "expiry": "3 hours.",
+        "evidence": "Moskowitz, Ooi & Pedersen (2012), 'Time Series Momentum', Journal of Financial Economics; "
+                    "Hurst, Ooi & Pedersen (2017), 'A Century of Evidence on Trend-Following Investing'. "
+                    "The evidence is for diversified portfolios held for weeks to months; this intraday "
+                    "entry is an adaptation and must be judged on its own backtest.",
+    },
 }
-SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp"}
+SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
-DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp"}
+DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -304,9 +331,20 @@ class H4ChochQuickTPParams(H4ChochParams):
     min_rr: float = Field(1.5, ge=1.0, le=10, description="minimum R:R for this strategy; nearer levels are skipped")
 
 
+class TrendMomentumParams(BaseModel):
+    momentum_days: int = Field(63, ge=10, le=250, description="daily close vs this many days ago")
+    trend_ema: int = Field(200, ge=20, le=250, description="daily EMA the close must be beyond")
+    pullback_bars: int = Field(8, ge=2, le=48, description="H1 pullback within the last N candles")
+    rsi_pullback: float = Field(45.0, ge=10, le=50, description="H1 RSI dips to this (buys; 100 minus it for sells)")
+    min_stop_atr: float = Field(1.0, ge=0.2, le=5, description="stop at least this many H1 ATRs from entry")
+    model_config = {"extra": "forbid"}
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
-               "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams}
-BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2}
+               "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
+               "trend_momentum": TrendMomentumParams}
+BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
+               "trend_momentum": 3}
 
 
 class Offsets(BaseModel):
@@ -327,7 +365,8 @@ class CustomStrategy(BaseModel):
     direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
-    base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp"] | None = Field(
+    base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
+                  "trend_momentum"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)

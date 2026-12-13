@@ -278,7 +278,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
     with TestClient(main.app) as c:
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
-                     "h4_choch_quick_tp": False}
+                     "h4_choch_quick_tp": False, "trend_momentum": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -365,3 +365,47 @@ def test_r_multiples_tp1_is_the_minimum():
 def test_custom_rr_floor_is_1_to_1(targets, msg):
     with pytest.raises(ValidationError, match=msg):
         strat.CustomStrategy.model_validate({**strat.EXAMPLE, "targets": targets})
+
+
+def _trend_frames(n_h1=6000, drift=0.00004):
+    import numpy as np
+    import pandas as pd
+    from app.data.base import resample
+    idx = pd.date_range("2026-01-01", periods=n_h1, freq="1h", tz="UTC")
+    x = np.arange(n_h1)
+    mid = 1.1 + drift * x + 0.004 * np.sin(x / 9.0)           # steady uptrend with regular pullbacks
+    df = pd.DataFrame({"open": np.r_[mid[0], mid[:-1]], "close": mid}, index=idx)
+    df["high"] = df[["open", "close"]].max(axis=1) + 0.0003
+    df["low"] = df[["open", "close"]].min(axis=1) - 0.0003
+    df["volume"] = 1.0
+    d1 = df.resample("1D").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return df, resample(df, "H4", "H1"), d1
+
+
+def test_trend_momentum_rules_on_a_clean_trend():
+    import pandas as pd
+    from app.analysis.mtf import MTFResult
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    h1, h4, d1 = _trend_frames()
+    hits = []
+    for end in range(5000, 6000, 3):
+        fr = {"H1": h1.iloc[:end], "H4": h4.loc[:h1.index[end - 1]], "D1": d1.loc[:h1.index[end - 1] - pd.Timedelta(days=1)]}
+        price = float(fr["H1"]["close"].iloc[-1])
+        ctx = setups.Context(INSTRUMENTS["EURUSD"], MTFResult(), [], price, 0.0001, fr["H1"].index[-1].to_pydatetime(),
+                             "London", 1.0, None, None, RiskConfig())
+        for side in ("BUY", "SELL"):
+            s = setups._trend_momentum(ctx, side, fr)
+            if s:
+                hits.append(s)
+    assert hits and all(s.direction == "BUY" for s in hits)          # never against the trend
+    for s in hits:
+        assert s.stop < s.entry and s.entry - s.stop >= 0.9 * 0.0006   # at least ~1 H1 ATR
+        assert s.setup_type == "Trend momentum pullback" and s.status == "actionable"
+
+
+def test_trend_momentum_is_a_switched_off_builtin_with_params():
+    d = strat.duplicate_builtin("trend_momentum", "TM copy")
+    assert d["direction"] == "both" and d["base_params"]["momentum_days"] == 63
+    assert "trend_momentum" in strat.DEFAULT_OFF and strat.BUILTIN["trend_momentum"]["evidence"]
