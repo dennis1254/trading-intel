@@ -5,7 +5,14 @@ import { send } from "@/lib/api";
 import { Card } from "./ui";
 
 const TFS = [["H4", "H4"], ["D1", "Daily"], ["W1", "Weekly"]] as const;
-const CATS = [["major", "Majors"], ["minor", "Crosses"], ["exotic", "Exotics"], ["metal", "Metals"], ["index", "Indices"], ["crypto", "Crypto"]] as const;
+const CATS = [["major", "Majors"], ["minor", "Minors (crosses)"], ["exotic", "Exotics"], ["metal", "Metals"], ["index", "Indices"], ["crypto", "Crypto"]] as const;
+
+const TIPS: Record<string, string> = {
+  major: "EURUSD, GBPUSD, USDJPY, USDCHF, USDCAD, AUDUSD, NZDUSD",
+  minor: "All 21 crosses without USD: EURGBP, EURJPY, GBPJPY, AUDJPY, EURCHF, AUDNZD and the rest",
+  exotic: "USD or EUR/GBP against an emerging-market currency: USDZAR, USDMXN, USDTRY, EURTRY and others",
+  metal: "Gold and silver", index: "NAS100, US30, SPX500, GER40, UK100, JPN225", crypto: "BTC, ETH, SOL, XRP, BNB",
+};
 
 function toggle(list: string[], v: string, on: boolean) {
   return on ? Array.from(new Set([...list, v])) : list.filter((x) => x !== v);
@@ -48,7 +55,7 @@ export function TradeRules() {
           </label>
           <p className="text-xs text-zinc-400">The FX day ends at 17:00 New York time: 23:00 WAT in winter and 22:00 WAT while the US is on daylight saving (handled automatically). Open trades are closed before it, unfilled orders cancelled, and no new trade opens near it.</p>
           <div className="flex flex-wrap gap-3">{CATS.map(([v, l]) => (
-            <label key={v} className="flex items-center gap-1"><input type="checkbox" checked={d.eod_categories.includes(v)} onChange={(e) => setD({ ...d, eod_categories: toggle(d.eod_categories, v, e.target.checked) })} />{l}</label>
+            <label key={v} title={TIPS[v]} className="flex items-center gap-1"><input type="checkbox" checked={d.eod_categories.includes(v)} onChange={(e) => setD({ ...d, eod_categories: toggle(d.eod_categories, v, e.target.checked) })} />{l}</label>
           ))}</div>
           <div>Close {num("eod_minutes_before")} minutes before the close</div>
           <div>No new trades in the last {num("eod_no_new_minutes")} minutes</div>
