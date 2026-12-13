@@ -3,6 +3,7 @@ import { useState } from "react";
 import { notifyTokenChange, useApi, useToken } from "@/lib/useApi";
 import { API_URL, post, setToken } from "@/lib/api";
 import { Card, Pill, State, Table } from "@/components/ui";
+import { TradeRules } from "@/components/TradeRules";
 
 export default function Settings() {
   const status = useApi<any>("/api/status");
@@ -38,6 +39,7 @@ export default function Settings() {
         </div>
         <p className="mt-2 text-xs text-zinc-500">Backend: {API_URL}</p>
       </Card>
+      <TradeRules />
 
       <Card title="Integrations">
         <State loading={status.loading} error={status.error && `${status.error}. Is the backend API running on ${API_URL}?`} />

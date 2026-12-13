@@ -169,3 +169,22 @@ major) and the latest M15 BOS/CHOCH (plus the last two on H1), each drawn from t
 Levels and BOS/CHOCH are the ones the engine saw at the signal time, from candles that had already
 closed, so the chart shows what the strategy knew, not hindsight. Backtests run before this feature
 have no charts: run them again.
+
+## Trade rules (Settings page)
+
+Two rules apply to every strategy, in live scans, the signal monitor, auto-trading and backtests.
+Both start switched on; change them under **Settings → Trade rules**.
+
+- **Take-profit before higher-timeframe blocks.** If an unmitigated opposing order block on H4,
+  daily or weekly sits between the entry and TP1, TP1 is moved just in front of it (by default 5% of
+  the risk), because price often reverses there. The normal minimum R:R (1:2, or the strategy's own)
+  is then ignored for that trade; only the "lowest R:R still accepted" (default 1:0.5, 0 = any)
+  must be met. A single-target strategy moves its one take-profit. TP2/TP3 stay where they were,
+  but auto-trading uses TP1 for such a trade, whatever its take-profit setting.
+- **Close before the end of the trading day.** The FX day ends at 17:00 New York time (23:00 WAT in
+  winter, 22:00 WAT during US daylight saving). For the chosen categories (default: majors, crosses,
+  exotics) open trades are closed 15 minutes before it, unfilled orders are cancelled, and no new
+  trade is opened in the last 60 minutes. In backtests the trade closes at the open of the first
+  M15 candle at that time.
+
+Each backtest records the rules it ran with (shown in its config).
