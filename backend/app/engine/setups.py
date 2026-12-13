@@ -134,6 +134,26 @@ def _targets(ctx: Context, direction: str, entry: float, stop: float) -> tuple[l
     return targets, sources, blocked
 
 
+MAJOR_LEVEL_KINDS = {"resistance", "supply", "support", "demand", "liquidity"}   # all built from H1 and above
+
+
+def pips_or_level_target(ctx: Context, direction: str, entry: float, stop: float, pips: float):
+    """Single take-profit: a fixed pip distance or the next major (H1+) opposing level, whichever is
+    nearer to the entry, i.e. reached first. Returns (price, source)."""
+    sign = 1 if direction == "BUY" else -1
+    risk = abs(entry - stop)
+    fixed = entry + sign * pips * ctx.inst.pip_size
+    opposing = {"resistance", "supply", "liquidity"} if sign > 0 else {"support", "demand", "liquidity"}
+    beyond = sorted((lv for lv in ctx.levels if lv.kind in opposing and lv.kind in MAJOR_LEVEL_KINDS
+                     and (lv.price - entry) * sign > 0), key=lambda lv: (lv.price - entry) * sign)
+    if beyond:
+        lv = beyond[0]
+        front = lv.price - sign * min(0.05 * risk, abs(lv.price - entry) * 0.05)   # fill before the reaction
+        if (front - entry) * sign < (fixed - entry) * sign:
+            return round(front, 10), f"Next major level first: {lv.source} at {lv.price:.5g}"
+    return round(fixed, 10), f"Fixed {pips:g} pips (no major level before it)"
+
+
 def _expiry(ctx: Context, tf: str) -> datetime:
     return ctx.now + (timedelta(hours=4) if tf in ("M5", "M15") else timedelta(hours=12))
 
@@ -449,8 +469,21 @@ def _h4_trend_choch(ctx: Context, direction: str, frames, params: dict | None = 
 # ---------------------------------------------------------------- pipeline
 BUILDERS = {"sweep_mss": _sweep_mss, "zone_pullback": _zone_pullback, "breakout_retest": _breakout_retest,
             "h4_trend_choch": _h4_trend_choch}
+def _h4_trend_choch_quick_tp(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """H4 trend + M15 CHOCH, with one take-profit: fixed pips or the next major level, whichever comes first."""
+    p = {"tp_pips": 30.0, **(params or {})}
+    s = _h4_trend_choch(ctx, direction, frames, {k: v for k, v in p.items() if k != "tp_pips"})
+    if s is None:
+        return None
+    tp, src = pips_or_level_target(ctx, direction, s.entry, s.stop, p["tp_pips"])
+    s.setup_type = "H4 trend + M15 CHOCH (quick TP)"
+    s.targets, s.target_sources = [tp, tp, tp], [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    return s
+
+
+BUILDERS["h4_choch_quick_tp"] = _h4_trend_choch_quick_tp
 # Built-ins that choose their own direction (here from the H4 trend) instead of following the overall bias.
-SELF_DIRECTED = {"h4_trend_choch"}
+SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

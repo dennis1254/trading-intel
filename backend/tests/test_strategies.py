@@ -277,8 +277,50 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
     from app.api import main
     with TestClient(main.app) as c:
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
-        assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False}
+        assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
+                     "h4_choch_quick_tp": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
         assert "h4_trend_choch" in active.builtins and active.needs_neutral_bias
+
+
+# ------------------------------------------------- TP: fixed pips or next major level
+def _ctx_with_levels(levels):
+    from types import SimpleNamespace
+    from app.analysis.levels import Level
+    from app.instruments import get
+    lv = [Level(p, k, "major", src, "", "", "") for p, k, src in levels]
+    return SimpleNamespace(inst=get("EURUSD"), levels=lv)
+
+
+def test_pips_or_level_picks_whichever_comes_first():
+    from app.engine.setups import pips_or_level_target
+    ctx = _ctx_with_levels([(1.1050, "resistance", "H4 swing cluster (2 touches)"),
+                            (1.0950, "support", "D1 swing cluster (3 touches)"),
+                            (1.1012, "psychological", "Round number")])        # not a major level: ignored
+    # BUY 1.1000, stop 1.0980 (20 pips). 30 pips = 1.1030 comes before the 1.1050 level.
+    tp, src = pips_or_level_target(ctx, "BUY", 1.1000, 1.0980, 30)
+    assert tp == pytest.approx(1.1030) and src.startswith("Fixed 30 pips")
+    # 80 pips would be 1.1080: the level at 1.1050 comes first; aimed 1 pip (5% of risk) in front.
+    tp, src = pips_or_level_target(ctx, "BUY", 1.1000, 1.0980, 80)
+    assert tp == pytest.approx(1.1049) and "H4 swing cluster" in src
+    tp, src = pips_or_level_target(ctx, "SELL", 1.1000, 1.1020, 80)
+    assert tp == pytest.approx(1.0951) and "D1 swing cluster" in src
+
+
+def test_pips_or_level_targets_in_backtests_and_min_rr_gate():
+    d = {**strat.duplicate_builtin("h4_trend_choch", "Quick"), "targets": {"type": "pips_or_level", "pips": 60}}
+    cs = strat.CustomStrategy.model_validate(d)
+    assert cs.targets.pips == 60
+    trades = _bt({"builtins": [], "custom": [d]})["trades"]
+    assert trades
+    pip = 0.0001
+    for t in trades:
+        assert t["targets"][0] == t["targets"][1] == t["targets"][2]              # one take-profit
+        dist = abs(t["targets"][0] - t["entry"]) / pip
+        assert dist <= 60 + 1e-6                                                     # never beyond the pips
+        assert t["rr"][0] >= 2.0                                                     # the 1:2 gate still applies
+    builtin = _bt({"builtins": ["h4_choch_quick_tp"], "custom": []})["trades"]
+    for t in builtin:
+        assert t["setup_type"] == "H4 trend + M15 CHOCH (quick TP)" and abs(t["targets"][0] - t["entry"]) / pip <= 30 + 1e-6

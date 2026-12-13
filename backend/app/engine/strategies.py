@@ -102,10 +102,29 @@ BUILTIN = {
         "invalidation": "M15 close beyond the swing the CHOCH turned from.",
         "expiry": "2 hours.",
     },
+    "h4_choch_quick_tp": {
+        "name": "H4 trend + M15 CHOCH (quick TP)",
+        "timeframe": "M15 entry, direction from H4",
+        "summary": "Same entry, stop and level filter as H4 trend + M15 CHOCH, with a single take-profit "
+                   "at a fixed pip distance or the next major level, whichever comes first.",
+        "requires": [
+            "Everything H4 trend + M15 CHOCH requires (H4 trend, M15 CHOCH close, no tested "
+            "H4/D1/W1/MN level within 1x H4 ATR ahead).",
+        ],
+        "entry": "The close of the M15 CHOCH candle (market, or a limit back at it).",
+        "stop": "Beyond the M15 swing the CHOCH turned from, plus a buffer.",
+        "targets": "One take-profit for the whole position: 30 pips (set your own on a copy) or the next "
+                   "major opposing level on H1 or above (swing clusters, order blocks/FVGs, previous day/week "
+                   "high/low, equal highs/lows), whichever is nearer. Placed slightly in front of a level. "
+                   "The minimum R:R gate still applies: if that take-profit is under 1:2, the setup is not published.",
+        "confirmation": "Already confirmed by the closed CHOCH candle (status actionable).",
+        "invalidation": "M15 close beyond the swing the CHOCH turned from.",
+        "expiry": "2 hours.",
+    },
 }
-SELF_DIRECTED_KEYS = {"h4_trend_choch"}
+SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
-DEFAULT_OFF = {"h4_trend_choch"}
+DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -230,8 +249,11 @@ class Stop(BaseModel):
 
 
 class Targets(BaseModel):
-    type: Literal["levels", "r_multiples"] = "levels"
+    """levels: TP1-3 at the next real levels. r_multiples: fixed R. pips_or_level: one take-profit at
+    `pips` pips or the next major (H1+) level, whichever price reaches first."""
+    type: Literal["levels", "r_multiples", "pips_or_level"] = "levels"
     values: list[float] = Field(default_factory=lambda: [2.0, 3.0, 4.0])
+    pips: float = Field(30.0, gt=0, le=100_000)
     model_config = {"extra": "forbid"}
 
     @field_validator("values")
@@ -269,9 +291,13 @@ class H4ChochParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class H4ChochQuickTPParams(H4ChochParams):
+    tp_pips: float = Field(30.0, gt=0, le=100_000, description="fixed take-profit distance in pips")
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
-               "h4_trend_choch": H4ChochParams}
-BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2}
+               "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams}
+BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2}
 
 
 class Offsets(BaseModel):
@@ -292,7 +318,7 @@ class CustomStrategy(BaseModel):
     direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
-    base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch"] | None = Field(
+    base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -585,6 +611,11 @@ def _finish(strat: CustomStrategy, ctx, s):
         risk = abs(s.entry - s.stop)
         s.targets = [round(s.entry + sign * m * risk, 10) for m in strat.targets.values]
         s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
+    elif strat.targets.type == "pips_or_level":
+        from .setups import pips_or_level_target
+        tp, src = pips_or_level_target(ctx, s.direction, s.entry, s.stop, strat.targets.pips)
+        s.targets = [tp, tp, tp]
+        s.target_sources = [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
     return s
 
 
@@ -594,7 +625,7 @@ def duplicate_builtin(key: str, name: str) -> dict:
         "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
-        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch") else "H1",
+        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp") else "H1",
         "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
     }).model_dump(by_alias=True)
