@@ -138,7 +138,8 @@ ENGINE_RULES = {
             "follows the H4 trend alone).",
     "gates": [
         "Every setup has a stop-loss, and the stop must be on the correct side of the entry.",
-        "TP1 must give at least the minimum R:R (default 1:2; a quick-TP strategy can set its own, default 1:1.5).",
+        "TP1 must give at least the minimum R:R (default 1:2). A strategy with its own R:R (fixed R:R, fixed R "
+        "multiples, or quick TP) uses that as its minimum instead.",
         "Not published if price has already moved more than 0.5R beyond a limit entry (no chasing).",
         "Rejected if the spread is more than the allowed share of the stop distance, or above the "
         "instrument's spread limit.",
@@ -250,10 +251,12 @@ class Stop(BaseModel):
 
 
 class Targets(BaseModel):
-    """levels: TP1-3 at the next real levels. r_multiples: fixed R. pips_or_level: one take-profit at
-    `pips` pips or the next major (H1+) level, whichever price reaches first."""
-    type: Literal["levels", "r_multiples", "pips_or_level"] = "levels"
+    """levels: TP1-3 at the next real levels. r_multiples: fixed R (TP1 is also the minimum R:R).
+    fixed_rr: one take-profit at your own R:R, which is also the minimum. pips_or_level: one take-profit
+    at `pips` pips or the next major (H1+) level, whichever price reaches first."""
+    type: Literal["levels", "r_multiples", "fixed_rr", "pips_or_level"] = "levels"
     values: list[float] = Field(default_factory=lambda: [2.0, 3.0, 4.0])
+    rr: float = Field(2.0, ge=1.0, le=20, description="fixed_rr: take-profit at this many times the risk")
     pips: float = Field(30.0, gt=0, le=100_000)
     min_rr: float = Field(1.5, ge=1.0, le=10, description="pips_or_level: skip levels nearer than this, and "
                                                          "the strategy's own minimum R:R")
@@ -264,6 +267,8 @@ class Targets(BaseModel):
     def _three_rising(cls, v):
         if len(v) != 3 or not (0 < v[0] < v[1] < v[2]):
             raise ValueError("give three rising R multiples, e.g. [2, 3, 4]")
+        if v[0] < 1:
+            raise ValueError("TP1 must be at least 1R (1:1)")
         return v
 
 
@@ -611,16 +616,26 @@ def _finish(strat: CustomStrategy, ctx, s):
     if o.entry_pips or o.stop_pips or o.tp_pips:
         s.technical.append(f"Offsets applied: entry {o.entry_pips:+g}, stop {o.stop_pips:+g}, "
                            f"take-profit {o.tp_pips:+g} pips (pip = {pip:g})")
-    if strat.targets.type == "r_multiples":
-        risk = abs(s.entry - s.stop)
-        s.targets = [round(s.entry + sign * m * risk, 10) for m in strat.targets.values]
-        s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
-    elif strat.targets.type == "pips_or_level":
-        from .setups import pips_or_level_target
-        tp, src = pips_or_level_target(ctx, s.direction, s.entry, s.stop, strat.targets.pips, strat.targets.min_rr)
+    t = strat.targets
+    risk = abs(s.entry - s.stop)
+    if t.type == "r_multiples":
+        s.targets = [round(s.entry + sign * m * risk, 10) for m in t.values]
+        s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in t.values]
+        s.min_rr = t.values[0]           # you chose TP1's R:R, so it is this strategy's minimum
+    elif t.type == "fixed_rr":
+        tp = round(s.entry + sign * t.rr * risk, 10)
         s.targets = [tp, tp, tp]
-        s.min_rr = strat.targets.min_rr
+        s.min_rr = t.rr
+        s.target_sources = [f"Fixed 1:{t.rr:g} (your R:R)", "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    elif t.type == "pips_or_level":
+        from .setups import pips_or_level_target
+        tp, src = pips_or_level_target(ctx, s.direction, s.entry, s.stop, t.pips, t.min_rr)
+        s.targets = [tp, tp, tp]
+        s.min_rr = t.min_rr
         s.target_sources = [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    if s.min_rr is not None and s.tp_offset and risk:
+        # A take-profit pip offset deliberately trims the target; it must not then fail the strategy's own R:R.
+        s.min_rr = round(max(0.0, s.min_rr - s.tp_offset / risk), 2)
     return s
 
 

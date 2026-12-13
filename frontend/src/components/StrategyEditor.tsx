@@ -224,15 +224,18 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
             </>}
             <div className="space-y-1 rounded border border-zinc-800 p-2">
               <div className="font-medium">Take-profits</div>
-              <Sel v={targets.type} opts={["levels", "r_multiples", "pips_or_level"]}
-                labels={{ levels: d.base ? "As the built-in sets them" : "Next real levels (recommended)", r_multiples: "Fixed R multiples", pips_or_level: "Fixed pips or next major level, whichever first" }}
-                on={(t) => u("targets")({ type: t, values: targets.values ?? [2, 3, 4], pips: targets.pips ?? 30, min_rr: targets.min_rr ?? 1.5 })} />
+              <Sel v={targets.type} opts={["levels", "fixed_rr", "r_multiples", "pips_or_level"]}
+                labels={{ levels: d.base ? "As the built-in sets them" : "Next real levels (recommended)", fixed_rr: "My own R:R (one take-profit)", r_multiples: "Fixed R multiples (three take-profits)", pips_or_level: "Fixed pips or next major level, whichever first" }}
+                on={(t) => u("targets")({ type: t, values: targets.values ?? [2, 3, 4], rr: targets.rr ?? 2, pips: targets.pips ?? 30, min_rr: targets.min_rr ?? 1.5 })} />
+              {targets.type === "fixed_rr" && <div>Take-profit at 1:<Num v={targets.rr ?? 2} step="0.1" w="w-16" on={(x) => u("targets")({ ...targets, rr: x })} />
+                {" "}(1 or more). This is also the strategy&apos;s minimum R:R, in place of your account&apos;s 1:2.</div>}
               {targets.type === "pips_or_level" && <div className="space-y-1">
                 <div><Num v={targets.pips ?? 30} step="1" on={(x) => u("targets")({ ...targets, pips: x })} /> pips, or the first H1+ level at least</div>
                 <div>1:<Num v={targets.min_rr ?? 1.5} step="0.1" w="w-16" on={(x) => u("targets")({ ...targets, min_rr: x })} /> away, whichever is nearer. One take-profit; this is also the strategy&apos;s minimum R:R.</div></div>}
               {targets.type === "r_multiples" && <div className="flex gap-1">{[0, 1, 2].map((i) => (
                 <Num key={i} v={targets.values?.[i] ?? 2 + i} w="w-14" on={(x) => u("targets")({ ...targets, values: [0, 1, 2].map((j) => (j === i ? x : targets.values?.[j] ?? 2 + j)) })} />
               ))}</div>}
+              {targets.type === "r_multiples" && <div className="text-zinc-400">TP1 (at least 1) is also the strategy&apos;s minimum R:R.</div>}
             </div>
           </div>
           <Offsets o={d.offsets} set={u("offsets")} />

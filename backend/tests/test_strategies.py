@@ -331,3 +331,37 @@ def test_pips_or_level_targets_in_backtests_and_min_rr_gate():
     builtin = _bt({"builtins": ["h4_choch_quick_tp"], "custom": []})["trades"]
     for t in builtin:
         assert t["setup_type"] == "H4 trend + M15 CHOCH (quick TP)" and abs(t["targets"][0] - t["entry"]) / pip <= 30 + 1e-6
+
+
+@pytest.mark.parametrize("rr", [1.3, 2.7])
+def test_fixed_rr_sets_target_and_minimum(rr):
+    d = {**strat.duplicate_builtin("sweep_mss", "My R:R"), "targets": {"type": "fixed_rr", "rr": rr}}
+    trades = _bt({"builtins": [], "custom": [d]})["trades"]
+    assert trades, "a 1:1.3 strategy must not be blocked by the account's 1:2 minimum"
+    for t in trades:
+        assert t["targets"][0] == t["targets"][1] == t["targets"][2]
+        assert t["rr"][0] == pytest.approx(rr, abs=0.01)
+
+
+def test_fixed_rr_with_tp_offset_is_not_rejected_by_its_own_gate():
+    d = {**strat.duplicate_builtin("sweep_mss", "R:R offset"), "targets": {"type": "fixed_rr", "rr": 1.5},
+         "offsets": {"entry_pips": 0, "stop_pips": 0, "tp_pips": 1}}
+    trades = _bt({"builtins": [], "custom": [d]})["trades"]
+    assert trades
+    for t in trades:
+        assert 1.3 < t["rr"][0] < 1.5
+
+
+def test_r_multiples_tp1_is_the_minimum():
+    d = {**strat.duplicate_builtin("sweep_mss", "Low R"), "targets": {"type": "r_multiples", "values": [1.2, 2, 3]}}
+    trades = _bt({"builtins": [], "custom": [d]})["trades"]
+    assert trades and all(t["rr"][0] == pytest.approx(1.2, abs=0.01) for t in trades)
+
+
+@pytest.mark.parametrize("targets, msg", [
+    ({"type": "fixed_rr", "rr": 0.8}, "greater than or equal to 1"),
+    ({"type": "r_multiples", "values": [0.5, 2, 3]}, "at least 1R"),
+])
+def test_custom_rr_floor_is_1_to_1(targets, msg):
+    with pytest.raises(ValidationError, match=msg):
+        strat.CustomStrategy.model_validate({**strat.EXAMPLE, "targets": targets})
