@@ -75,7 +75,9 @@ export default function Strategies() {
                       <Rule label="Direction">{({ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" } as any)[d.direction]}</Rule>
                       {d.entry && <Rule label="Entry">{d.entry.type === "market" ? "at market" : d.entry.type === "zone" ? `limit at a ${d.entry.tf ?? d.entry_timeframe} ${d.entry.zone === "any" ? "order block / FVG" : d.entry.zone}` : `limit on a ${Math.round(d.entry.fraction * 100)}% retrace of a ${d.entry.min_atr}x ATR candle`} ({d.entry_timeframe})</Rule>}
                       {d.stop && <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>}
-                      <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ") : "next real levels"}</Rule>
+                      <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ")
+                        : d.targets?.type === "pips_or_level" ? `${d.targets.pips} pips or the next major level, whichever first`
+                        : d.base ? "as the built-in sets them" : "next real levels"}</Rule>
                       <Rule label="Expires">{d.expiry_hours} h</Rule>
                       <Rule label="Pip offsets">{d.offsets && (d.offsets.entry_pips || d.offsets.stop_pips || d.offsets.tp_pips)
                         ? `entry ${d.offsets.entry_pips}, stop ${d.offsets.stop_pips}, take-profit ${d.offsets.tp_pips}` : "none"}</Rule>

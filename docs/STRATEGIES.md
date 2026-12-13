@@ -5,7 +5,8 @@ score, and the gates that every setup must pass. It is also where you add your o
 
 ## Built-in strategies
 Liquidity sweep + market structure shift, Trend pullback to demand/supply, Breakout and retest, and
-H4 trend + M15 CHOCH (switched off until you turn it on; new built-ins always start off). Their code is in `backend/app/engine/setups.py`. Their plain-language rules are in
+H4 trend + M15 CHOCH, and H4 trend + M15 CHOCH (quick TP) (the last two are switched off until you turn
+them on; new built-ins always start off). Their code is in `backend/app/engine/setups.py`. Their plain-language rules are in
 `backend/app/engine/strategies.py` (`BUILTIN`); a test fails if a built-in has no description.
 Each can be switched off on the Strategies page.
 
@@ -78,6 +79,7 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 | | `clearance_atr`: no tested level within this many H4 ATRs ahead of price | 1.0 |
 | | `min_touches`: turns at a level for it to count as tested | 2 |
 | | `level_tfs`: timeframes whose levels are checked | H4, D1, W1, MN1 |
+| `h4_choch_quick_tp` | the four settings above, plus `tp_pips`: fixed take-profit distance | 30 |
 
 ### H4 trend + M15 CHOCH
 
@@ -90,6 +92,21 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
   weekly candles) lies within 1x H4 ATR ahead of price, where a rejection is likely. Tested means
   price has turned there at least twice (a cluster of 2+ swing points); untested levels are ignored.
 - **Stop:** beyond the M15 swing the CHOCH turned from, plus a buffer. Targets as for every setup.
+
+### Take-profit: fixed pips or next major level, whichever comes first
+
+Any strategy of your own (copies included) can use `"targets": {"type": "pips_or_level", "pips": 30}`,
+and the built-in **H4 trend + M15 CHOCH (quick TP)** uses it with 30 pips (change `tp_pips` on a copy).
+
+- One take-profit for the whole position, at whichever price is reached first: `pips` pips from the
+  entry, or the next major opposing level on H1 or above (swing clusters on H1/H4/D1, H1/H4 order
+  blocks and FVGs, previous day/week high/low, H1 equal highs/lows). Round numbers and session
+  ranges do not count. A level target sits slightly in front of the level (5% of the risk).
+- Pips use the instrument's pip size: 30 pips is 0.0030 on EURUSD but only $30 on BTCUSD, so set a
+  separate copy per asset class.
+- **The minimum R:R gate still applies.** If the take-profit gives less than 1:2 (your setting), the
+  setup is not published. A small pip target with a wide stop is therefore often filtered out; lower
+  the minimum R:R in Settings only if you accept that trade-off.
 
 The built-in places entry and stop, so a copy has no `entry` or `stop`. You can still add
 `conditions` (all must pass), change `targets`, `direction`, `symbols`, `best_sessions_only`
