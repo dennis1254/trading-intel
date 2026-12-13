@@ -69,7 +69,7 @@ export default function Strategies() {
                       </span>
                     </div>
                     {d.description && <p className="mb-2 text-zinc-400">{d.description}</p>}
-                    {d.base && <p className="mb-2 text-sky-300">Copy of the built-in {data.builtin.find((b: any) => b.key === d.base)?.name ?? d.base}: {Object.entries(d.base_params ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(", ")}</p>}
+                    {d.base && <p className="mb-2 text-sky-300">Copy of the built-in {data.builtin.find((b: any) => b.key === d.base)?.name ?? d.base}: {Object.entries(d.base_params ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${Array.isArray(v) ? v.join("/") : v}`).join(", ")}</p>}
                     <div className="grid gap-1 md:grid-cols-2">
                       <Rule label="Instruments">{d.symbols?.length ? d.symbols.join(", ") : "all"}</Rule>
                       <Rule label="Direction">{({ with_bias: "with the higher-timeframe bias", both: "buys and sells", buy: "buys only", sell: "sells only" } as any)[d.direction]}</Rule>

@@ -357,17 +357,114 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     return b
 
 
+LEVEL_TOL = {"H4": 0.15, "D1": 0.25, "W1": 0.5, "MN1": 0.75}   # cluster width, in D1 ATRs
+
+
+def tested_levels(ctx: Context, frames, tfs, min_touches: int) -> list[tuple[float, str, int]]:
+    """Support/resistance price areas price has turned at least `min_touches` times on each timeframe.
+
+    Returns (price, timeframe, touches). MN1 is built from W1 candles when no monthly frame is present."""
+    from ..analysis.levels import _cluster
+    from ..analysis.structure import find_swings
+    atr_d1 = ctx.mtf.indicators.get("D1", {}).get("atr")
+    if not atr_d1:
+        d1 = frames.get("D1")
+        atr_d1 = float((d1["high"] - d1["low"]).tail(20).mean()) if d1 is not None and len(d1) else None
+    if not atr_d1:
+        return []
+    out = []
+    for tf in tfs:
+        if tf == "MN1":
+            src = frames.get("MN1")
+            if src is None and frames.get("W1") is not None and len(frames["W1"]):
+                w = frames["W1"]
+                src = w.resample("MS").agg({"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
+            swings = find_swings(src, k=2) if src is not None and len(src) >= 5 else []
+        else:
+            st = ctx.mtf.structures.get(tf)
+            swings = st.swings if st is not None else []
+        for price, touches in _cluster([sw.price for sw in swings[-60:]], LEVEL_TOL.get(tf, 0.25) * atr_d1):
+            if touches >= min_touches:
+                out.append((price, tf, touches))
+    return out
+
+
+def _h4_trend_choch(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """With the H4 trend: enter on the close of an M15 CHOCH candle, unless a tested H4/D1/W1/MN
+    support or resistance level sits just ahead of price (likely rejection)."""
+    p = {"choch_within_bars": 4, "clearance_atr": 1.0, "min_touches": 2,
+         "level_tfs": ["H4", "D1", "W1", "MN1"], **(params or {})}
+    d = "bullish" if direction == "BUY" else "bearish"
+    h4 = ctx.mtf.structures.get("H4")
+    m15 = ctx.mtf.structures.get("M15")
+    df = frames.get("M15")
+    if h4 is None or m15 is None or df is None or h4.trend != d:
+        return None
+    choch = _recent(m15, "CHOCH", d, len(df), p["choch_within_bars"])
+    if not choch:
+        return None
+    sign = 1 if direction == "BUY" else -1
+    close_px = float(df["close"].iloc[choch.idx])
+    atr_h4 = ctx.mtf.indicators.get("H4", {}).get("atr")
+    if not atr_h4:
+        return None
+    # Tested levels ahead of price, within the clearance, block the trade.
+    room = p["clearance_atr"] * atr_h4
+    ref = max(ctx.price, close_px) if sign > 0 else min(ctx.price, close_px)
+    levels = tested_levels(ctx, frames, p["level_tfs"], p["min_touches"])
+    ahead = sorted(((lv - ref) * sign, lv, tf, n) for lv, tf, n in levels if 0 <= (lv - ref) * sign <= room)
+    if ahead:
+        return None
+    nxt = min((((lv - ref) * sign, lv, tf, n) for lv, tf, n in levels if (lv - ref) * sign > room), default=None)
+    # Stop beyond the M15 swing that the CHOCH reversed from.
+    side = "low" if direction == "BUY" else "high"
+    prior = [sw for sw in m15.swings if sw.idx <= choch.idx and sw.kind == side]
+    if prior:
+        extreme = prior[-1].price
+    else:
+        seg = df.iloc[max(0, choch.idx - 12):choch.idx + 1]
+        extreme = float(seg["low"].min() if sign > 0 else seg["high"].max())
+    stop = extreme - sign * _buffer(ctx, "M15")
+    if (close_px - stop) * sign <= 0:
+        return None
+    at_market = (ctx.price - close_px) * sign <= 0          # price at or better than the CHOCH close
+    entry = ctx.price if at_market else close_px
+    lines = [f"H4 structure trend {d}",
+             f"M15 {d} CHOCH through {choch.level:.5g}; candle closed at {close_px:.5g} ({choch.time[:16]} UTC)",
+             f"No tested {'/'.join(p['level_tfs'])} level (≥{p['min_touches']} touches) within "
+             f"{p['clearance_atr']:g}x H4 ATR ahead of price"]
+    if nxt:
+        lines.append(f"Nearest tested level ahead: {nxt[1]:.5g} ({nxt[2]}, {nxt[3]} touches), "
+                     f"{nxt[0] / atr_h4:.1f}x H4 ATR away")
+    return Setup(
+        ctx.inst.symbol, direction, "H4 trend + M15 CHOCH", "market" if at_market else "limit", "actionable",
+        entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], "M15", ctx.price,
+        technical=lines,
+        confirmation="Confirmed: M15 CHOCH closed in the H4 trend direction with room before the next tested level.",
+        invalidation=f"M15 close {'below' if direction == 'BUY' else 'above'} {extreme:.5g} (the swing the CHOCH turned from).",
+        expiry=ctx.now + timedelta(hours=2),
+    )
+
+
 # ---------------------------------------------------------------- pipeline
-BUILDERS = {"sweep_mss": _sweep_mss, "zone_pullback": _zone_pullback, "breakout_retest": _breakout_retest}
+BUILDERS = {"sweep_mss": _sweep_mss, "zone_pullback": _zone_pullback, "breakout_retest": _breakout_retest,
+            "h4_trend_choch": _h4_trend_choch}
+# Built-ins that choose their own direction (here from the H4 trend) instead of following the overall bias.
+SELF_DIRECTED = {"h4_trend_choch"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
     from . import strategies as strat_mod
     active = strategies or strat_mod.StrategySet()
     out = []
-    if ctx.mtf.bias != "neutral":
-        direction = "BUY" if ctx.mtf.bias == "bullish" else "SELL"
-        for key in active.builtins:
+    for key in active.builtins:
+        if key in SELF_DIRECTED:
+            dirs = ["BUY", "SELL"]
+        elif ctx.mtf.bias != "neutral":
+            dirs = ["BUY" if ctx.mtf.bias == "bullish" else "SELL"]
+        else:
+            dirs = []
+        for direction in dirs:
             s = BUILDERS[key](ctx, direction, frames)
             if s is not None:
                 out.append(s)

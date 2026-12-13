@@ -495,10 +495,10 @@ def _custom_out(r: CustomStrategyRow) -> dict:
 @app.get("/api/strategies")
 def list_strategies():
     with rt.sf() as db:
-        off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
+        toggles = {t.key: t.enabled for t in db.scalars(select(StrategyToggle)).all()}
         rows = db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()
         custom = [_custom_out(r) for r in rows]
-    return {"builtin": [{"key": k, "enabled": k not in off, "params": strat.BASE_PARAMS[k]().model_dump(), **v}
+    return {"builtin": [{"key": k, "enabled": strat.builtin_enabled(k, toggles), "params": strat.BASE_PARAMS[k]().model_dump(), **v}
                         for k, v in strat.BUILTIN.items()],
             "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
             "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS)}

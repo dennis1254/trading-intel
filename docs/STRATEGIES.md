@@ -4,8 +4,8 @@ The **Strategies** page in the dashboard shows the rules of every built-in strat
 score, and the gates that every setup must pass. It is also where you add your own strategies.
 
 ## Built-in strategies
-Liquidity sweep + market structure shift, Trend pullback to demand/supply, and Breakout and retest.
-Their code is in `backend/app/engine/setups.py`. Their plain-language rules are in
+Liquidity sweep + market structure shift, Trend pullback to demand/supply, Breakout and retest, and
+H4 trend + M15 CHOCH (switched off until you turn it on; new built-ins always start off). Their code is in `backend/app/engine/setups.py`. Their plain-language rules are in
 `backend/app/engine/strategies.py` (`BUILTIN`); a test fails if a built-in has no description.
 Each can be switched off on the Strategies page.
 
@@ -74,6 +74,22 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 | | `zone`: `any`, `order_block` or `fvg` | any |
 | `breakout_retest` | `bos_within_bars`: H1 BOS within this many candles | 10 |
 | | `retest_max_atr`: price within this many H1 ATRs beyond the level | 0.6 |
+| `h4_trend_choch` | `choch_within_bars`: M15 CHOCH on one of the last N closed candles | 4 |
+| | `clearance_atr`: no tested level within this many H4 ATRs ahead of price | 1.0 |
+| | `min_touches`: turns at a level for it to count as tested | 2 |
+| | `level_tfs`: timeframes whose levels are checked | H4, D1, W1, MN1 |
+
+### H4 trend + M15 CHOCH
+
+- **Direction:** the H4 market-structure trend (bullish: buys only; bearish: sells only; ranging: none).
+  It does not need the overall multi-timeframe bias to agree.
+- **Entry:** the close of an M15 candle that prints a CHOCH in the H4 direction, on one of the last 4
+  closed M15 candles. Because the scan runs hourly this covers every M15 candle of the past hour. At
+  market if price is at or better than that close, otherwise a limit back at it. Expires after 2 hours.
+- **Level filter:** skipped if a *tested* support or resistance on H4, D1, W1 or monthly (built from
+  weekly candles) lies within 1x H4 ATR ahead of price, where a rejection is likely. Tested means
+  price has turned there at least twice (a cluster of 2+ swing points); untested levels are ignored.
+- **Stop:** beyond the M15 swing the CHOCH turned from, plus a buffer. Targets as for every setup.
 
 The built-in places entry and stop, so a copy has no `entry` or `stop`. You can still add
 `conditions` (all must pass), change `targets`, `direction`, `symbols`, `best_sessions_only`
