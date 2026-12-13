@@ -77,6 +77,9 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   h4_choch_quick_tp: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on", tp_pips: "Take-profit (pips, or next major level if nearer)",
     min_rr: "Minimum R:R (nearer levels skipped)" },
+  trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
+    pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
+    min_stop_atr: "Stop at least (× H1 ATR)" },
 };
 
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {

@@ -188,3 +188,20 @@ Both start switched on; change them under **Settings → Trade rules**.
   M15 candle at that time.
 
 Each backtest records the rules it ran with (shown in its config).
+
+### Trend momentum pullback
+
+Built-in, off by default. Based on time-series momentum (trend following), the most widely
+documented trading edge across asset classes (Moskowitz, Ooi & Pedersen 2012; Hurst, Ooi &
+Pedersen 2017). That evidence is for diversified portfolios held for weeks to months; this H1 entry
+is an adaptation and has to earn its place in your own backtests.
+
+- **Direction:** the daily close is beyond its close 63 trading days ago and the 200-day EMA, and the
+  H4 EMA20/EMA50 trend agrees.
+- **Entry:** after an H1 pullback to the 20 EMA with RSI(14) at 45 or below (55 or above for sells)
+  in the last 8 candles, on the first H1 close back beyond the 20 EMA and the previous candle's high
+  (low). At market, or a limit back at that close. Expires after 3 hours.
+- **Stop:** beyond the pullback's extreme plus a buffer, at least 1x H1 ATR away.
+- **Targets:** next real levels with the normal minimum R:R.
+
+Every number above can be changed on a copy.

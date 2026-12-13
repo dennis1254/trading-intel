@@ -112,6 +112,7 @@ export default function Strategies() {
                   <Rule label="Targets">{b.targets}</Rule>
                   <Rule label="Confirmation">{b.confirmation}</Rule>
                   <Rule label="Invalidation">{b.invalidation}</Rule>
+                  {b.evidence && <Rule label="Evidence">{b.evidence}</Rule>}
                   <Rule label="Expiry">{b.expiry}</Rule>
                 </div>
               ))}
