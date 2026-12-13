@@ -493,6 +493,38 @@ def _custom_out(r: CustomStrategyRow) -> dict:
             "definition": r.definition, "updated_at": r.updated_at}
 
 
+@app.get("/api/alert-rules")
+def get_alert_rules():
+    """Which signals are pushed to Telegram: all, or only those matching your pair/strategy/session rules."""
+    from ..notify import alert_rules
+    return alert_rules.load(rt.sf).model_dump()
+
+
+@app.get("/api/alert-rules/options")
+def alert_rule_options():
+    """What a rule can pick from: instruments by category, strategy names, sessions."""
+    from ..notify import alert_rules
+    cats: dict[str, list[str]] = {}
+    for sym, inst in INSTRUMENTS.items():
+        cats.setdefault(inst.category.value, []).append(sym)
+    with rt.sf() as db:
+        customs = [r.name for r in db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()]
+    return {"instruments": cats,
+            "strategies": [v["name"] for v in strat.BUILTIN.values()] + [f"Custom: {n}" for n in customs],
+            "sessions": list(alert_rules.SESSION_NAMES)}
+
+
+@app.put("/api/alert-rules", dependencies=[Depends(require_token)])
+def put_alert_rules(body: dict):
+    from ..notify import alert_rules
+    try:
+        rules = alert_rules.AlertRules.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    alert_rules.save(rt.sf, rules)
+    return rules.model_dump()
+
+
 @app.get("/api/trade-rules")
 def get_trade_rules():
     """Take-profit before H4/D1/W1 blocks, and closing currency trades before the end of the trading day."""
