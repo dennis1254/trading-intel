@@ -14,7 +14,7 @@ type Chart = {
   note?: string;
 };
 
-const W = 900, H = 380, PAD_L = 8, PAD_R = 78, PAD_T = 10, PAD_B = 22;
+const W = 1000, H = 400, PAD_L = 8, PAD_R = 120, PAD_T = 10, PAD_B = 22;
 
 /** M15 snapshot of one backtest trade: candles, the key levels and BOS/CHOCH the engine saw at signal time, entry/SL/TP. */
 export function TradeChart({ runId, trade }: { runId: string | number; trade: any }) {
@@ -31,7 +31,13 @@ export function TradeChart({ runId, trade }: { runId: string | number; trade: an
   let hi = Math.max(...c.map((k) => k[2]), ...priceLines);
   const span = hi - lo || 1;
   lo -= span * 0.04; hi += span * 0.04;
-  const levels = data.levels.filter((l) => l.price >= lo && l.price <= hi);
+  const minGap = (hi - lo) * 0.035;   // labels closer than this would overlap: keep the first (major, nearest)
+  const levels: Chart["levels"] = [];
+  for (const l of data.levels) {
+    if (l.price < lo || l.price > hi) continue;
+    if (levels.some((k) => Math.abs(k.price - l.price) < minGap)) continue;
+    levels.push(l);
+  }
   const n = c.length;
   const cw = (W - PAD_L - PAD_R) / n;
   const x = (i: number) => PAD_L + i * cw + cw / 2;
@@ -51,13 +57,13 @@ export function TradeChart({ runId, trade }: { runId: string | number; trade: an
   const label = (p: number, text: string, color: string) => (
     <g key={`${text}-${p}`}>
       <line x1={PAD_L} x2={W - PAD_R} y1={y(p)} y2={y(p)} stroke={color} strokeDasharray="5 3" strokeWidth={1.2} />
-      <text x={W - PAD_R + 4} y={y(p) + 4} fill={color} fontSize={11}>{text}</text>
+      <text x={W - PAD_R + 4} y={y(p) + 4} fill={color} fontSize={10}>{text}</text>
     </g>
   );
   const ticks = [0, Math.floor(n / 4), Math.floor(n / 2), Math.floor(3 * n / 4), n - 1];
 
   return (
-    <div className="space-y-1 py-2">
+    <div className="space-y-1 py-2" style={{ width: "min(1100px, 80vw)" }}>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full rounded bg-zinc-950" role="img" aria-label={`${trade.symbol} M15 chart for the trade at ${trade.time}`}>
         {/* trade window */}
         {startI >= 0 && <rect x={x(startI) - cw / 2} y={PAD_T} width={(tradeEnd - startI + 1) * cw} height={H - PAD_T - PAD_B} fill="#38bdf8" opacity={0.06} />}
@@ -65,7 +71,7 @@ export function TradeChart({ runId, trade }: { runId: string | number; trade: an
         {levels.map((l, i) => (
           <g key={`lv${i}`}>
             <line x1={PAD_L} x2={W - PAD_R} y1={y(l.price)} y2={y(l.price)} stroke={l.scope === "major" ? "#a78bfa" : "#52525b"} strokeWidth={l.scope === "major" ? 1.2 : 0.8} />
-            <text x={PAD_L + 2} y={y(l.price) - 3} fill={l.scope === "major" ? "#c4b5fd" : "#71717a"} fontSize={9}>{l.source}</text>
+            <text x={W - PAD_R - 4} textAnchor="end" y={y(l.price) - 3} fill={l.scope === "major" ? "#c4b5fd" : "#71717a"} fontSize={9}>{l.source} · {fmt(l.price)}</text>
           </g>
         ))}
         {/* candles */}

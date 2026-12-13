@@ -310,7 +310,7 @@ def chart_snapshot(m15: pd.DataFrame, mtf, lvls, t: pd.Timestamp, tr: BTTrade) -
     first = df.index[0] if len(df) else t
     candles = [[_iso(ix), float(r.open), float(r.high), float(r.low), float(r.close)] for ix, r in df.iterrows()]
     events = []
-    for tf, keep in (("M15", 10), ("H1", 4)):
+    for tf, keep in (("M15", 6), ("H1", 2)):
         st = mtf.structures.get(tf)
         if not st:
             continue
