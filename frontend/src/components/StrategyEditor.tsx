@@ -80,7 +80,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   session_sweep_wm: { sweep_within_bars: "Sweep on the last (M15 candles)", zone_atr: "Support/resistance range (× M15 ATR)",
     pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
     swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
-    skip_near_levels: "If the next H1+ level is too close, aim for the one after" },
+    skip_near_levels: "If the next H1+ level is too close, aim for the one after", trend_tf: "Only with the trend on" },
   news_shock_retest: { auto_preset: "Auto preset per asset class (ignores the numbers below)",
     shock_mult: "Shock candle: range (× ATR)", retr: "Pullback depth (0.5 = half of the shock candle)",
     tp1_r: "TP1 (R, closes 50%, stop to break-even)", tp2_r: "TP2 (R, closes the rest)", hold_bars: "Time stop (candles)",
@@ -201,6 +201,9 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
                         : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
                           labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
+                          labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
                           on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
