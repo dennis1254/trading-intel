@@ -159,3 +159,13 @@ instrument's best sessions is open (live scans and backtests). Defaults
 Change any instrument under **Best sessions per instrument** on the Strategies page; edits are
 stored in `best_session_overrides` and "Reset to default" removes them. Session hours are DST-aware
 and shown in WAT.
+
+## Trade charts in backtests
+
+Click any trade on a backtest page, while it runs or after it finishes, to see an M15 chart of it:
+up to 80 candles before the signal and the candles until the exit (at most about 80 hours), with
+entry, stop-loss and take-profits, the fill and exit, the key levels nearest the trade (purple =
+major) and the latest M15 BOS/CHOCH (plus the last two on H1), each drawn from the swing it broke.
+Levels and BOS/CHOCH are the ones the engine saw at the signal time, from candles that had already
+closed, so the chart shows what the strategy knew, not hindsight. Backtests run before this feature
+have no charts: run them again.

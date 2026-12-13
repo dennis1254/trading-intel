@@ -1,10 +1,12 @@
 "use client";
+import { Fragment, useState } from "react";
 import { useApi } from "@/lib/useApi";
 import { dirClass, fmt, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
 import { RunProgress } from "@/components/RunProgress";
 import { LiveTrades } from "@/components/LiveTrades";
+import { TradeChart } from "@/components/TradeChart";
 
 export function BacktestDetailView({ id }: { id: string }) {
   const { data, loading, error, reload } = useApi<any>(`/api/backtests/${id}?include_trades=true`);
@@ -15,6 +17,7 @@ export function BacktestDetailView({ id }: { id: string }) {
   const pub = trades.filter((t) => t.published);
   const p = s?.published ?? {};
   const wf = s?.walk_forward;
+  const [open, setOpen] = useState<string | null>(null);
 
   return (
     <div className="space-y-4">
@@ -68,13 +71,18 @@ export function BacktestDetailView({ id }: { id: string }) {
           </Card>
           <Card title={`Filled trades (${trades.length})`}>
             <Table head={["Time", "Instrument", "Dir", "Setup", "Score", "Published", "Entry", "SL", "Gross R", "Cost R", "Net R", "Exit"]}>
-              {trades.slice(-300).reverse().map((t, i) => (
-                <tr key={i}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
+              {trades.slice(-300).reverse().map((t) => {
+                const k = `${t.symbol}-${t.time}`;
+                return (<Fragment key={k}>
+                <tr className="cursor-pointer" title="Click for the M15 chart" onClick={() => setOpen(open === k ? null : k)}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
                   <td>{t.setup_type}</td><td>{t.score}</td><td>{t.published ? "yes" : ""}</td>
                   <td className="font-mono">{fmt(t.entry)}</td><td className="font-mono">{fmt(t.stop)}</td>
                   <td>{t.gross_r}</td><td>{t.cost_r}</td><td className={t.net_r > 0 ? "text-emerald-400" : "text-rose-400"}>{t.net_r}</td><td>{t.reason}</td></tr>
-              ))}
+                {open === k && <tr><td colSpan={12} className="!whitespace-normal bg-zinc-900/60"><TradeChart runId={id} trade={t} /></td></tr>}
+                </Fragment>);
+              })}
             </Table>
+            <p className="mt-2 text-xs text-zinc-500">Click a trade to see its M15 chart with key levels, BOS and CHOCH.</p>
             {trades.length > 300 && <p className="mt-2 text-xs text-zinc-500">Showing the latest 300.</p>}
           </Card>
         </>

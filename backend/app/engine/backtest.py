@@ -89,6 +89,11 @@ class BTTrade:
     closed: str | None = None
     reason: str = ""
     published: bool = False
+    filled: str | None = None
+
+
+def chart_key(run_id, symbol: str, time: str) -> str:
+    return f"backtest.chart.{run_id}.{symbol}.{time}"
 
 
 # ------------------------------------------------------------------ helpers
@@ -126,6 +131,7 @@ def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: dat
     monitor_step(sig, m15_after, t)
     tr.status = sig.status
     tr.triggered = sig.triggered_at is not None
+    tr.filled = sig.triggered_at.isoformat() if sig.triggered_at else None
     tr.mfe, tr.mae = sig.mfe, sig.mae
     if sig.outcome_r is not None:
         tr.gross_r = sig.outcome_r
@@ -183,6 +189,20 @@ class Progress:
                 db.commit()
         except Exception:  # progress is informational: never fail a run because of it
             log.debug("progress write failed", exc_info=True)
+
+    def chart(self, tr: "BTTrade", chart: dict) -> None:
+        """Save one trade's chart snapshot (key backtest.chart.<run_id>.<symbol>.<signal time>)."""
+        if not self.db_url:
+            return
+        try:
+            from ..db.models import CacheEntry, make_session_factory
+            sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
+            with sf() as db:
+                db.merge(CacheEntry(key=chart_key(self.run_id, tr.symbol, tr.time), value=chart,
+                                    updated_at=datetime.now(timezone.utc)))
+                db.commit()
+        except Exception:  # a missing chart must never fail a run
+            log.debug("chart write failed", exc_info=True)
 
     def trade(self, tr: "BTTrade") -> None:
         """Append a finished trade to the run's live list (key backtest.trades.<run_id>)."""
@@ -263,7 +283,46 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         trades.append(tr)
         if progress is not None:
             progress.trade(tr)
+            progress.chart(tr, chart_snapshot(m15, mtf, lvls, t, tr))
     return trades
+
+
+CHART_BEFORE = 80        # M15 candles shown before the signal
+CHART_AFTER_MAX = 320    # most candles shown after it (about 3 days)
+
+
+def _iso(ts) -> str:
+    return pd.Timestamp(ts).isoformat()
+
+
+def chart_snapshot(m15: pd.DataFrame, mtf, lvls, t: pd.Timestamp, tr: BTTrade) -> dict:
+    """What to draw for one trade: M15 candles around it, and the key levels and BOS/CHOCH the engine
+    saw at the signal time (computed from candles closed before it, so nothing is drawn from hindsight)."""
+    before = m15.loc[:t - pd.Timedelta(minutes=15)].tail(CHART_BEFORE)
+    end = pd.Timestamp(tr.closed) if tr.closed else t + pd.Timedelta(hours=24)
+    after = m15.loc[t:end + pd.Timedelta(hours=2)]
+    after = after[after.index >= t]
+    note = ""
+    if len(after) > CHART_AFTER_MAX:
+        after = after.head(CHART_AFTER_MAX)
+        note = "The trade ran longer than the chart: it shows the first 80 hours after the signal."
+    df = pd.concat([before, after])
+    first = df.index[0] if len(df) else t
+    candles = [[_iso(ix), float(r.open), float(r.high), float(r.low), float(r.close)] for ix, r in df.iterrows()]
+    events = []
+    for tf, keep in (("M15", 6), ("H1", 2)):
+        st = mtf.structures.get(tf)
+        if not st:
+            continue
+        evs = [e for e in st.events if e.kind in ("BOS", "CHOCH") and pd.Timestamp(e.time) >= first][-keep:]
+        for e in evs:
+            src = [sw for sw in st.swings if sw.idx < e.idx and abs(sw.price - e.level) < 1e-12]
+            events.append({"tf": tf, "kind": e.kind, "direction": e.direction, "time": e.time, "level": e.level,
+                           "from_time": src[-1].time if src else None})
+    near = sorted(lvls, key=lambda lv: (lv.scope != "major", abs(lv.price - tr.entry)))[:12]
+    levels = [{"price": lv.price, "kind": lv.kind, "scope": lv.scope, "source": lv.source} for lv in near]
+    return {"tf": "M15", "candles": candles, "levels": levels, "events": events, "signal_time": t.isoformat(),
+            "filled": tr.filled, "closed": tr.closed, "note": note}
 
 
 # ------------------------------------------------------------------ metrics
