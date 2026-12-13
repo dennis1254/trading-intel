@@ -65,6 +65,8 @@ class Setup:
     simulated: bool = False
     tp_offset: float = 0.0          # price distance to pull every target toward entry (strategy offsets)
     min_rr: float | None = None     # a strategy's own minimum R:R (quick TP); None = the account setting
+    tp_capped: str | None = None    # TP1 moved in front of this H4/D1/W1 block (trade rules)
+    close_by: datetime | None = None  # close before the end of the trading day (trade rules)
 
     @property
     def dedupe_key(self) -> str:
@@ -75,6 +77,7 @@ class Setup:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["expiry"] = self.expiry.isoformat() if self.expiry else None
+        d["close_by"] = self.close_by.isoformat() if self.close_by else None
         d["dedupe_key"] = self.dedupe_key
         return d
 
@@ -94,6 +97,7 @@ class Context:
     cfg: risk_mod.RiskConfig
     simulated: bool = False
     news: dict | None = None        # news_alignment() result; None = no news data
+    rules: object | None = None     # engine.trade_rules.TradeRules; None = no trade-management rules
 
 
 # ------------------------------------------------------------------ helpers
@@ -533,6 +537,26 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.targets, s.target_sources = level_targets, level_sources
         if s.tp_offset:
             s.targets = [round(t - sign * s.tp_offset, 10) for t in s.targets]
+        rules = ctx.rules
+        block_too_close = False
+        if rules is not None and rules.block_tp:
+            from .trade_rules import block_cap
+            cap = block_cap(ctx.mtf.structures, direction, s.entry, s.stop, s.targets[0], rules)
+            if cap is not None:
+                tp, src = cap
+                if (tp - s.entry) * sign <= 0:
+                    block_too_close = True
+                elif len(set(s.targets)) == 1:      # a single take-profit: the whole position
+                    s.targets = [tp, tp, tp]
+                    s.target_sources = [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
+                else:
+                    s.targets = [tp] + list(s.targets[1:])
+                    s.target_sources = [src] + list(s.target_sources[1:])
+                if not block_too_close:
+                    s.tp_capped = src
+                    s.min_rr = rules.block_min_rr
+                    s.technical.append(f"TP1 moved {src[0].lower() + src[1:]}: price often reverses there, so a "
+                                       f"lower R:R is accepted (at least 1:{rules.block_min_rr:g}).")
         s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
         s.spread = ctx.spread
         s.warnings += ctx.mtf.conflicts
@@ -541,6 +565,17 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
         min_rr = s.min_rr if s.min_rr is not None else ctx.cfg.min_rr
         if s.rr[0] < min_rr:
             s.rejected_reason = f"TP1 R:R {s.rr[0]} below minimum {min_rr}"
+        if block_too_close:
+            s.rejected_reason = "An H4/daily/weekly block sits right at the entry: no room for a take-profit before it."
+        if rules is not None:
+            cb = rules.close_by(ctx.inst, ctx.now)
+            if cb is not None:
+                s.close_by = cb
+                if s.expiry is None or s.expiry > cb:
+                    s.expiry = cb
+                if rules.too_late_to_open(ctx.inst, ctx.now):
+                    s.rejected_reason = ("Too close to the end of the trading day (17:00 New York): currency "
+                                         "trades are closed before it.")
         moved = (ctx.price - s.entry) * sign
         if s.order_type != "market" and moved > 0.5 * risk:
             s.rejected_reason = "Price already moved more than 0.5R beyond entry: do not chase."

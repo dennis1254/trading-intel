@@ -61,6 +61,7 @@ class BTConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     cost_overrides: dict = field(default_factory=dict)  # symbol -> (spread_pips, slip_pips, commission)
     strategies: dict | None = None     # StrategySet.to_config(); None = built-in strategies only
+    rules: dict | None = None          # TradeRules.model_dump(); None = no trade-management rules
 
 
 @dataclass
@@ -117,14 +118,16 @@ def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float
     return price_cost / risk + (comm / risk_per_lot_usd if risk_per_lot_usd else 0)
 
 
-def _signal_from(tr: BTTrade, t: datetime, expires: datetime) -> Signal:
+def _signal_from(tr: BTTrade, t: datetime, expires: datetime, close_by: datetime | None = None) -> Signal:
     return Signal(symbol=tr.symbol, direction=tr.direction, order_type="limit", entry=tr.entry, stop=tr.stop,
                   tp1=tr.targets[0], tp2=tr.targets[1], tp3=tr.targets[2], status="pending", created_at=t,
-                  expires_at=expires, max_tp_hit=0, mfe=0.0, mae=0.0, payload={})
+                  expires_at=expires, max_tp_hit=0, mfe=0.0, mae=0.0,
+                  payload={"close_by": close_by} if close_by else {})
 
 
-def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: datetime, expires: datetime) -> None:
-    sig = _signal_from(tr, t, expires)
+def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: datetime, expires: datetime,
+                   close_by: datetime | None = None) -> None:
+    sig = _signal_from(tr, t, expires, close_by)
     sig.order_type = order_type if order_type != "market" else "limit"
     if order_type == "market":
         sig.status, sig.triggered_at = "triggered", t
@@ -233,6 +236,8 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
     cand_busy: pd.Timestamp | None = None       # candidate lock, so recorded trades never overlap
     from .strategies import StrategySet
     active = StrategySet.from_config(cfg.strategies)
+    from .trade_rules import TradeRules
+    rules = TradeRules.model_validate(cfg.rules) if cfg.rules is not None else None
     n_times = max(len(times), 1)
     for k, t in enumerate(times):
         if progress is not None and k % 10 == 0:
@@ -256,7 +261,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
                       session_label=sessions.session_label(t.to_pydatetime()),
                       session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
-                      strength_diff=None, event_risk=None, cfg=cfg.risk)
+                      strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules)
         # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
         # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
         setups = [s for s in generate(ctx, frames, active) if s.rejected_reason is None and s.status == "actionable"]
@@ -275,7 +280,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         tr.published = published
         after = m15.loc[t:]
         after = after[after.index >= t]
-        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry)
+        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by)
         end_ts = pd.Timestamp(tr.closed) if tr.closed else pd.Timestamp(cfg.end)
         cand_busy = end_ts
         if published:
@@ -399,7 +404,7 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
         "config": {"symbols": cfg.symbols, "start": cfg.start.isoformat(), "end": cfg.end.isoformat(),
                    "publish_min_score": cfg.publish_min_score, "record_min_score": cfg.record_min_score,
                    "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours,
-                   "strategies": _strategy_names(cfg.strategies)},
+                   "strategies": _strategy_names(cfg.strategies), "trade_rules": cfg.rules},
         "data": data_info,
         "limitations": [
             "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",

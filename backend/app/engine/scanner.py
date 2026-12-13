@@ -201,7 +201,7 @@ class Scanner:
                       session_score=st.row.get("session_score", 0.5),
                       strength_diff=st.row.get("strength_diff"),
                       event_risk=self.calendar.risk_for(inst, now) if self.calendar.fetched_at else None,
-                      cfg=cfg, simulated=st.simulated, news=news_ctx)
+                      cfg=cfg, simulated=st.simulated, news=news_ctx, rules=getattr(self, "_rules", None))
         setups = generate(ctx, st.frames, strategies)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
                     "indicators": mtf.indicators, "setups": [s.to_dict() for s in setups],
@@ -236,6 +236,8 @@ class Scanner:
 
         cfg = risk_config(self.s)
         active = strategies_mod.load_active(self.sf)
+        from . import trade_rules
+        self._rules = trade_rules.load(self.sf)
         insts = [INSTRUMENTS[s] for s in symbols] if symbols else list(INSTRUMENTS.values())
         states = {i.symbol: InstState(i) for i in insts}
         await asyncio.gather(*(self._stage1(st, now) for st in states.values()))

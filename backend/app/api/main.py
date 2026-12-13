@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import desc, select
 
 import asyncio
@@ -20,6 +20,7 @@ from ..engine import backtest as bt
 from ..engine import risk as risk_mod
 from ..engine import sessions
 from ..engine import strategies as strat
+from ..engine import trade_rules
 from ..engine.scanner import risk_config
 from ..instruments import INSTRUMENTS, get as get_inst
 from ..runtime import Runtime
@@ -492,6 +493,22 @@ def _custom_out(r: CustomStrategyRow) -> dict:
             "definition": r.definition, "updated_at": r.updated_at}
 
 
+@app.get("/api/trade-rules")
+def get_trade_rules():
+    """Take-profit before H4/D1/W1 blocks, and closing currency trades before the end of the trading day."""
+    return trade_rules.load(rt.sf).model_dump()
+
+
+@app.put("/api/trade-rules", dependencies=[Depends(require_token)])
+def put_trade_rules(body: dict):
+    try:
+        rules = trade_rules.TradeRules.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    trade_rules.save(rt.sf, rules)
+    return rules.model_dump()
+
+
 @app.get("/api/strategies")
 def list_strategies():
     with rt.sf() as db:
@@ -736,7 +753,8 @@ async def start_backtest(req: BacktestRequest):
     end = req.end if req.end.tzinfo else req.end.replace(tzinfo=timezone.utc)
     cfg = bt.BTConfig(symbols=[s.upper() for s in req.symbols], start=start, end=end,
                       publish_min_score=req.publish_min_score, step_hours=req.step_hours, folds=req.folds,
-                      risk=risk_config(rt.settings), strategies=_backtest_strategies(req).to_config())
+                      risk=risk_config(rt.settings), strategies=_backtest_strategies(req).to_config(),
+                      rules=trade_rules.load(rt.sf).model_dump())
     with rt.sf() as db:
         run = BacktestRun(config=req.model_dump(mode="json"))
         db.add(run)

@@ -165,6 +165,7 @@ class Executor:
                 return {"signal_id": signal_id, "status": "skipped", "reason": "already executed"}
             data = {c: getattr(sig, c) for c in ("direction", "order_type", "entry", "stop", "tp1", "tp2", "tp3",
                                                  "score", "status", "simulated", "created_at", "expires_at")}
+            data["tp_capped"] = (sig.payload or {}).get("tp_capped")
             day = self._day_start(now)
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
@@ -213,7 +214,8 @@ class Executor:
         d = data
         sign = 1 if d["direction"] == "BUY" else -1
         risk_dist = abs(d["entry"] - d["stop"])
-        tp = d[cfg.take_profit]
+        # TP1 was moved in front of an H4/D1/W1 block (trade rules): aim there, not beyond the block.
+        tp = d["tp1"] if d.get("tp_capped") else d[cfg.take_profit]
         kind = "limit" if d["order_type"] == "limit" else "market"
         inst = INSTRUMENTS.get(sym)
         if kind == "market" and self.md is not None and inst is not None:
@@ -303,7 +305,7 @@ class Executor:
                 t = db.get(AutoTrade, tid)
                 snap = {c: getattr(t, c) for c in ("status", "client_id", "order_ticket", "position_ticket", "symbol",
                                                    "direction", "entry", "stop", "current_stop", "expires_at",
-                                                   "opened_at", "breakeven_at", "signal_id")}
+                                                   "opened_at", "breakeven_at", "signal_id", "created_at")}
                 db.commit()
             try:
                 if snap["status"] == "pending":
@@ -347,6 +349,18 @@ class Executor:
         sign = 1 if s["direction"] == "BUY" else -1
         risk = abs(s["entry"] - s["stop"])
         price = pos["price_current"]
+        # 0) end of the trading day (trade rules)
+        inst = INSTRUMENTS.get(s["symbol"])
+        start = s["opened_at"] or s.get("created_at")
+        if inst is not None and start is not None:
+            from .engine import trade_rules
+            cb = trade_rules.load(self.sf).close_by(inst, _utc(start))
+            if cb is not None and now >= cb:
+                reason = "closed before the end of the trading day (17:00 New York)"
+                await self.trader.close(pos["ticket"])
+                self.audit("exit_eod", reason, symbol=s["symbol"], trade_id=tid, price=price)
+                await self._notify(f"🕔 Auto-trade {s['symbol']} {reason}.")
+                return await self._record_close(tid, s, now, reason=reason)
         # 1) change of direction
         tf_s = {"M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
         bucket = int(now.timestamp()) // tf_s     # check once per newly closed candle

@@ -8,7 +8,9 @@ Hypothetical outcome convention (documented in docs/ARCHITECTURE.md):
   * one third of the position closes at each TP;
   * after TP1 the stop on the remainder moves to break-even;
   * if a candle touches both stop and target, the stop is assumed first (conservative);
-  * a triggered trade still open after 5 days is closed at the last close ("time exit").
+  * a triggered trade still open after 5 days is closed at the last close ("time exit");
+  * with the end-of-day rule on, a currency trade is closed at the open of the first candle at or
+    after its close_by time (payload), and an unfilled order is cancelled.
 This is theoretical signal performance, not executed trading performance.
 """
 from __future__ import annotations
@@ -52,9 +54,21 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
         if kind != "tp3":  # the tp3 event was already emitted by the target loop
             out.append((kind, price, reason))
 
+    cb = (sig.payload or {}).get("close_by")
+    close_by = datetime.fromisoformat(cb) if isinstance(cb, str) else cb
+
     for ts, c in candles.iterrows():
         ts = ts.to_pydatetime()
         hi, lo = float(c["high"]), float(c["low"])
+        if close_by is not None and ts >= close_by and sig.status in ("pending", "triggered"):
+            if sig.status == "pending":
+                sig.status, sig.closed_at = "expired", ts
+                sig.outcome_reason = "Entry not filled before the end of the trading day."
+                out.append(("expired", float(c["open"]), sig.outcome_reason))
+            else:
+                sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
+                close("expired", float(c["open"]), "Closed before the end of the trading day (17:00 New York).", ts)
+            break
         if sig.status == "pending":
             if ts >= sig.expires_at:
                 sig.status, sig.closed_at = "expired", ts
