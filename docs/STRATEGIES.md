@@ -182,7 +182,7 @@ Both start switched on; change them under **Settings → Trade rules**.
   must be met. A single-target strategy moves its one take-profit. TP2/TP3 stay where they were,
   but auto-trading uses TP1 for such a trade, whatever its take-profit setting.
 - **Close before the end of the trading day.** The FX day ends at 17:00 New York time (23:00 WAT in
-  winter, 22:00 WAT during US daylight saving). For the chosen categories (default: majors, crosses,
+  winter, 22:00 WAT during US daylight saving). For the chosen categories (default: majors, minors/crosses,
   exotics) open trades are closed 15 minutes before it, unfilled orders are cancelled, and no new
   trade is opened in the last 60 minutes. In backtests the trade closes at the open of the first
   M15 candle at that time.
