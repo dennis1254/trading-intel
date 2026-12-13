@@ -8,7 +8,7 @@ exist, the remainder are labelled as R-multiple projections.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from ..analysis.levels import Level
 from ..analysis.mtf import MTFResult
@@ -558,8 +558,145 @@ def _trend_momentum(ctx: Context, direction: str, frames, params: dict | None = 
 
 
 BUILDERS["trend_momentum"] = _trend_momentum
+
+
+def previous_session(now: datetime) -> tuple[str, datetime, datetime] | None:
+    """The most recently finished trading session (Sydney, Asian, London or New York) before now."""
+    from .sessions import SESSIONS, _window
+    best = None
+    for sd in SESSIONS:
+        for back in (0, 1, 2, 3):
+            s, e = _window(sd, now - timedelta(days=back))
+            if s.weekday() >= 5 or e > now:
+                continue
+            if best is None or e > best[2]:
+                best = (sd.name, s, e)
+            break
+    return best
+
+
+HTF_LEVEL_PREFIXES = ("H1 ", "H4 ", "D1 ", "W1 ", "Previous day", "Previous week")
+
+
+def _double_bottom_top(df, sign: int, atr: float, p: dict, extreme_ref: float):
+    """W (sign>0) or M (sign<0) on df: two swing lows (highs), the second not beyond the first by more than
+    `equal_tol_atr` ATR, one of them at or beyond extreme_ref (the swept level), then a close through the
+    neckline (the swing between them) on one of the last `pattern_within_bars` candles."""
+    from ..analysis.structure import find_swings
+    tail = df.tail(p["pattern_lookback"])
+    sw = find_swings(tail, k=p["swing_k"])
+    low_kind, high_kind = ("low", "high") if sign > 0 else ("high", "low")
+    bottoms = [x for x in sw if x.kind == low_kind]
+    n = len(tail)
+    close = tail["close"].to_numpy()
+    for j in range(len(bottoms) - 1, 0, -1):
+        b2, b1 = bottoms[j], bottoms[j - 1]
+        if (b1.price - b2.price) * sign > p["equal_tol_atr"] * atr:     # second bottom clearly beyond the first
+            continue
+        swept = (min(b1.price, b2.price) <= extreme_ref) if sign > 0 else (max(b1.price, b2.price) >= extreme_ref)
+        if not swept:
+            continue
+        necks = [x for x in sw if x.kind == high_kind and b1.idx < x.idx < b2.idx]
+        if not necks:
+            continue
+        neck = max(necks, key=lambda x: x.price * sign)
+        for i in range(b2.idx + 1, n):
+            if (close[i] - neck.price) * sign > 0:
+                if i >= n - p["pattern_within_bars"]:
+                    return {"b1": b1, "b2": b2, "neck": neck, "break_i": i, "break_close": float(close[i]),
+                            "break_time": tail.index[i].isoformat()}
+                break
+        return None
+    return None
+
+
+def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """Sweep of the previous session's low (high), an M15 close back above (below) it or inside its support
+    (resistance) range, and a W (M) formation on M5 or M15; one take-profit at 80% of the way to the next
+    H1-or-higher level."""
+    p = {"sweep_within_bars": 8, "zone_atr": 0.3, "pattern_tfs": ["M5", "M15"], "pattern_lookback": 120,
+         "pattern_within_bars": 6, "equal_tol_atr": 0.5, "swing_k": 2, "entry": "close", "tp_fraction": 0.8,
+         "min_rr": 1.5, "skip_near_levels": False, **(params or {})}
+    m15 = frames.get("M15")
+    if m15 is None or len(m15) < 50:
+        return None
+    sign = 1 if direction == "BUY" else -1
+    prev = previous_session(ctx.now)
+    if prev is None:
+        return None
+    name, s0, e0 = prev
+    import pandas as pd
+    sess = m15[(m15.index >= pd.Timestamp(s0)) & (m15.index < pd.Timestamp(e0))]
+    if len(sess) < 4:
+        return None
+    level = float(sess["low"].min() if sign > 0 else sess["high"].max())
+    from ..analysis.indicators import atr as atr_s
+    a15 = float(atr_s(m15).iloc[-1])
+    recent = m15[m15.index >= pd.Timestamp(e0)].tail(p["sweep_within_bars"])
+    if recent.empty:
+        return None
+    swept = (recent["low"] < level).any() if sign > 0 else (recent["high"] > level).any()
+    if not swept:
+        return None
+    sweep_px = float(recent["low"].min() if sign > 0 else recent["high"].max())
+    last_close = float(m15["close"].iloc[-1])
+    if (last_close - (level - sign * p["zone_atr"] * a15)) * sign < 0:   # still beyond the range: no reclaim yet
+        return None
+    pattern = None
+    for tf in p["pattern_tfs"]:
+        df = frames.get(tf)
+        if df is None or len(df) < 30:
+            continue
+        a = float(atr_s(df).iloc[-1])
+        pat = _double_bottom_top(df, sign, a, p, level)
+        if pat:
+            pattern = (tf, pat)
+            break
+    if pattern is None:
+        return None
+    tf, pat = pattern
+    neck = pat["neck"].price
+    extreme = min(pat["b1"].price, pat["b2"].price, sweep_px) if sign > 0 else max(pat["b1"].price, pat["b2"].price, sweep_px)
+    stop = extreme - sign * _buffer(ctx, "M15")
+    ref = pat["break_close"] if p["entry"] == "close" else neck
+    at_market = (ctx.price - ref) * sign <= 0
+    entry = ctx.price if at_market else ref
+    if (entry - stop) * sign <= 0:
+        return None
+    kinds = {"resistance", "supply", "liquidity"} if sign > 0 else {"support", "demand", "liquidity"}
+    ahead = sorted((lv for lv in ctx.levels if lv.kind in kinds and lv.source.startswith(HTF_LEVEL_PREFIXES)
+                    and (lv.price - entry) * sign > 0), key=lambda lv: (lv.price - entry) * sign)
+    if p["skip_near_levels"]:    # use the first level far enough that 80% of the way still pays the minimum R:R
+        risk = abs(entry - stop)
+        ahead = [lv for lv in ahead if p["tp_fraction"] * abs(lv.price - entry) >= p["min_rr"] * risk]
+    if not ahead:
+        return None
+    nxt = ahead[0]
+    tp = round(entry + p["tp_fraction"] * (nxt.price - entry), 10)
+    shape = "W" if sign > 0 else "M"
+    s = Setup(
+        ctx.inst.symbol, direction, "Session sweep + W/M reversal", "market" if at_market else "limit", "actionable",
+        entry, (min(entry, ref), max(entry, ref)), stop, [tp, tp, tp],
+        [f"{p['tp_fraction']:.0%} of the way to {nxt.source} ({nxt.price:.5g})",
+         "Same as TP1 (single target)", "Same as TP1 (single target)"], tf, ctx.price,
+        technical=[f"Previous session: {name} ({s0.astimezone(timezone.utc).strftime('%H:%M')}–{e0.astimezone(timezone.utc).strftime('%H:%M')} UTC), "
+                   f"{'low' if sign > 0 else 'high'} {level:.5g}",
+                   f"Swept to {sweep_px:.5g}, then M15 closed back {'above' if sign > 0 else 'below'} or within "
+                   f"{p['zone_atr']:g}x ATR of it ({last_close:.5g})",
+                   f"{tf} {shape} formation: {'bottoms' if sign > 0 else 'tops'} {pat['b1'].price:.5g} and "
+                   f"{pat['b2'].price:.5g}, neckline {neck:.5g} broken at {pat['break_time'][:16]} UTC",
+                   f"Entry {'on the breakout candle close' if p['entry'] == 'close' else 'on a retracement to the neckline'}"],
+        confirmation=f"Confirmed: {tf} close through the {shape} neckline after the session sweep.",
+        invalidation=f"Price {'below' if sign > 0 else 'above'} {extreme:.5g} (the sweep extreme).",
+        expiry=ctx.now + timedelta(hours=2),
+    )
+    s.min_rr = p["min_rr"]
+    return s
+
+
+BUILDERS["session_sweep_wm"] = _session_sweep_wm
 # Built-ins that choose their own direction instead of following the overall bias.
-SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum"}
+SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

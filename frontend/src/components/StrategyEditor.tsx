@@ -77,6 +77,10 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   h4_choch_quick_tp: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on", tp_pips: "Take-profit (pips, or next major level if nearer)",
     min_rr: "Minimum R:R (nearer levels skipped)" },
+  session_sweep_wm: { sweep_within_bars: "Sweep on the last (M15 candles)", zone_atr: "Support/resistance range (× M15 ATR)",
+    pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
+    swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
+    skip_near_levels: "If the next H1+ level is too close, aim for the one after" },
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },
@@ -179,11 +183,15 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                   {Object.keys(params).map((k) => (
                     <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[d.base]?.[k] ?? k}
                       {Array.isArray(params[k]) ? (
-                        <span className="flex gap-2">{["H4", "D1", "W1", "MN1"].map((tf) => (
+                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
                           <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
                             onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
                         ))}</span>
                       ) : k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
+                        on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
+                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
+                        : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}
                     </label>
