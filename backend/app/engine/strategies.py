@@ -152,7 +152,7 @@ BUILTIN = {
     "session_sweep_wm": {
         "name": "Session sweep + W/M reversal",
         "timeframe": "M5/M15 entry",
-        "summary": "Buy after the previous session's low is swept and price reclaims it with a W (double "
+        "summary": "With the H4 trend: buy after the previous session's low is swept and price reclaims it with a W (double "
                    "bottom); sell after the previous session's high is swept and price falls back with an M "
                    "(double top). One take-profit at 80% of the way to the next H1-or-higher level.",
         "requires": [
@@ -164,6 +164,8 @@ BUILTIN = {
             "A W (buys) or M (sells) on M5 or M15: two swing lows (highs), the second no more than 0.5x ATR "
             "beyond the first, one of them at or beyond the swept level, and a close through the neckline "
             "(the swing between them) on one of the last 6 candles.",
+            "With the trend: H4 market structure is bullish for buys, bearish for sells (choose H1, D1 or "
+            "off on a copy).",
             "A next opposing level on H1 or higher (H1/H4/D1/W1 swing clusters and order blocks, equal "
             "highs/lows, previous day/week high/low) to aim at.",
         ],
@@ -176,10 +178,41 @@ BUILTIN = {
         "invalidation": "Price beyond the sweep extreme.",
         "expiry": "2 hours.",
     },
+    "news_shock_retest": {
+        "name": "News Shock Retest v4.1",
+        "timeframe": "H1",
+        "summary": "Port of your TradingView indicator. A news-sized shock candle arms a setup; enter when price "
+                   "pulls back to the middle of that candle and closes back out of it. Half off at 1R with the "
+                   "stop moved to break-even, the rest at 2.5R, time stop after 24 candles.",
+        "requires": [
+            "Shock candle (closed H1): range at least 2x ATR(14) of the candle before, body at least 50% of "
+            "the range, and not a gap candle (open more than 1x ATR from the previous close). Green arms a "
+            "buy, red arms a sell.",
+            "The setup stays armed for 8 candles. It is cancelled if a candle closes beyond the other end of "
+            "the shock candle (below its low for buys, above its high for sells).",
+            "Entry candle: wicks into the pullback level (50% of the shock candle) and closes back on the "
+            "trade's side of it. The stop has to be between 0.5x and 3x ATR away, or the trade is skipped.",
+            "Fundamental filter (the indicator's 'shock must agree'): TradingView's economic data and the "
+            "DXY / US10Y / VIX feeds are not available here, so it uses the app's own official-news verdict "
+            "for the instrument and, for currencies, the currency-strength difference. Default: skip the "
+            "trade if either disagrees. Options: off, or require agreement.",
+            "Auto preset per asset class (optional, off by default), as in the indicator: FX 2.0x / 0.5 / "
+            "1R-2.5R / 24 bars; gold 2.0x / 0.5 / 1R-2R / 24; oil 2.25x / 0.5 / 1R-2R / 24; crypto "
+            "2.5x / 0.5 / 1R-2.5R / 36; indices and others 2.25x / 0.4 / 1R-2R / 16.",
+        ],
+        "entry": "At market on the close of the rejection candle.",
+        "stop": "Beyond the shock candle (its low for buys, high for sells) plus 0.1x ATR.",
+        "targets": "TP1 at 1R closes 50% and moves the stop to break-even; TP2 at 2.5R closes the rest. The "
+                   "account's minimum R:R does not apply (TP1 is 1R by design). Auto-trading places one "
+                   "take-profit, so there it uses the target chosen in the auto-trading settings.",
+        "confirmation": "Already confirmed by the closed rejection candle (status actionable).",
+        "invalidation": "Price beyond the stop (the shock candle's far end plus buffer).",
+        "expiry": "1 hour to enter; an open trade is closed after 24 candles (the time stop).",
+    },
 }
-SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
+SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
-DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
+DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -377,15 +410,44 @@ class SessionSweepWMParams(BaseModel):
     entry: Literal["close", "retrace"] = "close"
     tp_fraction: float = Field(0.8, gt=0, le=1, description="share of the distance to the next H1+ level")
     min_rr: float = Field(1.5, ge=0.5, le=10, description="minimum R:R for this strategy")
+    trend_tf: Literal["H1", "H4", "D1", "off"] = Field("H4", description="only trade with this timeframe's trend")
     skip_near_levels: bool = Field(False, description="if the next H1+ level is too close for the minimum R:R, aim for the one after it")
     model_config = {"extra": "forbid"}
 
 
+class NewsShockParams(BaseModel):
+    auto_preset: bool = Field(False, description="use the indicator's per-asset-class preset instead of the numbers below")
+    shock_mult: float = Field(2.0, ge=1, le=6, description="shock candle range (x ATR of the candle before)")
+    retr: float = Field(0.5, ge=0.1, le=0.9, description="pullback depth into the shock candle")
+    tp1_r: float = Field(1.0, ge=0.25, le=10, description="TP1 (R), closes 50% and moves the stop to break-even")
+    tp2_r: float = Field(2.5, ge=0.25, le=20, description="TP2 (R), closes the rest")
+    hold_bars: int = Field(24, ge=1, le=500, description="time stop (candles)")
+    atr_len: int = Field(14, ge=2, le=100)
+    body_min: float = Field(0.5, ge=0.1, le=1.0, description="shock candle body / range")
+    ignore_gaps: bool = True
+    gap_max: float = Field(1.0, ge=0, le=10, description="gap size that counts as a gap (x ATR)")
+    arm_bars: int = Field(8, ge=1, le=100, description="candles the setup stays armed")
+    sl_buf: float = Field(0.1, ge=0, le=3, description="stop buffer beyond the shock candle (x ATR)")
+    min_risk: float = Field(0.5, ge=0, le=10, description="skip if the stop is closer than this (x ATR)")
+    max_risk: float = Field(3.0, ge=0.1, le=20, description="skip if the stop is farther than this (x ATR)")
+    bias_filter: Literal["not_against", "must_agree", "off"] = "not_against"
+    strength_min: float = Field(10.0, ge=0, le=100, description="currency-strength gap that counts as a reading")
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _tp_order(self):
+        if self.tp2_r < self.tp1_r:
+            raise ValueError("TP2 must be at or beyond TP1")
+        return self
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
-               "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams}
+               "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
+               "news_shock_retest": NewsShockParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
-               "trend_momentum": 3, "session_sweep_wm": 2}
+               "trend_momentum": 3, "session_sweep_wm": 2,
+               "news_shock_retest": 1}
 
 
 class Offsets(BaseModel):
@@ -407,7 +469,7 @@ class CustomStrategy(BaseModel):
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
-                  "trend_momentum", "session_sweep_wm"] | None = Field(
+                  "trend_momentum", "session_sweep_wm", "news_shock_retest"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -698,6 +760,8 @@ def _finish(strat: CustomStrategy, ctx, s):
                            f"take-profit {o.tp_pips:+g} pips (pip = {pip:g})")
     t = strat.targets
     risk = abs(s.entry - s.stop)
+    if t.type != "levels":
+        s.tp_weights = None            # your own targets close in thirds as usual
     if t.type == "r_multiples":
         s.targets = [round(s.entry + sign * m * risk, 10) for m in t.values]
         s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in t.values]

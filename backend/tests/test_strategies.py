@@ -278,7 +278,8 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
     with TestClient(main.app) as c:
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
-                     "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False}
+                     "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
+                     "news_shock_retest": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -432,13 +433,16 @@ def _sweep_frames(sign: int):
     return df
 
 
-def _sweep_ctx(sign: int, levels):
+def _sweep_ctx(sign: int, levels, h4_trend=None):
     from datetime import datetime, timezone
+    from types import SimpleNamespace
     from app.analysis.mtf import MTFResult
     from app.engine import setups
     from app.engine.risk import RiskConfig
     from app.instruments import INSTRUMENTS
-    return setups.Context(INSTRUMENTS["EURUSD"], MTFResult(), levels, 100.0, 0.0001,
+    mtf = MTFResult()
+    mtf.structures["H4"] = SimpleNamespace(trend=h4_trend or ("bullish" if sign > 0 else "bearish"))
+    return setups.Context(INSTRUMENTS["EURUSD"], mtf, levels, 100.0, 0.0001,
                           datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
 
 
@@ -503,3 +507,110 @@ def test_session_sweep_skip_near_levels():
     assert abs(near.targets[0] - 100.4) < 1e-6                   # faithful: 80% to the very next H1+ level
     far = setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "skip_near_levels": True})
     assert abs(far.targets[0] - 101.6) < 1e-6                    # that one is too close for 1:1.5, so the next
+
+
+# ------------------------------------------------- News Shock Retest v4.1
+def _nsr_frame(after: list[tuple[float, float, float, float]]):
+    """60 quiet H1 candles (range 1.0), a bullish shock candle 100 -> 104 (range 4.2, body 4), then `after`."""
+    import pandas as pd
+    rows = [(100.0, 100.5, 99.5, 100.0)] * 60 + [(100.0, 104.1, 99.9, 104.0)] + after
+    idx = pd.date_range("2026-12-01 00:00", periods=len(rows), freq="1h", tz="UTC")
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx)
+    df["volume"] = 1.0
+    return df
+
+
+def _nsr_ctx(df, news=None, strength=None, symbol="EURUSD"):
+    from app.analysis.mtf import MTFResult
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    return setups.Context(INSTRUMENTS[symbol], MTFResult(), [], float(df["close"].iloc[-1]), None,
+                          (df.index[-1] + pd_hour()).to_pydatetime(), "London", 1.0, strength, None, RiskConfig(), news=news)
+
+
+def pd_hour():
+    import pandas as pd
+    return pd.Timedelta(hours=1)
+
+
+def test_news_shock_retest_entry_stop_targets():
+    from app.engine import setups
+    # two drifting candles, then one wicks into the 50% level (102.0) and closes back above it
+    df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (103.4, 103.6, 102.6, 102.8), (102.8, 103.0, 101.8, 102.6)])
+    ctx = _nsr_ctx(df)
+    s = setups._news_shock_retest(ctx, "BUY", {"H1": df})
+    assert s is not None and s.order_type == "market" and s.entry == 102.6
+    atr = setups._rma_atr(df, 14)[-1]
+    assert abs(s.stop - (99.9 - 0.1 * atr)) < 1e-9
+    r = s.entry - s.stop
+    assert abs(s.targets[0] - (s.entry + r)) < 1e-9 and abs(s.targets[1] - (s.entry + 2.5 * r)) < 1e-9
+    assert s.tp_weights == [0.5, 0.0, 0.5] and s.min_rr == 1.0
+    assert s.close_by == ctx.now + pd_hour() * 24 and "Time stop" in s.close_reason
+    assert setups._news_shock_retest(ctx, "SELL", {"H1": df}) is None
+
+
+def test_news_shock_retest_cancel_expiry_and_risk_limits():
+    from app.engine import setups
+    touch = (102.8, 103.0, 101.8, 102.6)
+    # a close below the shock low cancels it
+    assert setups._news_shock_retest(_nsr_ctx(df := _nsr_frame([(104, 104, 99, 99.5), touch])), "BUY", {"H1": df}) is None
+    # more than 8 candles later: expired
+    wait = [(103.5, 103.8, 103.2, 103.5)] * 8
+    df = _nsr_frame(wait + [touch])
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is None
+    df = _nsr_frame(wait[:7] + [touch])
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is not None
+    # stop more than max_risk x ATR away: skipped
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {"max_risk": 0.5}) is None
+
+
+def test_news_shock_retest_fundamental_filter():
+    from app.engine import setups
+    df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (102.8, 103.0, 101.8, 102.6)])
+    against = {"verdict": "opposes", "net": -2}
+    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df, strength=-30), "BUY", {"H1": df}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is not None          # no reading: allowed
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {"bias_filter": "must_agree"}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df, strength=25), "BUY", {"H1": df}, {"bias_filter": "must_agree"})
+    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}, {"bias_filter": "off"})
+
+
+def test_news_shock_retest_half_at_tp1_then_breakeven():
+    import pandas as pd
+    from datetime import datetime, timezone
+    from app.engine.backtest import BTTrade, simulate_trade
+    t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    idx = pd.date_range(t, periods=4, freq="15min", tz="UTC")
+
+    def run(rows):
+        tr = BTTrade("EURUSD", t.isoformat(), "BUY", "News shock retest", "H1", "London", 80, "", {}, "", 100.0, 99.0,
+                     [101.0, 102.5, 102.5], [1, 2.5, 2.5])
+        m15 = pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx[:len(rows)])
+        simulate_trade(tr, "market", m15, t, t + pd.Timedelta(hours=1), None, {"tp_weights": [0.5, 0.0, 0.5]})
+        return tr.gross_r
+    assert run([(100, 101.1, 99.9, 101), (101, 101, 99.95, 100)]) == 0.5      # TP1, then back to entry
+    assert run([(100, 101.1, 99.9, 101), (101, 102.6, 100.5, 102.5)]) == 1.75  # TP1 and TP2
+    assert run([(100, 100.5, 98.9, 99)]) == -1.0
+
+
+def test_news_shock_retest_builtin_off_presets():
+    from app.engine import setups
+    from app.instruments import INSTRUMENTS
+    d = strat.duplicate_builtin("news_shock_retest", "NSR copy")
+    assert d["base_params"]["shock_mult"] == 2.0 and d["base_params"]["bias_filter"] == "not_against"
+    assert "news_shock_retest" in strat.DEFAULT_OFF
+    assert [setups.nsr_class(INSTRUMENTS[k]) for k in ("EURUSD", "XAUUSD", "XAGUSD", "BTCUSD")] == \
+        ["FX", "GOLD", "INDEX", "CRYPTO"]
+
+
+def test_session_sweep_only_with_the_trend():
+    from app.engine import setups
+    m15 = _sweep_frames(1)
+    lv = [_lvl(102.0, "resistance", "H1 swing high")]
+    against = _sweep_ctx(1, lv, h4_trend="bearish")
+    assert setups._session_sweep_wm(against, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]}) is None
+    assert setups._session_sweep_wm(against, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "trend_tf": "off"})
+    s = setups._session_sweep_wm(_sweep_ctx(1, lv), "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]})
+    assert s is not None and "With the H4 trend" in s.technical[-1]
