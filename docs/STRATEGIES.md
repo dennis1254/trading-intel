@@ -30,7 +30,7 @@ A custom strategy decides only *where* an idea exists. Every idea still:
   "conditions": [ ... ],               // all must be true on closed candles
   "entry": {"type": "market"},
   "stop": {"type": "swing"},
-  "targets": {"type": "levels"},       // or {"type": "r_multiples", "values": [2, 3, 4]}
+  "targets": {"type": "levels"},       // or {"type": "fixed_rr", "rr": 1.8}, or {"type": "r_multiples", "values": [2, 3, 4]}
   "expiry_hours": 4,
   "best_sessions_only": false          // true = trade each instrument only in its best sessions
 }
@@ -93,6 +93,15 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
   weekly candles) lies within 1x H4 ATR ahead of price, where a rejection is likely. Tested means
   price has turned there at least twice (a cluster of 2+ swing points); untested levels are ignored.
 - **Stop:** beyond the M15 swing the CHOCH turned from, plus a buffer. Targets as for every setup.
+
+### Take-profit: your own R:R
+
+If none of the other target options suit you, use `"targets": {"type": "fixed_rr", "rr": 1.8}`
+(in the editor: "My own R:R"). It places one take-profit at `rr` times the risk from the entry, and
+that number is also the strategy's minimum R:R, in place of the account's 1:2, for this strategy
+only. The lowest allowed is 1:1. `r_multiples` works the same way for its three targets: TP1 is the
+minimum. A take-profit pip offset trims the target slightly, and the minimum is trimmed with it, so
+the offset never makes the strategy reject its own trades.
 
 ### Take-profit: fixed pips or next major level, whichever comes first
 
