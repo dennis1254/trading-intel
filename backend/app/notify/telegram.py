@@ -116,6 +116,14 @@ class Notifier:
     async def flush(self, session_factory) -> list[dict]:
         results = []
         queue, self._queue = self._queue, []
+        if not queue:
+            return results
+        from . import alert_rules
+        routing = alert_rules.load(session_factory)
+        best = None
+        if routing.mode == "rules":
+            from ..engine.strategies import load_best_sessions
+            best = load_best_sessions(session_factory)
         for signal_id, kind in queue:
             with session_factory() as db:
                 sig = db.get(Signal, signal_id)
@@ -123,9 +131,10 @@ class Notifier:
                     continue
                 _ = sig.events  # load
                 text = format_signal(sig, kind, self.base_url)
-                # In-app notification (always) + Telegram (if configured). Claim the key first.
+                wanted = alert_rules.should_send(routing, sig.symbol, sig.setup_type, sig.session, sig.score, best)
+                # In-app notification (always) + Telegram (if configured and your alert routing wants it).
                 for channel in ("inapp", "telegram"):
-                    if channel == "telegram" and not self.telegram_enabled:
+                    if channel == "telegram" and (not self.telegram_enabled or not wanted):
                         continue
                     n = Notification(channel=channel, signal_id=signal_id, kind=kind, body=text,
                                      status="sent" if channel == "inapp" else "pending")
