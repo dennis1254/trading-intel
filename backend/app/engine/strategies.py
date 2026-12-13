@@ -152,7 +152,7 @@ BUILTIN = {
     "session_sweep_wm": {
         "name": "Session sweep + W/M reversal",
         "timeframe": "M5/M15 entry",
-        "summary": "Buy after the previous session's low is swept and price reclaims it with a W (double "
+        "summary": "With the H4 trend: buy after the previous session's low is swept and price reclaims it with a W (double "
                    "bottom); sell after the previous session's high is swept and price falls back with an M "
                    "(double top). One take-profit at 80% of the way to the next H1-or-higher level.",
         "requires": [
@@ -164,6 +164,8 @@ BUILTIN = {
             "A W (buys) or M (sells) on M5 or M15: two swing lows (highs), the second no more than 0.5x ATR "
             "beyond the first, one of them at or beyond the swept level, and a close through the neckline "
             "(the swing between them) on one of the last 6 candles.",
+            "With the trend: H4 market structure is bullish for buys, bearish for sells (choose H1, D1 or "
+            "off on a copy).",
             "A next opposing level on H1 or higher (H1/H4/D1/W1 swing clusters and order blocks, equal "
             "highs/lows, previous day/week high/low) to aim at.",
         ],
@@ -377,6 +379,7 @@ class SessionSweepWMParams(BaseModel):
     entry: Literal["close", "retrace"] = "close"
     tp_fraction: float = Field(0.8, gt=0, le=1, description="share of the distance to the next H1+ level")
     min_rr: float = Field(1.5, ge=0.5, le=10, description="minimum R:R for this strategy")
+    trend_tf: Literal["H1", "H4", "D1", "off"] = Field("H4", description="only trade with this timeframe's trend")
     skip_near_levels: bool = Field(False, description="if the next H1+ level is too close for the minimum R:R, aim for the one after it")
     model_config = {"extra": "forbid"}
 

@@ -616,11 +616,15 @@ def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None 
     H1-or-higher level."""
     p = {"sweep_within_bars": 8, "zone_atr": 0.3, "pattern_tfs": ["M5", "M15"], "pattern_lookback": 120,
          "pattern_within_bars": 6, "equal_tol_atr": 0.5, "swing_k": 2, "entry": "close", "tp_fraction": 0.8,
-         "min_rr": 1.5, "skip_near_levels": False, **(params or {})}
+         "min_rr": 1.5, "skip_near_levels": False, "trend_tf": "H4", **(params or {})}
     m15 = frames.get("M15")
     if m15 is None or len(m15) < 50:
         return None
     sign = 1 if direction == "BUY" else -1
+    if p["trend_tf"] != "off":       # only reversals back in the direction of the higher-timeframe trend
+        st = ctx.mtf.structures.get(p["trend_tf"])
+        if st is None or st.trend != ("bullish" if sign > 0 else "bearish"):
+            return None
     prev = previous_session(ctx.now)
     if prev is None:
         return None
@@ -685,7 +689,9 @@ def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None 
                    f"{p['zone_atr']:g}x ATR of it ({last_close:.5g})",
                    f"{tf} {shape} formation: {'bottoms' if sign > 0 else 'tops'} {pat['b1'].price:.5g} and "
                    f"{pat['b2'].price:.5g}, neckline {neck:.5g} broken at {pat['break_time'][:16]} UTC",
-                   f"Entry {'on the breakout candle close' if p['entry'] == 'close' else 'on a retracement to the neckline'}"],
+                   f"Entry {'on the breakout candle close' if p['entry'] == 'close' else 'on a retracement to the neckline'}",
+                   (f"With the {p['trend_tf']} trend ({'bullish' if sign > 0 else 'bearish'} market structure)"
+                    if p["trend_tf"] != "off" else "Trend filter off")],
         confirmation=f"Confirmed: {tf} close through the {shape} neckline after the session sweep.",
         invalidation=f"Price {'below' if sign > 0 else 'above'} {extreme:.5g} (the sweep extreme).",
         expiry=ctx.now + timedelta(hours=2),

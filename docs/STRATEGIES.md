@@ -210,6 +210,8 @@ Every number above can be changed on a copy.
 
 Built-in, off by default. Your rules, with these readings of the parts that need a definition:
 
+- **Trend:** only reversals in the direction of the H4 trend (H4 market structure bullish for buys,
+  bearish for sells). Choose H1, D1 or off on a copy.
 - **Previous session:** the most recent trading session that has finished (Sydney, Asian, London or
   New York, times from the Sessions page, DST-aware). Weekends are skipped, so on Monday morning it
   is Friday's New York session. Its low (high) is taken from the M15 candles inside that window.
@@ -235,9 +237,10 @@ Backtest, BTC and ETH, 1 Jun to 1 Dec 2026 (real Binance candles, costs included
 
 | Settings | Trades | Win rate | Total |
 |---|---|---|---|
-| As written (min R:R 1:1.5) | 1 (ETH) | 1 of 1 | +1.4R |
-| Skip levels that are too close | 121 | 31% | -33.4R |
-| Skip too-close levels, min R:R 1:1 | 73 | 42% | -14.5R |
+| As written (H4 trend, min R:R 1:1.5) | 1 (ETH) | 1 of 1 | +1.4R |
+| H4 trend, skip levels that are too close | 75 | 31% | -22.6R |
+| H4 trend, skip too-close levels, min R:R 1:1 | 53 | 40% | -14.3R |
+| No trend filter, skip too-close levels | 121 | 31% | -33.4R |
 
 As written it almost never trades on crypto: the W/M shows up often (179 times on ETH), but the next
 H1 level is usually so close that 80% of the way there is well under 1:1.5. Forex has not been

@@ -432,13 +432,16 @@ def _sweep_frames(sign: int):
     return df
 
 
-def _sweep_ctx(sign: int, levels):
+def _sweep_ctx(sign: int, levels, h4_trend=None):
     from datetime import datetime, timezone
+    from types import SimpleNamespace
     from app.analysis.mtf import MTFResult
     from app.engine import setups
     from app.engine.risk import RiskConfig
     from app.instruments import INSTRUMENTS
-    return setups.Context(INSTRUMENTS["EURUSD"], MTFResult(), levels, 100.0, 0.0001,
+    mtf = MTFResult()
+    mtf.structures["H4"] = SimpleNamespace(trend=h4_trend or ("bullish" if sign > 0 else "bearish"))
+    return setups.Context(INSTRUMENTS["EURUSD"], mtf, levels, 100.0, 0.0001,
                           datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
 
 
@@ -503,3 +506,14 @@ def test_session_sweep_skip_near_levels():
     assert abs(near.targets[0] - 100.4) < 1e-6                   # faithful: 80% to the very next H1+ level
     far = setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "skip_near_levels": True})
     assert abs(far.targets[0] - 101.6) < 1e-6                    # that one is too close for 1:1.5, so the next
+
+
+def test_session_sweep_only_with_the_trend():
+    from app.engine import setups
+    m15 = _sweep_frames(1)
+    lv = [_lvl(102.0, "resistance", "H1 swing high")]
+    against = _sweep_ctx(1, lv, h4_trend="bearish")
+    assert setups._session_sweep_wm(against, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]}) is None
+    assert setups._session_sweep_wm(against, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "trend_tf": "off"})
+    s = setups._session_sweep_wm(_sweep_ctx(1, lv), "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]})
+    assert s is not None and "With the H4 trend" in s.technical[-1]

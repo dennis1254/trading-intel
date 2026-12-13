@@ -80,7 +80,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   session_sweep_wm: { sweep_within_bars: "Sweep on the last (M15 candles)", zone_atr: "Support/resistance range (× M15 ATR)",
     pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
     swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
-    skip_near_levels: "If the next H1+ level is too close, aim for the one after" },
+    skip_near_levels: "If the next H1+ level is too close, aim for the one after", trend_tf: "Only with the trend on" },
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },
@@ -191,6 +191,9 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
+                        : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
+                          labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}
