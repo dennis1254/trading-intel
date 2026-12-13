@@ -80,6 +80,7 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 | | `min_touches`: turns at a level for it to count as tested | 2 |
 | | `level_tfs`: timeframes whose levels are checked | H4, D1, W1, MN1 |
 | `h4_choch_quick_tp` | the four settings above, plus `tp_pips`: fixed take-profit distance | 30 |
+| | `min_rr`: this strategy's minimum R:R; levels nearer than this are skipped | 1.5 |
 
 ### H4 trend + M15 CHOCH
 
@@ -95,18 +96,20 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 
 ### Take-profit: fixed pips or next major level, whichever comes first
 
-Any strategy of your own (copies included) can use `"targets": {"type": "pips_or_level", "pips": 30}`,
+Any strategy of your own (copies included) can use
+`"targets": {"type": "pips_or_level", "pips": 30, "min_rr": 1.5}`,
 and the built-in **H4 trend + M15 CHOCH (quick TP)** uses it with 30 pips (change `tp_pips` on a copy).
 
 - One take-profit for the whole position, at whichever price is reached first: `pips` pips from the
-  entry, or the next major opposing level on H1 or above (swing clusters on H1/H4/D1, H1/H4 order
+  entry, or the first major opposing level on H1 or above that is at least `min_rr` R away (nearer
+  levels are skipped, since they would fail the R:R gate) (swing clusters on H1/H4/D1, H1/H4 order
   blocks and FVGs, previous day/week high/low, H1 equal highs/lows). Round numbers and session
   ranges do not count. A level target sits slightly in front of the level (5% of the risk).
 - Pips use the instrument's pip size: 30 pips is 0.0030 on EURUSD but only $30 on BTCUSD, so set a
   separate copy per asset class.
-- **The minimum R:R gate still applies.** If the take-profit gives less than 1:2 (your setting), the
-  setup is not published. A small pip target with a wide stop is therefore often filtered out; lower
-  the minimum R:R in Settings only if you accept that trade-off.
+- **Minimum R:R:** `min_rr` (default 1:1.5) replaces your account minimum (1:2) for this strategy only.
+  A pip target under it is not published. The score's R:R part gives 6 of 15 points from 1.5R
+  (9 from 2R), so a 1.5R setup needs strength elsewhere to reach the publish threshold.
 
 The built-in places entry and stop, so a copy has no `entry` or `stop`. You can still add
 `conditions` (all must pass), change `targets`, `direction`, `symbols`, `best_sessions_only`
