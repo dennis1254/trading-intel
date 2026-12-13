@@ -67,6 +67,8 @@ class Setup:
     min_rr: float | None = None     # a strategy's own minimum R:R (quick TP); None = the account setting
     tp_capped: str | None = None    # TP1 moved in front of this H4/D1/W1 block (trade rules)
     close_by: datetime | None = None  # close before the end of the trading day (trade rules)
+    close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
+    tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
 
     @property
     def dedupe_key(self) -> str:
@@ -695,8 +697,159 @@ def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None 
 
 
 BUILDERS["session_sweep_wm"] = _session_sweep_wm
+
+
+# ------------------------------------------------------------ News Shock Retest v4.1 (port of the Pine script)
+NSR_PRESETS = {   # Auto preset per asset class, as in the indicator
+    "FX": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.5, hold_bars=24),
+    "GOLD": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.0, hold_bars=24),
+    "OIL": dict(shock_mult=2.25, retr=0.5, tp1_r=1.0, tp2_r=2.0, hold_bars=24),
+    "CRYPTO": dict(shock_mult=2.5, retr=0.5, tp1_r=1.0, tp2_r=2.5, hold_bars=36),
+    "INDEX": dict(shock_mult=2.25, retr=0.4, tp1_r=1.0, tp2_r=2.0, hold_bars=16),
+}
+NSR_DEFAULTS = {"timeframe": "H1", "auto_preset": False, "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
+                "hold_bars": 24, "atr_len": 14, "body_min": 0.5, "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8,
+                "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0}
+
+
+def nsr_class(inst) -> str:
+    from ..instruments import Category
+    sym = inst.symbol.upper()
+    if inst.category in (Category.MAJOR, Category.MINOR, Category.EXOTIC):
+        return "FX"
+    if sym.startswith(("XAU", "GOLD")):
+        return "GOLD"
+    if sym.startswith(("USOIL", "UKOIL", "WTI", "BRENT", "CL")):
+        return "OIL"
+    if inst.category == Category.CRYPTO:
+        return "CRYPTO"
+    return "INDEX"
+
+
+def _rma_atr(df, n: int):
+    import numpy as np
+    h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
+    pc = np.r_[np.nan, c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    tr[0] = h[0] - l[0]
+    out = np.full(len(tr), np.nan)
+    if len(tr) >= n:
+        out[n - 1] = tr[:n].mean()
+        for i in range(n, len(tr)):
+            out[i] = (out[i - 1] * (n - 1) + tr[i]) / n
+    return out
+
+
+def nsr_replay(df, p: dict) -> dict | None:
+    """Run the indicator's arm/cancel/entry rules over the closed candles in df. Returns the entry if the
+    LAST candle is a pullback entry (wick into the level, rejection close), else None."""
+    import math
+    o, h, l, c = (df[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    atr = _rma_atr(df, p["atr_len"])
+    n = len(df)
+    start = max(1, n - (p["arm_bars"] + 3) * 4)
+    pdir, phi, plo, plvl, pbar = 0, math.nan, math.nan, math.nan, 0
+    shock = None
+    for i in range(start, n):
+        a, a1 = atr[i], atr[i - 1]
+        if math.isnan(a) or math.isnan(a1) or a1 <= 0:
+            continue
+        # 1) cancel
+        if pdir != 0 and i > pbar and ((c[i] < plo if pdir == 1 else c[i] > phi) or i - pbar > p["arm_bars"]):
+            pdir = 0
+        # 2) entry
+        entered = False
+        if pdir != 0 and i > pbar:
+            sl = plo - p["sl_buf"] * a if pdir == 1 else phi + p["sl_buf"] * a
+            risk = (c[i] - sl) * pdir
+            touch = (l[i] <= plvl < c[i]) if pdir == 1 else (h[i] >= plvl > c[i])
+            if touch and p["min_risk"] * a <= risk <= p["max_risk"] * a:
+                if i == n - 1:
+                    return {"dir": pdir, "entry": float(c[i]), "stop": float(sl), "atr": float(a), "level": float(plvl),
+                            "shock_hi": float(phi), "shock_lo": float(plo), "shock_x": shock, "shock_time": df.index[pbar],
+                            "bars_since": i - pbar}
+                pdir, entered = 0, True     # an earlier entry used this shock
+        # 4) arm (only when no trade was opened on this bar)
+        rng = h[i] - l[i]
+        sx = rng / a1
+        body_ok = rng > 0 and abs(c[i] - o[i]) / rng >= p["body_min"]
+        gap = abs(o[i] - c[i - 1]) > p["gap_max"] * a1
+        if not entered and sx >= p["shock_mult"] and body_ok and not (p["ignore_gaps"] and gap) and c[i] != o[i]:
+            pdir = 1 if c[i] > o[i] else -1
+            phi, plo, pbar, shock = h[i], l[i], i, round(float(sx), 2)
+            plvl = h[i] - p["retr"] * rng if pdir == 1 else l[i] + p["retr"] * rng
+    return None
+
+
+def nsr_bias(ctx: Context, direction: str, p: dict) -> tuple[bool, str]:
+    """The indicator's fundamental filter, rebuilt from what the app has: the official-news verdict for this
+    instrument and, for currencies, the currency-strength difference. Returns (allowed, explanation)."""
+    if p["bias_filter"] == "off":
+        return True, "Fundamental filter off."
+    sign = 1 if direction == "BUY" else -1
+    votes = []
+    if ctx.news and ctx.news.get("verdict") in ("supports", "opposes"):
+        votes.append(("news", 1 if ctx.news["verdict"] == "supports" else -1))
+    if ctx.strength_diff is not None and abs(ctx.strength_diff) >= p["strength_min"]:
+        votes.append(("currency strength", 1 if ctx.strength_diff * sign > 0 else -1))
+    net = sum(v for _, v in votes)
+    desc = ", ".join(f"{k} {'agrees' if v > 0 else 'disagrees'}" for k, v in votes) or "no news or strength reading"
+    if p["bias_filter"] == "must_agree":
+        return net > 0, f"Fundamentals must agree: {desc}."
+    return net >= 0, f"Fundamentals must not disagree: {desc}."
+
+
+def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """News Shock Retest v4.1: a big shock candle arms a setup; enter on the pullback to the middle of it
+    with a rejection close; 50% off at TP1 then break-even, the rest at TP2, time stop after N candles."""
+    p = {**NSR_DEFAULTS, **(params or {})}
+    cls = nsr_class(ctx.inst)
+    if p["auto_preset"]:
+        p.update(NSR_PRESETS[cls])
+    df = frames.get(p["timeframe"])
+    if df is None or len(df) < p["atr_len"] + 10:
+        return None
+    hit = nsr_replay(df, p)
+    sign = 1 if direction == "BUY" else -1
+    if hit is None or hit["dir"] != sign:
+        return None
+    ok, why = nsr_bias(ctx, direction, p)
+    if not ok:
+        return None
+    entry, stop = hit["entry"], hit["stop"]
+    risk = abs(entry - stop)
+    tp1, tp2 = entry + sign * risk * p["tp1_r"], entry + sign * risk * p["tp2_r"]
+    tf_min = {"M15": 15, "M30": 30, "H1": 60, "H4": 240}[p["timeframe"]]
+    hold_until = ctx.now + timedelta(minutes=tf_min * p["hold_bars"])
+    st = hit["shock_time"]
+    st = st.to_pydatetime() if hasattr(st, "to_pydatetime") else st
+    s = Setup(
+        ctx.inst.symbol, direction, "News shock retest", "market", "actionable",
+        entry, (entry, entry), stop, [tp1, tp2, tp2],
+        [f"{p['tp1_r']:g}R: closes 50%, stop to break-even", f"{p['tp2_r']:g}R: closes the rest",
+         "Same as TP2"], p["timeframe"], ctx.price,
+        technical=[f"Shock candle {st.astimezone(timezone.utc).strftime('%d %b %H:%M')} UTC: range "
+                   f"{hit['shock_x']:g}x ATR (needs {p['shock_mult']:g}x), {'bullish' if sign > 0 else 'bearish'}",
+                   f"Pullback level {hit['level']:.5g} ({p['retr']:.0%} of the candle), touched and rejected "
+                   f"{hit['bars_since']} candle(s) later",
+                   f"Stop beyond the shock candle {'low' if sign > 0 else 'high'} + {p['sl_buf']:g}x ATR",
+                   f"Settings: {'auto preset ' + cls if p['auto_preset'] else 'your settings'}; time stop "
+                   f"{p['hold_bars']} {p['timeframe']} candles", why],
+        confirmation=f"Confirmed: {p['timeframe']} candle wicked into {hit['level']:.5g} and closed back "
+                     f"{'above' if sign > 0 else 'below'} it.",
+        invalidation=f"Price {'below' if sign > 0 else 'above'} {stop:.5g} (shock candle extreme plus buffer).",
+        expiry=ctx.now + timedelta(hours=1),
+    )
+    s.min_rr = p["tp1_r"]      # the indicator's own TP1; the account minimum does not apply
+    s.tp_weights = [0.5, 0.0, 0.5]
+    s.close_by = hold_until
+    s.close_reason = f"Time stop: {p['hold_bars']} {p['timeframe']} candles after entry."
+    return s
+
+
+BUILDERS["news_shock_retest"] = _news_shock_retest
 # Built-ins that choose their own direction instead of following the overall bias.
-SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm"}
+SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
@@ -769,8 +922,8 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.rejected_reason = "An H4/daily/weekly block sits right at the entry: no room for a take-profit before it."
         if rules is not None:
             cb = rules.close_by(ctx.inst, ctx.now)
-            if cb is not None:
-                s.close_by = cb
+            if cb is not None and (s.close_by is None or cb < s.close_by):
+                s.close_by, s.close_reason = cb, None
                 if s.expiry is None or s.expiry > cb:
                     s.expiry = cb
                 if rules.too_late_to_open(ctx.inst, ctx.now):

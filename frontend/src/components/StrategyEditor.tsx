@@ -81,6 +81,14 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
     swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
     skip_near_levels: "If the next H1+ level is too close, aim for the one after" },
+  news_shock_retest: { auto_preset: "Auto preset per asset class (ignores the numbers below)",
+    shock_mult: "Shock candle: range (× ATR)", retr: "Pullback depth (0.5 = half of the shock candle)",
+    tp1_r: "TP1 (R, closes 50%, stop to break-even)", tp2_r: "TP2 (R, closes the rest)", hold_bars: "Time stop (candles)",
+    atr_len: "ATR length", body_min: "Shock candle: min body / range", ignore_gaps: "Ignore gap candles as shocks",
+    gap_max: "Gap size that counts as a gap (× ATR)", arm_bars: "Candles the setup stays armed",
+    sl_buf: "Stop buffer beyond the shock candle (× ATR)", min_risk: "Skip if stop closer than (× ATR)",
+    max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
+    strength_min: "Currency-strength gap that counts" },
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },
@@ -191,6 +199,9 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
+                        : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
+                          labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}

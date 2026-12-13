@@ -128,16 +128,19 @@ def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float
     return price_cost / risk + (comm / risk_per_lot_usd if risk_per_lot_usd else 0)
 
 
-def _signal_from(tr: BTTrade, t: datetime, expires: datetime, close_by: datetime | None = None) -> Signal:
+def _signal_from(tr: BTTrade, t: datetime, expires: datetime, close_by: datetime | None = None,
+                 extra: dict | None = None) -> Signal:
+    payload = {"close_by": close_by} if close_by else {}
+    payload.update({k: v for k, v in (extra or {}).items() if v is not None})
     return Signal(symbol=tr.symbol, direction=tr.direction, order_type="limit", entry=tr.entry, stop=tr.stop,
                   tp1=tr.targets[0], tp2=tr.targets[1], tp3=tr.targets[2], status="pending", created_at=t,
-                  expires_at=expires, max_tp_hit=0, mfe=0.0, mae=0.0,
-                  payload={"close_by": close_by} if close_by else {})
+                  expires_at=expires, max_tp_hit=0, mfe=0.0, mae=0.0, payload=payload)
 
 
 def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: datetime, expires: datetime,
-                   close_by: datetime | None = None) -> None:
-    sig = _signal_from(tr, t, expires, close_by)
+                   close_by: datetime | None = None, extra: dict | None = None) -> None:
+    """extra: tp_weights / close_reason from the setup (see monitor.step)."""
+    sig = _signal_from(tr, t, expires, close_by, extra)
     sig.order_type = order_type if order_type != "market" else "limit"
     if order_type == "market":
         sig.status, sig.triggered_at = "triggered", t
@@ -153,8 +156,9 @@ def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: dat
         last = float(m15_after["close"].iloc[-1]) if len(m15_after) else tr.entry
         sign = 1 if tr.direction == "BUY" else -1
         hit = sig.max_tp_hit
-        tr.gross_r = round(sum((tr.targets[i] - tr.entry) * sign / abs(tr.entry - tr.stop) for i in range(hit)) / 3
-                           + (3 - hit) / 3 * (last - tr.entry) * sign / abs(tr.entry - tr.stop), 3)
+        w = (extra or {}).get("tp_weights") or [1 / 3, 1 / 3, 1 / 3]
+        tr.gross_r = round(sum(w[i] * (tr.targets[i] - tr.entry) * sign / abs(tr.entry - tr.stop) for i in range(hit))
+                           + (1 - sum(w[:hit])) * (last - tr.entry) * sign / abs(tr.entry - tr.stop), 3)
         tr.status = "open_at_end"
     tr.net_r = round(tr.gross_r - (tr.cost_r if tr.triggered else 0), 3)
     tr.closed = sig.closed_at.isoformat() if sig.closed_at else None
@@ -290,7 +294,8 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         tr.published = published
         after = m15.loc[t:]
         after = after[after.index >= t]
-        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by)
+        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by,
+                       {"tp_weights": s.tp_weights, "close_reason": s.close_reason})
         end_ts = pd.Timestamp(tr.closed) if tr.closed else pd.Timestamp(cfg.end)
         cand_busy = end_ts
         if published:

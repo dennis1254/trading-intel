@@ -43,11 +43,14 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
     targets = [sig.tp1, sig.tp2, sig.tp3]
     stop_now = sig.entry if sig.max_tp_hit >= 1 else sig.stop
 
+    weights = (sig.payload or {}).get("tp_weights") or [1 / 3, 1 / 3, 1 / 3]
+
     def close(kind: str, price: float, reason: str, ts):
-        # Realised R: thirds at each TP already hit, remainder at `price`.
+        # Realised R: each TP already hit closes its share (thirds unless the strategy says otherwise),
+        # the remainder closes at `price`.
         hit = sig.max_tp_hit
-        realised = sum(_r(sig, targets[i]) for i in range(hit)) / 3
-        remaining = (3 - hit) / 3
+        realised = sum(weights[i] * _r(sig, targets[i]) for i in range(hit))
+        remaining = 1 - sum(weights[:hit])
         sig.outcome_r = round(realised + remaining * _r(sig, price), 3)
         sig.closed_at = ts
         sig.outcome_reason = reason
@@ -67,7 +70,8 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
                 out.append(("expired", float(c["open"]), sig.outcome_reason))
             else:
                 sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
-                close("expired", float(c["open"]), "Closed before the end of the trading day (17:00 New York).", ts)
+                close("expired", float(c["open"]), (sig.payload or {}).get("close_reason")
+                      or "Closed before the end of the trading day (17:00 New York).", ts)
             break
         if sig.status == "pending":
             if ts >= sig.expires_at:

@@ -242,3 +242,35 @@ Backtest, BTC and ETH, 1 Jun to 1 Dec 2026 (real Binance candles, costs included
 As written it almost never trades on crypto: the W/M shows up often (179 times on ETH), but the next
 H1 level is usually so close that 80% of the way there is well under 1:1.5. Forex has not been
 tested here because no FX history is reachable from the test machine.
+
+### News Shock Retest v4.1
+
+Built-in, off by default. A port of the TradingView indicator "News Shock Retest v4.1", running on
+closed H1 candles. All of its inputs are settings on a copy.
+
+- **Shock candle:** range at least 2x ATR(14) of the previous candle, body at least 50% of the range,
+  and not a gap candle (open more than 1x ATR away from the previous close). A green shock arms a buy
+  and a red one arms a sell.
+- **Armed for 8 candles.** The setup is cancelled by a close beyond the far end of the shock candle.
+- **Entry:** a candle that wicks into the pullback level (50% of the shock candle) and closes back
+  on the trade's side. The entry is at market on that close. The trade is skipped if the stop would
+  be closer than 0.5x ATR or farther than 3x ATR.
+- **Stop:** beyond the shock candle plus 0.1x ATR.
+- **Exits:**
+  - TP1 at 1R closes 50% and moves the stop to break-even. TP2 at 2.5R closes the rest.
+  - A time stop closes the trade after 24 candles. For currencies, the day-end rule closes it
+    earlier if that comes first.
+  - The account's minimum R:R does not apply.
+- **Auto preset per asset class:** off by default. When on, it uses the indicator's presets for FX,
+  gold, oil, crypto and indices. Silver counts as "other", as it does in the indicator.
+- **Fundamental filter:** TradingView's economic data (`request.economic`) and the DXY, US10Y and
+  VIX feeds are not available in the app. The filter uses what the app has instead: the
+  official-news verdict for the instrument and, for currencies, the currency-strength gap.
+  - The default skips a trade when either one disagrees.
+  - "Must agree" needs at least one of them to agree.
+  - "Off" disables the filter.
+  - Backtests have no historical news or strength data, so the filter has no effect there.
+- **Costs:** the app's own cost model is used (spread, slippage and commission per instrument),
+  not the indicator's flat 0.05x ATR.
+- **Auto-trading:** places a single take-profit, so it cannot split 50/50. It uses the target set in
+  the auto-trading settings (TP2 by default).
