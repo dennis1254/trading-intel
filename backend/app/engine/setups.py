@@ -64,6 +64,7 @@ class Setup:
     htf_bias: str = ""
     simulated: bool = False
     tp_offset: float = 0.0          # price distance to pull every target toward entry (strategy offsets)
+    min_rr: float | None = None     # a strategy's own minimum R:R (quick TP); None = the account setting
 
     @property
     def dedupe_key(self) -> str:
@@ -137,21 +138,28 @@ def _targets(ctx: Context, direction: str, entry: float, stop: float) -> tuple[l
 MAJOR_LEVEL_KINDS = {"resistance", "supply", "support", "demand", "liquidity"}   # all built from H1 and above
 
 
-def pips_or_level_target(ctx: Context, direction: str, entry: float, stop: float, pips: float):
+def pips_or_level_target(ctx: Context, direction: str, entry: float, stop: float, pips: float,
+                         min_rr: float = 0.0):
     """Single take-profit: a fixed pip distance or the next major (H1+) opposing level, whichever is
-    nearer to the entry, i.e. reached first. Returns (price, source)."""
+    nearer to the entry, i.e. reached first. Levels giving less than `min_rr` are skipped (they would
+    fail the R:R gate anyway). Returns (price, source)."""
     sign = 1 if direction == "BUY" else -1
     risk = abs(entry - stop)
     fixed = entry + sign * pips * ctx.inst.pip_size
     opposing = {"resistance", "supply", "liquidity"} if sign > 0 else {"support", "demand", "liquidity"}
-    beyond = sorted((lv for lv in ctx.levels if lv.kind in opposing and lv.kind in MAJOR_LEVEL_KINDS
-                     and (lv.price - entry) * sign > 0), key=lambda lv: (lv.price - entry) * sign)
-    if beyond:
-        lv = beyond[0]
+    beyond = []
+    for lv in ctx.levels:
+        if lv.kind not in opposing or lv.kind not in MAJOR_LEVEL_KINDS or (lv.price - entry) * sign <= 0:
+            continue
         front = lv.price - sign * min(0.05 * risk, abs(lv.price - entry) * 0.05)   # fill before the reaction
-        if (front - entry) * sign < (fixed - entry) * sign:
+        if risk and (front - entry) * sign / risk + 1e-9 < min_rr:
+            continue
+        beyond.append(((front - entry) * sign, front, lv))
+    if beyond:
+        dist, front, lv = min(beyond, key=lambda x: x[0])
+        if dist < (fixed - entry) * sign:
             return round(front, 10), f"Next major level first: {lv.source} at {lv.price:.5g}"
-    return round(fixed, 10), f"Fixed {pips:g} pips (no major level before it)"
+    return round(fixed, 10), f"Fixed {pips:g} pips (no major level at {min_rr:g}R or more before it)"
 
 
 def _expiry(ctx: Context, tf: str) -> datetime:
@@ -322,7 +330,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     b["entry_confirmation"] = 15.0 if s.status == "actionable" else 6.0
 
     rr2 = s.rr[1] if len(s.rr) > 1 else 0
-    b["risk_reward"] = 15.0 if rr2 >= 4 else 13.0 if rr2 >= 3 else 11.0 if rr2 >= 2.5 else 9.0 if rr2 >= 2 else 0.0
+    b["risk_reward"] = 15.0 if rr2 >= 4 else 13.0 if rr2 >= 3 else 11.0 if rr2 >= 2.5 else 9.0 if rr2 >= 2 else 6.0 if rr2 >= 1.5 else 0.0
 
     ind = ctx.mtf.indicators.get("H1", {})
     mv = 0.0
@@ -471,11 +479,12 @@ BUILDERS = {"sweep_mss": _sweep_mss, "zone_pullback": _zone_pullback, "breakout_
             "h4_trend_choch": _h4_trend_choch}
 def _h4_trend_choch_quick_tp(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """H4 trend + M15 CHOCH, with one take-profit: fixed pips or the next major level, whichever comes first."""
-    p = {"tp_pips": 30.0, **(params or {})}
-    s = _h4_trend_choch(ctx, direction, frames, {k: v for k, v in p.items() if k != "tp_pips"})
+    p = {"tp_pips": 30.0, "min_rr": 1.5, **(params or {})}
+    s = _h4_trend_choch(ctx, direction, frames, {k: v for k, v in p.items() if k not in ("tp_pips", "min_rr")})
     if s is None:
         return None
-    tp, src = pips_or_level_target(ctx, direction, s.entry, s.stop, p["tp_pips"])
+    tp, src = pips_or_level_target(ctx, direction, s.entry, s.stop, p["tp_pips"], p["min_rr"])
+    s.min_rr = p["min_rr"]
     s.setup_type = "H4 trend + M15 CHOCH (quick TP)"
     s.targets, s.target_sources = [tp, tp, tp], [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
     return s
@@ -529,8 +538,9 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
         s.warnings += ctx.mtf.conflicts
 
         # --- hard gates (a failed gate rejects; it is never scored around) ---
-        if s.rr[0] < ctx.cfg.min_rr:
-            s.rejected_reason = f"TP1 R:R {s.rr[0]} below minimum {ctx.cfg.min_rr}"
+        min_rr = s.min_rr if s.min_rr is not None else ctx.cfg.min_rr
+        if s.rr[0] < min_rr:
+            s.rejected_reason = f"TP1 R:R {s.rr[0]} below minimum {min_rr}"
         moved = (ctx.price - s.entry) * sign
         if s.order_type != "market" and moved > 0.5 * risk:
             s.rejected_reason = "Price already moved more than 0.5R beyond entry: do not chase."

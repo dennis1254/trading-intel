@@ -76,7 +76,7 @@ export default function Strategies() {
                       {d.entry && <Rule label="Entry">{d.entry.type === "market" ? "at market" : d.entry.type === "zone" ? `limit at a ${d.entry.tf ?? d.entry_timeframe} ${d.entry.zone === "any" ? "order block / FVG" : d.entry.zone}` : `limit on a ${Math.round(d.entry.fraction * 100)}% retrace of a ${d.entry.min_atr}x ATR candle`} ({d.entry_timeframe})</Rule>}
                       {d.stop && <Rule label="Stop">{({ swing: "beyond the last swing", atr: `${d.stop.multiple}x ATR`, zone: "beyond the entry zone", impulse: "beyond the impulse candle" } as any)[d.stop.type]}</Rule>}
                       <Rule label="Targets">{d.targets?.type === "r_multiples" ? d.targets.values.map((v: number) => `${v}R`).join(" / ")
-                        : d.targets?.type === "pips_or_level" ? `${d.targets.pips} pips or the next major level, whichever first`
+                        : d.targets?.type === "pips_or_level" ? `${d.targets.pips} pips or the first major level at 1:${d.targets.min_rr ?? 1.5}+, whichever first`
                         : d.base ? "as the built-in sets them" : "next real levels"}</Rule>
                       <Rule label="Expires">{d.expiry_hours} h</Rule>
                       <Rule label="Pip offsets">{d.offsets && (d.offsets.entry_pips || d.offsets.stop_pips || d.offsets.tp_pips)

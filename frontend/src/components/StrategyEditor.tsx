@@ -75,7 +75,8 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   h4_trend_choch: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on" },
   h4_choch_quick_tp: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
-    min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on", tp_pips: "Take-profit (pips, or next major level if nearer)" },
+    min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on", tp_pips: "Take-profit (pips, or next major level if nearer)",
+    min_rr: "Minimum R:R (nearer levels skipped)" },
 };
 
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
@@ -225,8 +226,10 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
               <div className="font-medium">Take-profits</div>
               <Sel v={targets.type} opts={["levels", "r_multiples", "pips_or_level"]}
                 labels={{ levels: d.base ? "As the built-in sets them" : "Next real levels (recommended)", r_multiples: "Fixed R multiples", pips_or_level: "Fixed pips or next major level, whichever first" }}
-                on={(t) => u("targets")({ type: t, values: targets.values ?? [2, 3, 4], pips: targets.pips ?? 30 })} />
-              {targets.type === "pips_or_level" && <div><Num v={targets.pips ?? 30} step="1" on={(x) => u("targets")({ ...targets, pips: x })} /> pips, or the next H1+ level if nearer. One take-profit; still needs at least 1:2 R:R.</div>}
+                on={(t) => u("targets")({ type: t, values: targets.values ?? [2, 3, 4], pips: targets.pips ?? 30, min_rr: targets.min_rr ?? 1.5 })} />
+              {targets.type === "pips_or_level" && <div className="space-y-1">
+                <div><Num v={targets.pips ?? 30} step="1" on={(x) => u("targets")({ ...targets, pips: x })} /> pips, or the first H1+ level at least</div>
+                <div>1:<Num v={targets.min_rr ?? 1.5} step="0.1" w="w-16" on={(x) => u("targets")({ ...targets, min_rr: x })} /> away, whichever is nearer. One take-profit; this is also the strategy&apos;s minimum R:R.</div></div>}
               {targets.type === "r_multiples" && <div className="flex gap-1">{[0, 1, 2].map((i) => (
                 <Num key={i} v={targets.values?.[i] ?? 2 + i} w="w-14" on={(x) => u("targets")({ ...targets, values: [0, 1, 2].map((j) => (j === i ? x : targets.values?.[j] ?? 2 + j)) })} />
               ))}</div>}

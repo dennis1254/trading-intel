@@ -113,10 +113,11 @@ BUILTIN = {
         ],
         "entry": "The close of the M15 CHOCH candle (market, or a limit back at it).",
         "stop": "Beyond the M15 swing the CHOCH turned from, plus a buffer.",
-        "targets": "One take-profit for the whole position: 30 pips (set your own on a copy) or the next "
-                   "major opposing level on H1 or above (swing clusters, order blocks/FVGs, previous day/week "
-                   "high/low, equal highs/lows), whichever is nearer. Placed slightly in front of a level. "
-                   "The minimum R:R gate still applies: if that take-profit is under 1:2, the setup is not published.",
+        "targets": "One take-profit for the whole position: 30 pips (set your own on a copy) or the first "
+                   "major opposing level on H1 or above that is at least 1.5R away (swing clusters, order "
+                   "blocks/FVGs, previous day/week high/low, equal highs/lows), whichever is nearer. Nearer "
+                   "levels are skipped. Placed slightly in front of a level. This strategy's minimum R:R is "
+                   "1:1.5 (others keep your 1:2): a pip target under 1.5R is not published.",
         "confirmation": "Already confirmed by the closed CHOCH candle (status actionable).",
         "invalidation": "M15 close beyond the swing the CHOCH turned from.",
         "expiry": "2 hours.",
@@ -137,7 +138,7 @@ ENGINE_RULES = {
             "follows the H4 trend alone).",
     "gates": [
         "Every setup has a stop-loss, and the stop must be on the correct side of the entry.",
-        "TP1 must give at least the minimum R:R (default 1:2).",
+        "TP1 must give at least the minimum R:R (default 1:2; a quick-TP strategy can set its own, default 1:1.5).",
         "Not published if price has already moved more than 0.5R beyond a limit entry (no chasing).",
         "Rejected if the spread is more than the allowed share of the stop distance, or above the "
         "instrument's spread limit.",
@@ -152,7 +153,7 @@ ENGINE_RULES = {
         {"part": "Support/resistance and liquidity", "points": 15,
          "how": "Anchored on a zone 6; liquidity sweep 4 (2 if a recent H1 sweep); clear path to TP1 5."},
         {"part": "Entry confirmation", "points": 15, "how": "Confirmed (actionable) 15, pending 6."},
-        {"part": "Risk to reward", "points": 15, "how": "TP2 R:R 4+ 15, 3+ 13, 2.5+ 11, 2+ 9, below 2 0."},
+        {"part": "Risk to reward", "points": 15, "how": "TP2 R:R 4+ 15, 3+ 13, 2.5+ 11, 2+ 9, 1.5+ 6, below 1.5 0."},
         {"part": "Momentum and volatility", "points": 10,
          "how": "H1 RSI in a healthy range 3, MACD histogram agrees 3, ATR 0.7-1.8x normal 4."},
         {"part": "Fundamentals and news", "points": 10,
@@ -254,6 +255,8 @@ class Targets(BaseModel):
     type: Literal["levels", "r_multiples", "pips_or_level"] = "levels"
     values: list[float] = Field(default_factory=lambda: [2.0, 3.0, 4.0])
     pips: float = Field(30.0, gt=0, le=100_000)
+    min_rr: float = Field(1.5, ge=1.0, le=10, description="pips_or_level: skip levels nearer than this, and "
+                                                         "the strategy's own minimum R:R")
     model_config = {"extra": "forbid"}
 
     @field_validator("values")
@@ -293,6 +296,7 @@ class H4ChochParams(BaseModel):
 
 class H4ChochQuickTPParams(H4ChochParams):
     tp_pips: float = Field(30.0, gt=0, le=100_000, description="fixed take-profit distance in pips")
+    min_rr: float = Field(1.5, ge=1.0, le=10, description="minimum R:R for this strategy; nearer levels are skipped")
 
 
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
@@ -613,8 +617,9 @@ def _finish(strat: CustomStrategy, ctx, s):
         s.target_sources = [f"Fixed {m:g}R (strategy rule)" for m in strat.targets.values]
     elif strat.targets.type == "pips_or_level":
         from .setups import pips_or_level_target
-        tp, src = pips_or_level_target(ctx, s.direction, s.entry, s.stop, strat.targets.pips)
+        tp, src = pips_or_level_target(ctx, s.direction, s.entry, s.stop, strat.targets.pips, strat.targets.min_rr)
         s.targets = [tp, tp, tp]
+        s.min_rr = strat.targets.min_rr
         s.target_sources = [src, "Same as TP1 (single target)", "Same as TP1 (single target)"]
     return s
 

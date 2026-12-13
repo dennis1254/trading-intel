@@ -307,12 +307,19 @@ def test_pips_or_level_picks_whichever_comes_first():
     assert tp == pytest.approx(1.1049) and "H4 swing cluster" in src
     tp, src = pips_or_level_target(ctx, "SELL", 1.1000, 1.1020, 80)
     assert tp == pytest.approx(1.0951) and "D1 swing cluster" in src
+    # With a 3R minimum (60 pips) the 1.1050 level (2.45R) is skipped: the 80-pip target is used.
+    tp, src = pips_or_level_target(ctx, "BUY", 1.1000, 1.0980, 80, min_rr=3)
+    assert tp == pytest.approx(1.1080) and src.startswith("Fixed 80 pips")
+    # A nearer level at 1.1022 (about 1.1R) is skipped at 1.5R; the next one (1.1050) is used.
+    ctx2 = _ctx_with_levels([(1.1022, "liquidity", "Previous day high"), (1.1050, "resistance", "H4 swing cluster")])
+    tp, src = pips_or_level_target(ctx2, "BUY", 1.1000, 1.0980, 80, min_rr=1.5)
+    assert tp == pytest.approx(1.1049) and "H4" in src
 
 
 def test_pips_or_level_targets_in_backtests_and_min_rr_gate():
     d = {**strat.duplicate_builtin("h4_trend_choch", "Quick"), "targets": {"type": "pips_or_level", "pips": 60}}
     cs = strat.CustomStrategy.model_validate(d)
-    assert cs.targets.pips == 60
+    assert cs.targets.pips == 60 and cs.targets.min_rr == 1.5
     trades = _bt({"builtins": [], "custom": [d]})["trades"]
     assert trades
     pip = 0.0001
@@ -320,7 +327,7 @@ def test_pips_or_level_targets_in_backtests_and_min_rr_gate():
         assert t["targets"][0] == t["targets"][1] == t["targets"][2]              # one take-profit
         dist = abs(t["targets"][0] - t["entry"]) / pip
         assert dist <= 60 + 1e-6                                                     # never beyond the pips
-        assert t["rr"][0] >= 2.0                                                     # the 1:2 gate still applies
+        assert t["rr"][0] >= 1.5                                                     # the strategy's own 1:1.5 gate
     builtin = _bt({"builtins": ["h4_choch_quick_tp"], "custom": []})["trades"]
     for t in builtin:
         assert t["setup_type"] == "H4 trend + M15 CHOCH (quick TP)" and abs(t["targets"][0] - t["entry"]) / pip <= 30 + 1e-6
