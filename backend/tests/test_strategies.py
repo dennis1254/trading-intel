@@ -248,3 +248,37 @@ def test_duplicate_api(monkeypatch, tmp_path):
         assert r.status_code == 200 and r.json()["definition"]["base_params"]["choch_within_bars"] == 8
         listed = c.get("/api/strategies").json()
         assert listed["builtin"][0]["params"] == strat.SweepParams().model_dump()
+
+
+# ------------------------------------------------- H4 trend + M15 CHOCH
+def test_h4_choch_strategy_trades_with_h4_trend_and_respects_tested_levels():
+    base = _bt({"builtins": ["h4_trend_choch"], "custom": []})
+    trades = base["trades"]
+    assert trades and {t["setup_type"] for t in trades} == {"H4 trend + M15 CHOCH"}
+    assert {t["direction"] for t in trades} <= {"BUY", "SELL"}
+    copy = strat.duplicate_builtin("h4_trend_choch", "Copy")
+    assert copy["direction"] == "both" and copy["expiry_hours"] == 2
+    same = _bt({"builtins": [], "custom": [copy]})["trades"]
+    assert [(t["time"], t["entry"], t["stop"]) for t in same] == [(t["time"], t["entry"], t["stop"]) for t in trades]
+    # A huge clearance treats far more tested levels as "close", so fewer trades pass (only those
+    # with no tested level at all ahead, e.g. at fresh highs in an uptrend).
+    wide = {**copy, "name": "Wide", "base_params": {**copy["base_params"], "clearance_atr": 10}}
+    assert len(_bt({"builtins": [], "custom": [wide]})["trades"]) < len(trades)
+    # With an impossible touch count no level counts as tested, so the filter blocks nothing.
+    loose = {**copy, "name": "Loose", "base_params": {**copy["base_params"], "min_touches": 10}}
+    assert len(_bt({"builtins": [], "custom": [loose]})["trades"]) >= len(trades)
+
+
+def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    assert "h4_trend_choch" not in strat.StrategySet().builtins
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    from app.api import main
+    with TestClient(main.app) as c:
+        b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
+        assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False}
+        assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
+        c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
+        active = strat.load_active(main.rt.sf)
+        assert "h4_trend_choch" in active.builtins and active.needs_neutral_bias

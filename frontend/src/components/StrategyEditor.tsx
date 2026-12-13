@@ -72,6 +72,8 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
   zone_pullback: { max_atr_distance: "Price within (× H1 ATR of the zone)", confirm_within_bars: "M15 CHOCH within (candles)", zone: "Zone type" },
   breakout_retest: { bos_within_bars: "H1 BOS within (candles)", retest_max_atr: "Retest within (× H1 ATR beyond the level)" },
+  h4_trend_choch: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
+    min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on" },
 };
 
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
@@ -170,7 +172,12 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                 <div className="flex flex-wrap gap-4">
                   {Object.keys(params).map((k) => (
                     <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[d.base]?.[k] ?? k}
-                      {k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
+                      {Array.isArray(params[k]) ? (
+                        <span className="flex gap-2">{["H4", "D1", "W1", "MN1"].map((tf) => (
+                          <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
+                            onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
+                        ))}</span>
+                      ) : k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}
                     </label>

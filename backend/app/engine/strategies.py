@@ -80,12 +80,42 @@ BUILTIN = {
         "invalidation": "H1 close back beyond the pre-breakout swing.",
         "expiry": "12 hours.",
     },
+    "h4_trend_choch": {
+        "name": "H4 trend + M15 CHOCH",
+        "timeframe": "M15 entry, direction from H4",
+        "summary": "Trade in the H4 trend direction on the close of an M15 change of character, "
+                   "unless a tested higher-timeframe level sits just ahead of price.",
+        "requires": [
+            "H4 market-structure trend is bullish (for buys) or bearish (for sells). The overall "
+            "bias is not required: this strategy takes its direction from H4 alone.",
+            "An M15 CHOCH in the H4 trend direction on one of the last 4 closed M15 candles "
+            "(the hourly scan sees every M15 candle of the past hour).",
+            "No tested support or resistance on H4, D1, W1 or MN within 1x H4 ATR ahead of price. "
+            "Tested means price has turned there at least twice (a swing cluster with 2+ touches); "
+            "untested levels are ignored.",
+        ],
+        "entry": "The close of the M15 CHOCH candle: at market if price is at or better than that "
+                 "close, otherwise a limit order back at it.",
+        "stop": "Beyond the M15 swing the CHOCH turned from, plus a buffer (10% of M15 ATR, at least 2x spread).",
+        "targets": "Same as all setups: next real opposing levels with at least the minimum R:R.",
+        "confirmation": "Already confirmed by the closed CHOCH candle (status actionable).",
+        "invalidation": "M15 close beyond the swing the CHOCH turned from.",
+        "expiry": "2 hours.",
+    },
 }
+SELF_DIRECTED_KEYS = {"h4_trend_choch"}
+# New built-ins start switched off, so adding one never changes your live signals by itself.
+DEFAULT_OFF = {"h4_trend_choch"}
+
+
+def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
+    return toggles.get(key, key not in DEFAULT_OFF)
 
 ENGINE_RULES = {
     "bias": "Bias is a weighted vote of MN1 (0.5), W1 (1), D1 (2) and H4 (1.5): 70% market structure, "
             "30% EMA stack. Bullish at +0.35 or more, bearish at -0.35 or less, otherwise neutral "
-            "(built-in strategies take no trades when neutral).",
+            "(built-in strategies take no trades when neutral, except H4 trend + M15 CHOCH, which "
+            "follows the H4 trend alone).",
     "gates": [
         "Every setup has a stop-loss, and the stop must be on the correct side of the entry.",
         "TP1 must give at least the minimum R:R (default 1:2).",
@@ -231,8 +261,17 @@ class BreakoutParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams}
-BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12}
+class H4ChochParams(BaseModel):
+    choch_within_bars: int = Field(4, ge=1, le=50, description="M15 CHOCH on one of the last N closed candles")
+    clearance_atr: float = Field(1.0, ge=0, le=10, description="no tested level within this many H4 ATRs ahead")
+    min_touches: int = Field(2, ge=1, le=10, description="touches for a level to count as tested")
+    level_tfs: list[Literal["H4", "D1", "W1", "MN1"]] = Field(default_factory=lambda: ["H4", "D1", "W1", "MN1"])
+    model_config = {"extra": "forbid"}
+
+
+BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
+               "h4_trend_choch": H4ChochParams}
+BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2}
 
 
 class Offsets(BaseModel):
@@ -253,7 +292,7 @@ class CustomStrategy(BaseModel):
     direction: Literal["with_bias", "both", "buy", "sell"] = "with_bias"
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
-    base: Literal["sweep_mss", "zone_pullback", "breakout_retest"] | None = Field(
+    base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -553,7 +592,9 @@ def duplicate_builtin(key: str, name: str) -> dict:
     """A custom-strategy definition that behaves exactly like the built-in, ready to edit."""
     return CustomStrategy.model_validate({
         "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
-        "direction": "with_bias", "entry_timeframe": "M15" if key == "sweep_mss" else "H1",
+        # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
+        "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
+        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch") else "H1",
         "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
     }).model_dump(by_alias=True)
@@ -562,7 +603,7 @@ def duplicate_builtin(key: str, name: str) -> dict:
 # ----------------------------------------------------------------- active set
 @dataclass
 class StrategySet:
-    builtins: list[str] = field(default_factory=lambda: list(BUILTIN))
+    builtins: list[str] = field(default_factory=lambda: [k for k in BUILTIN if k not in DEFAULT_OFF])
     custom: list[CustomStrategy] = field(default_factory=list)
     best_sessions: dict[str, list[str]] = field(default_factory=dict)   # your edits; others use the default
 
@@ -584,7 +625,7 @@ class StrategySet:
     @property
     def needs_neutral_bias(self) -> bool:
         """True if some strategy can trade when the bias is neutral."""
-        return any(c.direction != "with_bias" for c in self.custom)
+        return any(c.direction != "with_bias" for c in self.custom) or bool(SELF_DIRECTED_KEYS & set(self.builtins))
 
 
 def load_active(session_factory) -> StrategySet:
@@ -593,7 +634,7 @@ def load_active(session_factory) -> StrategySet:
     from ..db.models import CustomStrategyRow, StrategyToggle
     best = load_best_sessions(session_factory)
     with session_factory() as db:
-        off = {t.key for t in db.scalars(select(StrategyToggle)).all() if not t.enabled}
+        toggles = {t.key: t.enabled for t in db.scalars(select(StrategyToggle)).all()}
         rows = db.scalars(select(CustomStrategyRow).where(CustomStrategyRow.enabled.is_(True))).all()
     custom = []
     for r in rows:
@@ -601,7 +642,7 @@ def load_active(session_factory) -> StrategySet:
             custom.append(CustomStrategy.model_validate(r.definition))
         except Exception:  # an invalid stored definition is skipped, never half-applied
             continue
-    return StrategySet([k for k in BUILTIN if k not in off], custom, best)
+    return StrategySet([k for k in BUILTIN if builtin_enabled(k, toggles)], custom, best)
 
 
 def load_best_sessions(session_factory) -> dict[str, list[str]]:
