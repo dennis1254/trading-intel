@@ -406,3 +406,39 @@ def test_live_endpoint(monkeypatch, tmp_path):
         assert r["stats"] == {"candidates": 3, "published": 2, "triggered": 2, "wins": 1, "losses": 1, "win_rate": 50.0,
                               "net_r": 1.05, "avg_r": 0.53, "profit_factor": 2.0, "max_drawdown_r": -1.05}
         assert c.get("/api/backtests/999/live").status_code == 404
+
+
+def test_each_backtest_trade_gets_a_chart_snapshot(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    url = f"sqlite:///{tmp_path}/ch.db"
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("API_TOKEN", "tok")
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["EURUSD"], start=start, end=start + timedelta(days=30), step_hours=2, record_min_score=0)
+    from app.api import main
+    with TestClient(main.app) as c:
+        # The app's own database (settings may be cached from an earlier test).
+        rep = asyncio.run(bt.run(None, None, cfg, history_loader=loader,
+                                 progress=bt.Progress(main.rt.settings.database_url, 5)))
+        assert rep["trades"]
+        for t in rep["trades"][:5]:
+            r = c.get("/api/backtests/5/chart", params={"symbol": t["symbol"], "time": t["time"]})
+            assert r.status_code == 200, (t, r.text)
+            ch = c.get("/api/backtests/5/chart", params={"symbol": t["symbol"], "time": t["time"]}).json()
+            times = [k[0] for k in ch["candles"]]
+            assert times == sorted(times) and len(times) > 80
+            sig = datetime.fromisoformat(t["time"])
+            assert sum(1 for x in times if datetime.fromisoformat(x) < sig) <= bt.CHART_BEFORE
+            assert ch["signal_time"] == t["time"] and ch["closed"] == t["closed"] and ch["filled"] == t["filled"]
+            # No hindsight: every level and BOS/CHOCH drawn was known before the signal.
+            assert all(datetime.fromisoformat(e["time"]) < sig for e in ch["events"])
+            assert all(e["kind"] in ("BOS", "CHOCH") for e in ch["events"]) and ch["levels"]
+            if t["closed"] and not ch["note"]:
+                assert datetime.fromisoformat(times[-1]) >= datetime.fromisoformat(t["closed"])
+        assert c.get("/api/backtests/5/chart", params={"symbol": "EURUSD", "time": "nope"}).status_code == 404

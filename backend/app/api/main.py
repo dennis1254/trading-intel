@@ -792,6 +792,16 @@ def backtest_live(run_id: int):
     return {"status": status, "stats": live_stats(trades), "trades": trades}
 
 
+@app.get("/api/backtests/{run_id}/chart")
+def backtest_chart(run_id: int, symbol: str, time: str):
+    """The M15 chart snapshot saved for one backtest trade (candles, key levels, BOS/CHOCH at signal time)."""
+    with rt.sf() as db:
+        row = db.get(CacheEntry, bt.chart_key(run_id, symbol, time))
+        if not row:
+            raise HTTPException(404, "No chart saved for this trade. Backtests run before charts were added have none.")
+        return row.value
+
+
 @app.get("/api/backtests/{run_id}")
 def get_backtest(run_id: int, include_trades: bool = False):
     with rt.sf() as db:

@@ -3,6 +3,7 @@ import { Fragment, useState } from "react";
 import { useApi } from "@/lib/useApi";
 import { dirClass, fmt } from "@/lib/api";
 import { Card, Pill, Stat, Table } from "./ui";
+import { TradeChart } from "./TradeChart";
 
 function outcome(t: any) {
   if (!t.triggered) return <Pill>not filled</Pill>;
@@ -54,12 +55,13 @@ export function LiveTrades({ id, running }: { id: string | number; running: bool
                         <div><span className="text-zinc-500">Gross R:</span> {t.gross_r} · <span className="text-zinc-500">Cost R:</span> {t.cost_r} · <span className="text-zinc-500">MFE/MAE:</span> {t.mfe} / {t.mae}</div>
                         <div><span className="text-zinc-500">Score:</span> {Object.entries(t.breakdown ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(", ")}</div>
                       </div>
+                      <TradeChart runId={id} trade={t} />
                     </td></tr>
                   )}
                 </Fragment>
               ))}
             </Table>
-            <p className="mt-2 text-xs text-zinc-500">Newest first. Click a row for details. {running && "Final statistics, walk-forward and breakdowns appear when the run finishes."}</p>
+            <p className="mt-2 text-xs text-zinc-500">Newest first. Click a row for details and its M15 chart. {running && "Final statistics, walk-forward and breakdowns appear when the run finishes."}</p>
           </>
         )}
       </Card>
