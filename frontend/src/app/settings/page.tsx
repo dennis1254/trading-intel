@@ -5,6 +5,7 @@ import { API_URL, post, setToken } from "@/lib/api";
 import { Card, Pill, State, Table } from "@/components/ui";
 import { TradeRules } from "@/components/TradeRules";
 import { AlertRouting } from "@/components/AlertRouting";
+import { FuturesScanner } from "@/components/FuturesScanner";
 
 export default function Settings() {
   const status = useApi<any>("/api/status");
@@ -40,6 +41,7 @@ export default function Settings() {
         </div>
         <p className="mt-2 text-xs text-zinc-500">Backend: {API_URL}</p>
       </Card>
+      <FuturesScanner />
       <TradeRules />
       <AlertRouting />
 
@@ -48,6 +50,9 @@ export default function Settings() {
         {st && (
           <Table head={["Integration", "State"]}>
             <tr><td>Market data</td><td>{st.providers_configured.length ? st.providers_configured.join(", ") : <Pill tone="red">none configured</Pill>}{st.simulated_data_enabled && <Pill tone="amber">simulated data enabled</Pill>}</td></tr>
+            {st.futures?.map((f: any) => (
+              <tr key={f.name}><td>{f.name}</td><td>{!f.enabled ? <Pill>switched off</Pill> : f.error ? <Pill tone="red">{f.error}</Pill> : <Pill tone="green">{f.scanned} of {f.listed} contracts scanned</Pill>}</td></tr>
+            ))}
             <tr><td>Telegram</td><td>{st.telegram_enabled ? <Pill tone="green">configured</Pill> : <Pill>not configured</Pill>}</td></tr>
             <tr><td>Claude summaries and news assessment</td><td>{st.ai_enabled ? <Pill tone="green">configured</Pill> : <Pill>not configured</Pill>}</td></tr>
             <tr><td>Economic calendar</td><td>{st.calendar_error ? <Pill tone="red">{st.calendar_error}</Pill> : <Pill tone="green">ok</Pill>}</td></tr>

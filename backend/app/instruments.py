@@ -17,6 +17,13 @@ class Category(str, Enum):
     METAL = "metal"
     INDEX = "index"
     CRYPTO = "crypto"
+    # Exchange perpetual futures (USDT-margined), discovered at runtime from the exchanges' public APIs.
+    BINANCE_FUTURES = "binance_futures"
+    GATE_FUTURES = "gate_futures"
+
+
+FUTURES_CATEGORIES = (Category.BINANCE_FUTURES, Category.GATE_FUTURES)
+CRYPTO_CATEGORIES = (Category.CRYPTO,) + FUTURES_CATEGORIES
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,15 @@ class Instrument:
     @property
     def is_fx(self) -> bool:
         return self.category in (Category.MAJOR, Category.MINOR, Category.EXOTIC)
+
+    @property
+    def is_crypto(self) -> bool:
+        """Spot crypto and exchange crypto futures: 24/7, crypto score threshold and costs."""
+        return self.category in CRYPTO_CATEGORIES
+
+    @property
+    def is_exchange_futures(self) -> bool:
+        return self.category in FUTURES_CATEGORIES
 
     @property
     def currencies(self) -> tuple[str, str]:
@@ -104,6 +120,9 @@ _REGISTRY += [
 ]
 
 INSTRUMENTS: dict[str, Instrument] = {i.symbol: i for i in _REGISTRY}
+# The fixed list above (forex, metals, indices, spot crypto). Exchange futures are added to INSTRUMENTS at
+# runtime by app.data.futures and are never part of this list.
+CORE_SYMBOLS: tuple[str, ...] = tuple(i.symbol for i in _REGISTRY)
 
 STRENGTH_CURRENCIES = [
     "USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD", "ZAR", "MXN", "TRY",
@@ -116,6 +135,17 @@ def get(symbol: str) -> Instrument:
         return INSTRUMENTS[symbol.upper()]
     except KeyError as exc:
         raise KeyError(f"Unknown instrument {symbol}") from exc
+
+
+def core_instruments() -> list[Instrument]:
+    return [INSTRUMENTS[s] for s in CORE_SYMBOLS]
+
+
+def register(inst: Instrument) -> None:
+    """Add (or update) a runtime instrument. Core instruments are never replaced."""
+    if inst.symbol in CORE_SYMBOLS:
+        return
+    INSTRUMENTS[inst.symbol] = inst
 
 
 def fx_pairs() -> list[Instrument]:

@@ -5,7 +5,8 @@ import { useApi } from "@/lib/useApi";
 import { dirClass, fmt } from "@/lib/api";
 import { Card, Pill, State, Table } from "@/components/ui";
 
-const CATS = ["", "major", "minor", "exotic", "metal", "index", "crypto"];
+const CATS = ["", "major", "minor", "exotic", "metal", "index", "crypto", "binance_futures", "gate_futures"];
+const CAT_LABEL: Record<string, string> = { "": "All categories", crypto: "crypto (spot)", binance_futures: "Binance futures", gate_futures: "Gate.io futures" };
 
 export default function Scanner() {
   const { data, loading, error } = useApi<any[]>("/api/scanner", 120_000);
@@ -21,7 +22,7 @@ export default function Scanner() {
     <Card title={`Market scanner · ${rows.length} instruments`}>
       <div className="mb-3 flex flex-wrap gap-2">
         <input placeholder="Search symbol" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select value={cat} onChange={(e) => setCat(e.target.value)}>{CATS.map((c) => <option key={c} value={c}>{c || "All categories"}</option>)}</select>
+        <select value={cat} onChange={(e) => setCat(e.target.value)}>{CATS.map((c) => <option key={c} value={c}>{CAT_LABEL[c] ?? c}</option>)}</select>
         <select value={dir} onChange={(e) => setDir(e.target.value)}>
           <option value="">Any direction</option><option value="bullish">Bullish</option><option value="bearish">Bearish</option><option value="mixed">Mixed</option>
         </select>
@@ -37,7 +38,7 @@ export default function Scanner() {
           {rows.map((r) => (
             <tr key={r.symbol}>
               <td><Link className="link" href={`/instruments/${r.symbol}`}>{r.symbol}</Link>{r.simulated && <Pill tone="amber">SIM</Pill>}</td>
-              <td>{r.category}</td><td className="font-mono">{fmt(r.price, 6)}</td>
+              <td>{CAT_LABEL[r.category] ?? r.category}</td><td className="font-mono">{fmt(r.price, 6)}</td>
               <td className={dirClass(r.direction)}>{r.direction}</td><td>{r.trend_strength ?? "-"}</td>
               <td className={r.change_pct_24h > 0 ? "text-emerald-400" : r.change_pct_24h < 0 ? "text-rose-400" : ""}>{r.change_pct_24h ?? "-"}</td>
               <td>{r.volatility_pct ?? "-"}</td><td>{r.strength_diff ?? "-"}</td><td>{r.spread_pips ?? "-"}</td>

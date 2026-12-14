@@ -32,7 +32,10 @@ class Runtime:
         self.ai = AIAnalyst(s.anthropic_api_key, s.anthropic_model) if s.anthropic_api_key else None
         self.news = NewsService(self.sf, include_media=s.news_media_feeds, ai=self.ai,
                                 disabled=s.news_disabled_feeds)
-        self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai, self.news)
+        from .data.futures import FuturesUniverse
+        self.futures = FuturesUniverse(self.sf, self.md.providers.get("binance_futures"), self.md.providers.get("gate_futures"))
+        self.futures.load_cached()   # registers last known contracts so open futures signals resolve at once
+        self.scanner = Scanner(s, self.md, self.calendar, self.sf, self.notifier, self.ai, self.news, self.futures)
         self.trader = BridgeTrader(s.mt5_bridge_url, s.mt5_bridge_token)
         self.executor = Executor(self.sf, self.trader, self.md, self.notifier, s.timezone)
         self.sentiment: dict = {}

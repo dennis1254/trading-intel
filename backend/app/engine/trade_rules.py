@@ -38,7 +38,8 @@ class TradeRules(BaseModel):
 
     def model_post_init(self, _):
         self.block_timeframes = [tf for tf in self.block_timeframes if tf in BLOCK_TFS]
-        self.eod_categories = [c for c in self.eod_categories if c in ("major", "minor", "exotic", "metal", "index", "crypto")]
+        self.eod_categories = [c for c in self.eod_categories if c in ("major", "minor", "exotic", "metal", "index", "crypto",
+                                                                     "binance_futures", "gate_futures")]
 
     # ------------------------------------------------------------ end of day
     def eod_applies(self, inst: Instrument) -> bool:

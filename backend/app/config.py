@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     twelvedata_api_key: str | None = None
     twelvedata_requests_per_minute: int = 8  # free plan; raise on paid plans
     binance_base_url: str = "https://data-api.binance.vision"
+    binance_futures_base_url: str = "https://fapi.binance.com"
+    binance_futures_weight_per_minute: int = 1800   # Binance allows 2400/min per IP; keep headroom
+    gate_base_url: str = "https://api.gateio.ws/api/v4"
+    gate_requests_per_10s: int = 150                # Gate allows 200 per 10 s per public endpoint
     allow_simulated_data: bool = False
 
     # --- calendar ---
