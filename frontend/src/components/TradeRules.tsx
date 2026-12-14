@@ -5,13 +5,13 @@ import { send } from "@/lib/api";
 import { Card } from "./ui";
 
 const TFS = [["H4", "H4"], ["D1", "Daily"], ["W1", "Weekly"]] as const;
-const CATS = [["major", "Majors"], ["minor", "Minors (crosses)"], ["exotic", "Exotics"], ["metal", "Metals"], ["index", "Indices"], ["crypto", "Crypto"]] as const;
+const CATS = [["major", "Majors"], ["minor", "Minors (crosses)"], ["exotic", "Exotics"], ["metal", "Metals"], ["index", "Indices"], ["crypto", "Crypto"], ["binance_futures", "Binance futures"], ["gate_futures", "Gate.io futures"]] as const;
 
 const TIPS: Record<string, string> = {
   major: "EURUSD, GBPUSD, USDJPY, USDCHF, USDCAD, AUDUSD, NZDUSD",
   minor: "All 21 crosses without USD: EURGBP, EURJPY, GBPJPY, AUDJPY, EURCHF, AUDNZD and the rest",
   exotic: "USD or EUR/GBP against an emerging-market currency: USDZAR, USDMXN, USDTRY, EURTRY and others",
-  metal: "Gold and silver", index: "NAS100, US30, SPX500, GER40, UK100, JPN225", crypto: "BTC, ETH, SOL, XRP, BNB",
+  metal: "Gold and silver", index: "NAS100, US30, SPX500, GER40, UK100, JPN225", crypto: "BTC, ETH, SOL, XRP, BNB", binance_futures: "Binance USDT-M perpetuals from the futures scanner", gate_futures: "Gate.io USDT perpetuals from the futures scanner",
 };
 
 function toggle(list: string[], v: string, on: boolean) {

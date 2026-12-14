@@ -4,9 +4,10 @@ import { useApi, useToken } from "@/lib/useApi";
 import { send } from "@/lib/api";
 import { Card } from "./ui";
 
-type Rule = { name: string; symbols: string[]; strategies: string[]; sessions: string[]; min_score: number };
-const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto" };
-const EMPTY: Rule = { name: "", symbols: [], strategies: [], sessions: [], min_score: 75 };
+type Rule = { name: string; symbols: string[]; categories?: string[]; strategies: string[]; sessions: string[]; min_score: number };
+const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto (spot)", binance_futures: "Binance futures", gate_futures: "Gate.io futures" };
+const BIG = 40;   // groups larger than this get a search box instead of one checkbox per coin
+const EMPTY: Rule = { name: "", symbols: [], categories: [], strategies: [], sessions: [], min_score: 75 };
 
 function flip(list: string[], v: string, on: boolean) {
   return on ? Array.from(new Set([...list, v])) : list.filter((x) => x !== v);
@@ -22,8 +23,26 @@ function Checks({ all, value, onChange, label = (v: string) => v }: { all: strin
   );
 }
 
+function BigGroup({ syms, r, set }: { syms: string[]; r: Rule; set: (r: Rule) => void }) {
+  const [q, setQ] = useState("");
+  const chosen = syms.filter((s) => r.symbols.includes(s));
+  const hits = q ? syms.filter((s) => s.includes(q.toUpperCase()) && !r.symbols.includes(s)).slice(0, 30) : [];
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <input placeholder={`Find a coin (${syms.length} scanned)`} value={q} onChange={(e) => setQ(e.target.value)} className="w-48 text-xs" />
+      {chosen.map((s) => (
+        <label key={s} className="flex items-center gap-1 text-xs"><input type="checkbox" checked onChange={() => set({ ...r, symbols: flip(r.symbols, s, false) })} />{s}</label>
+      ))}
+      {hits.map((s) => (
+        <label key={s} className="flex items-center gap-1 text-xs text-zinc-400"><input type="checkbox" checked={false} onChange={() => { set({ ...r, symbols: flip(r.symbols, s, true) }); setQ(""); }} />{s}</label>
+      ))}
+    </div>
+  );
+}
+
 function RuleEditor({ r, opts, set, remove }: { r: Rule; opts: any; set: (r: Rule) => void; remove: () => void }) {
   const cats: Record<string, string[]> = opts.instruments;
+  const rc = r.categories ?? [];
   return (
     <div className="space-y-2 rounded border border-zinc-800 p-3 text-sm">
       <div className="flex items-center gap-2">
@@ -33,14 +52,15 @@ function RuleEditor({ r, opts, set, remove }: { r: Rule; opts: any; set: (r: Rul
         <button type="button" className="secondary ml-auto" onClick={remove}>Remove</button>
       </div>
       <div>
-        <div className="font-medium">Pairs <span className="font-normal text-zinc-500">({r.symbols.length ? `${r.symbols.length} chosen` : "none ticked = any pair"})</span></div>
+        <div className="font-medium">Pairs <span className="font-normal text-zinc-500">({r.symbols.length || rc.length ? `${rc.length ? `${rc.length} whole group(s)` : ""}${rc.length && r.symbols.length ? " + " : ""}${r.symbols.length ? `${r.symbols.length} chosen` : ""}` : "none ticked = any pair"})</span></div>
         {Object.entries(cats).map(([cat, syms]) => {
-          const allOn = syms.every((s) => r.symbols.includes(s));
+          // Ticking a group covers the whole group, including coins the futures scanner adds later.
+          const allOn = rc.includes(cat);
           return (
             <div key={cat} className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
               <label className="flex w-40 items-center gap-1 text-zinc-300"><input type="checkbox" checked={allOn}
-                onChange={(e) => set({ ...r, symbols: e.target.checked ? Array.from(new Set([...r.symbols, ...syms])) : r.symbols.filter((s) => !syms.includes(s)) })} />{CAT_LABEL[cat] ?? cat}</label>
-              {syms.map((s) => (
+                onChange={(e) => set({ ...r, categories: flip(rc, cat, e.target.checked), symbols: r.symbols.filter((s) => !syms.includes(s)) })} />{CAT_LABEL[cat] ?? cat}</label>
+              {allOn ? <span className="text-xs text-zinc-500">all</span> : syms.length > BIG ? <BigGroup syms={syms} r={r} set={set} /> : syms.map((s) => (
                 <label key={s} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={r.symbols.includes(s)} onChange={(e) => set({ ...r, symbols: flip(r.symbols, s, e.target.checked) })} />{s}</label>
               ))}
             </div>

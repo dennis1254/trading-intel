@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from ..config import Settings
 from ..instruments import Instrument
 from .base import TF_MINUTES, CandleSet, DataUnavailable, Quote
+from .exchange_futures import BinanceFuturesProvider, GateFuturesProvider
 from .providers import BinanceProvider, MT5BridgeProvider, OandaProvider, Provider, SimulatedProvider, TwelveDataProvider
 
 log = logging.getLogger(__name__)
@@ -29,10 +30,17 @@ class MarketData:
             self.providers["twelvedata"] = TwelveDataProvider(settings.twelvedata_api_key,
                                                                settings.twelvedata_requests_per_minute)
         self.providers["binance"] = BinanceProvider(settings.binance_base_url)  # public, no key
+        # Exchange perpetual futures: public, no key. Each contract is bound to its own exchange (see data/futures.py).
+        self.providers["binance_futures"] = BinanceFuturesProvider(settings.binance_futures_base_url,
+                                                                   settings.binance_futures_weight_per_minute)
+        self.providers["gate_futures"] = GateFuturesProvider(settings.gate_base_url, settings.gate_requests_per_10s)
         if settings.allow_simulated_data:
             self.providers["simulated"] = SimulatedProvider()
 
     def chain(self, inst: Instrument) -> list[Provider]:
+        if inst.is_exchange_futures:
+            # Never fail over to another exchange: listings differ in price scale and basis.
+            return [self.providers[n] for n in inst.provider_symbols if n in self.providers]
         order = self.settings.crypto_providers if inst.trades_24_7 else self.settings.fx_providers
         out = [self.providers[n] for n in order if n in self.providers and self.providers[n].supports(inst)]
         if not out and "simulated" in self.providers:

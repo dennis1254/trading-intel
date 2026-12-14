@@ -58,6 +58,30 @@ Endpoints used: `GET /time_series` (UTC, forming candle dropped) and `GET /price
 ### Binance (crypto)
 No key. Uses `https://data-api.binance.vision` (`/api/v3/klines`, `/api/v3/ticker/bookTicker`).
 
+### Crypto futures scanner (Binance USDT-M + Gate.io)
+No keys. Every USDT perpetual on a crypto coin from:
+
+- **Binance USDT-M** `https://fapi.binance.com`: `/fapi/v1/exchangeInfo` (perpetual, TRADING, quote USDT,
+  underlying type COIN), `/fapi/v1/ticker/24hr` (24h volume), `/fapi/v1/klines`, `/fapi/v1/ticker/bookTicker`.
+- **Gate.io** `https://api.gateio.ws/api/v4`: `/futures/usdt/contracts` (status trading, not delisting),
+  `/futures/usdt/tickers` (24h volume, best bid/ask), `/futures/usdt/candlesticks`. Weekly and monthly
+  candles are built from daily ones, because Gate's 7d/30d buckets are not calendar weeks/months.
+
+Symbols are the exchange's own: `1000PEPEUSDT` (Binance), `PEPE_USDT` (Gate). Settings → Crypto futures
+scanner switches each exchange on or off and picks the exchange for coins listed on both (one listing per
+coin; prices of the two are never mixed). Defaults: both on, Binance preferred, coins under $1M 24h volume
+skipped (set 0 to scan everything), BTC/ETH/SOL/XRP/BNB skipped because they are already scanned as spot,
+and the 10 best futures get full multi-timeframe analysis each hour, separate from the forex shortlist.
+
+Rate limits: Binance allows 2,400 weight/min per IP; we use at most `BINANCE_FUTURES_WEIGHT_PER_MINUTE`
+(1,800) and follow the `X-MBX-USED-WEIGHT-1M` header. Gate allows 200 requests/10 s per endpoint; we use
+`GATE_REQUESTS_PER_10S` (150). Quotes for all contracts come from one cached bulk request. A full scan of
+~500 coins takes about 2-3 minutes. Binance answers HTTP 451 from restricted countries; the Settings page
+then shows "refuses requests from your location" and Gate keeps working.
+
+Futures signals are published and sent to Telegram like other crypto (crypto score threshold), but are never
+auto-traded: auto-trading runs through the MT5 broker.
+
 ### Telegram
 1. In Telegram, message **@BotFather**, send `/newbot`, choose a name and username, and copy the
    token.
@@ -122,6 +146,7 @@ are a phase 2 item.
 |---|---|
 | MT5 bridge (Exness) | Code done; tested against a simulated terminal only. Run the checks in mt5bridge/README.md |
 | Binance public market data | **Tested live** (Dec 12, 2026) |
+| Binance USDT-M + Gate.io futures | Implemented and tested against recorded responses; **not yet tested live** (blocked from the build machine) |
 | Fair Economy calendar | **Tested live** (Dec 12, 2026) |
 | OANDA v20 | Implemented, **not yet tested** (no key) |
 | Twelve Data | Implemented, **not yet tested** (no key) |

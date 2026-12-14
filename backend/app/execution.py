@@ -179,6 +179,9 @@ class Executor:
             return skip("kill switch is engaged", symbol=sym)
         if data["simulated"]:
             return skip("signal came from simulated data; never executed", ok=False, symbol=sym)
+        _inst = INSTRUMENTS.get(sym)
+        if _inst is not None and _inst.is_exchange_futures:
+            return skip("exchange futures signals are alerts only: auto-trading runs through your MT5 broker", symbol=sym)
         if data["status"] != "pending":
             return skip(f"signal is {data['status']}, not pending", symbol=sym)
         if data["score"] < cfg.min_score:

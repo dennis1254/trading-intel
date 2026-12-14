@@ -42,6 +42,7 @@ from .setups import Context, classify, generate
 DEFAULT_COSTS = {
     Category.MAJOR: (1.2, 0.2, 7.0), Category.MINOR: (2.5, 0.3, 7.0), Category.EXOTIC: (40.0, 5.0, 7.0),
     Category.METAL: (3.0, 0.5, 0.0), Category.INDEX: (2.0, 0.5, 0.0), Category.CRYPTO: (0.0, 0.0, 0.0),
+    Category.BINANCE_FUTURES: (0.0, 0.0, 0.0), Category.GATE_FUTURES: (0.0, 0.0, 0.0),
 }
 CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis points of price
 
@@ -118,7 +119,7 @@ def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float
     risk = abs(entry - stop)
     if risk <= 0:
         return math.inf
-    if inst.category == Category.CRYPTO and inst.symbol not in cfg.cost_overrides:
+    if inst.is_crypto and inst.symbol not in cfg.cost_overrides:
         return (entry * CRYPTO_COST_BPS / 10_000) / risk
     spread, slip, comm = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])
     price_cost = (spread + 2 * slip) * inst.pip_size
@@ -271,7 +272,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
         price = float(frames["M15"]["close"].iloc[-1])
         spread_pips = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])[0]
-        spread = (price * CRYPTO_COST_BPS / 20_000) if inst.category == Category.CRYPTO else spread_pips * inst.pip_size
+        spread = (price * CRYPTO_COST_BPS / 20_000) if inst.is_crypto else spread_pips * inst.pip_size
         ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
                       session_label=sessions.session_label(t.to_pydatetime()),
                       session_score=sessions.suitability(inst, t.to_pydatetime())["score"],

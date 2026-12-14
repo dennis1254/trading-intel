@@ -33,7 +33,9 @@ async def lifespan(app: FastAPI):
     global rt
     rt = Runtime()
     _mark_interrupted_backtests()
+    refresh = asyncio.create_task(_refresh_futures())   # contract lists for the futures scanner, in the background
     yield
+    refresh.cancel()
     bt.shutdown_pool()
     await rt.aclose()
 
@@ -58,6 +60,15 @@ async def _errors_as_json(request, call_next):
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_methods=["GET", "POST", "PUT", "DELETE"],
                    allow_headers=["X-API-Token", "Content-Type"])
 STATIC = Path(__file__).resolve().parent.parent / "static"
+
+
+async def _refresh_futures():
+    try:
+        await rt.futures.refresh()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception("futures universe refresh failed")
 
 
 def require_token(x_api_token: str | None = Header(default=None)):
@@ -88,7 +99,7 @@ def status():
     now = datetime.now(timezone.utc)
     with rt.sf() as db:
         run = _latest_run(db)
-    coverage = {s: rt.md.coverage(i) for s, i in INSTRUMENTS.items()}
+    coverage = {s: rt.md.coverage(i) for s, i in INSTRUMENTS.items() if not i.is_exchange_futures}
     return {
         "now_wat": now.astimezone(sessions.WAT).isoformat(),
         "providers_configured": list(rt.md.providers),
@@ -97,6 +108,8 @@ def status():
         "telegram_enabled": rt.notifier.telegram_enabled,
         "ai_enabled": rt.ai is not None,
         "calendar_error": rt.calendar.error,
+        "futures": [{k: e[k] for k in ("name", "enabled", "listed", "scanned", "error")}
+                    for e in rt.futures.summary()["exchanges"]],
         "last_scan": None if run is None else {
             "cycle_key": run.cycle_key, "finished_at": run.finished_at, "status": run.status,
             "scanned": run.instruments_scanned, "failed": run.instruments_failed, "published": run.published,
@@ -158,9 +171,14 @@ def instrument(symbol: str):
         sigs = db.scalars(select(Signal).where(Signal.symbol == inst.symbol)
                           .order_by(desc(Signal.created_at)).limit(10)).all()
     tv_prefix = {"oanda": "OANDA"}.get((rt.md.coverage(inst) or [""])[0], "OANDA")
+    if inst.is_exchange_futures:   # TradingView perpetual tickers: BINANCE:BTCUSDT.P, GATEIO:BTCUSDT.P
+        ex = "BINANCE" if "binance_futures" in inst.provider_symbols else "GATEIO"
+        tv = f"{ex}:{next(iter(inst.provider_symbols.values())).replace('_', '')}.P"
+    else:
+        tv = (f"{'BINANCE' if inst.trades_24_7 else tv_prefix}:"
+              f"{inst.provider_symbols.get('binance', inst.provider_symbols.get('oanda', inst.symbol)).replace('_', '')}")
     return {"symbol": inst.symbol, "category": inst.category.value,
-            "tradingview_symbol": f"{'BINANCE' if inst.trades_24_7 else tv_prefix}:"
-                                  f"{inst.provider_symbols.get('binance', inst.provider_symbols.get('oanda', inst.symbol)).replace('_', '')}",
+            "tradingview_symbol": tv,
             "providers": rt.md.coverage(inst), "snapshot": None if snap is None else
             {"price": snap.price, "data_status": snap.data_status, "analysis": snap.analysis},
             "signals": [{"id": s.id, "created_at": s.created_at, "direction": s.direction, "score": s.score,
@@ -506,7 +524,10 @@ def alert_rule_options():
     from ..notify import alert_rules
     cats: dict[str, list[str]] = {}
     for sym, inst in INSTRUMENTS.items():
-        cats.setdefault(inst.category.value, []).append(sym)
+        if not inst.is_exchange_futures:
+            cats.setdefault(inst.category.value, []).append(sym)
+    for c in rt.futures.selected():   # the coins the futures scanner covers now, most traded first
+        cats.setdefault(c.exchange, []).append(c.native)
     with rt.sf() as db:
         customs = [r.name for r in db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()]
     return {"instruments": cats,
@@ -523,6 +544,30 @@ def put_alert_rules(body: dict):
         raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
     alert_rules.save(rt.sf, rules)
     return rules.model_dump()
+
+
+@app.get("/api/futures")
+def futures_scanner():
+    """Crypto futures scanner: settings, contracts listed and scanned per exchange, most traded coins."""
+    return rt.futures.summary()
+
+
+@app.put("/api/futures/settings", dependencies=[Depends(require_token)])
+def put_futures_settings(body: dict):
+    from ..data import futures as futures_mod
+    try:
+        cfg = futures_mod.FuturesSettings.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    futures_mod.save_settings(rt.sf, cfg)
+    return rt.futures.summary()
+
+
+@app.post("/api/futures/refresh", dependencies=[Depends(require_token)])
+async def refresh_futures():
+    """Re-read contract lists and 24h volumes from the exchanges now."""
+    await rt.futures.refresh(force=True)
+    return rt.futures.summary()
 
 
 @app.get("/api/trade-rules")
@@ -652,7 +697,7 @@ def best_sessions():
     edits = strat.load_best_sessions(rt.sf)
     rows = [{"symbol": i.symbol, "category": i.category.value, "default": sessions.default_best_sessions(i),
              "sessions": edits.get(i.symbol) or sessions.default_best_sessions(i), "edited": i.symbol in edits}
-            for i in INSTRUMENTS.values()]
+            for i in INSTRUMENTS.values() if not i.is_exchange_futures]
     return {"choices": list(sessions.BEST_SESSION_CHOICES), "instruments": rows,
             "schedule": sessions.schedule_wat(datetime.now(timezone.utc))}
 

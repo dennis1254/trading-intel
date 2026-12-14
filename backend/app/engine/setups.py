@@ -727,7 +727,7 @@ def nsr_class(inst) -> str:
         return "GOLD"
     if sym.startswith(("USOIL", "UKOIL", "WTI", "BRENT", "CL")):
         return "OIL"
-    if inst.category == Category.CRYPTO:
+    if inst.is_crypto:
         return "CRYPTO"
     return "INDEX"
 

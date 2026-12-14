@@ -113,8 +113,9 @@ def correlation_check(candidate: dict, active: list[dict], cfg: RiskConfig) -> d
     after = currency_exposure(active + [candidate])
     breaches = {c: v for c, v in after.items() if abs(v) > cfg.max_currency_exposure_multiple
                 and abs(v) > abs(before.get(c, 0))}
-    overlapping = [s["symbol"] for s in active
-                   if set(INSTRUMENTS[s["symbol"]].currencies) & set(INSTRUMENTS[candidate["symbol"]].currencies)]
+    cand = INSTRUMENTS.get(candidate["symbol"])
+    overlapping = [s["symbol"] for s in active if cand is not None and s["symbol"] in INSTRUMENTS
+                   and set(INSTRUMENTS[s["symbol"]].currencies) & set(cand.currencies)]
     return {
         "ok": not breaches,
         "breaches": breaches,

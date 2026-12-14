@@ -20,7 +20,7 @@ from ..data.calendar import Calendar
 from ..data.news import news_alignment
 from ..data.service import MarketData, check_fresh, check_quote
 from ..db.models import InstrumentSnapshot, ScanRun, Signal, SignalEvent
-from ..instruments import INSTRUMENTS, Instrument, fx_pairs
+from ..instruments import INSTRUMENTS, Instrument, core_instruments, fx_pairs
 from . import risk as risk_mod
 from . import sessions, strength
 from . import strategies as strategies_mod
@@ -54,8 +54,9 @@ def risk_config(settings: Settings, overrides: dict | None = None) -> risk_mod.R
 
 class Scanner:
     def __init__(self, settings: Settings, md: MarketData, calendar: Calendar, session_factory, notifier=None,
-                 ai=None, news=None):
+                 ai=None, news=None, futures=None):
         self.s = settings
+        self.futures = futures   # data.futures.FuturesUniverse, or None
         self.md = md
         self.calendar = calendar
         self.sf = session_factory
@@ -158,7 +159,7 @@ class Scanner:
         }
 
     def min_score(self, inst: Instrument) -> float:
-        return self.s.publish_min_score_crypto if inst.category.value == "crypto" else self.s.publish_min_score
+        return self.s.publish_min_score_crypto if inst.is_crypto else self.s.publish_min_score
 
     @staticmethod
     def _asset_diff(report: dict, inst: Instrument) -> float | None:
@@ -238,7 +239,19 @@ class Scanner:
         active = strategies_mod.load_active(self.sf)
         from . import trade_rules
         self._rules = trade_rules.load(self.sf)
-        insts = [INSTRUMENTS[s] for s in symbols] if symbols else list(INSTRUMENTS.values())
+        fut_cfg = None
+        if symbols:
+            insts = [INSTRUMENTS[s] for s in symbols]
+        else:
+            insts = core_instruments()
+            if self.futures is not None:
+                from ..data import futures as futures_mod
+                fut_cfg = futures_mod.load_settings(self.sf)
+                try:
+                    await self.futures.refresh()
+                except Exception:
+                    log.exception("futures universe refresh failed; using the last list")
+                insts += [INSTRUMENTS[s] for s in self.futures.scan_symbols(fut_cfg)]
         states = {i.symbol: InstState(i) for i in insts}
         await asyncio.gather(*(self._stage1(st, now) for st in states.values()))
         # Instruments with data: tradeable ones plus closed markets shown from their last close.
@@ -259,8 +272,12 @@ class Scanner:
                 st.row["tags"] = ["market closed"] + st.row["tags"]
 
         combos = {c["symbol"] for c in strength.combinations(report, [i for i in fx_pairs() if i.symbol in ok])[:5]}
-        ranked = sorted(ok.values(), key=lambda s: -s.row["pre_score"])
+        # Exchange futures get their own shortlist, so hundreds of coins never crowd forex out of deep analysis.
+        ranked = sorted((v for v in ok.values() if not v.inst.is_exchange_futures), key=lambda s: -s.row["pre_score"])
         shortlist = ranked[: self.s.shortlist_size] + [ok[c] for c in combos if ok[c] not in ranked[: self.s.shortlist_size]]
+        fut_n = fut_cfg.shortlist_size if fut_cfg is not None else 10
+        shortlist += sorted((v for v in ok.values() if v.inst.is_exchange_futures),
+                            key=lambda s: -s.row["pre_score"])[:fut_n]
         await asyncio.gather(*(self._stage2(st, now) for st in shortlist))
 
         all_setups: list[tuple[InstState, Setup]] = []
