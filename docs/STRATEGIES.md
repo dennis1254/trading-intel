@@ -315,5 +315,13 @@ and the same code, one level down:
   beyond the tap extreme plus 0.1x M5 ATR.
 - **Expiry:** 2 hours.
 
-Both A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
+### A.P.A MTF (H1 POI, M15 entry)
+
+Built-in, off by default. This version sits between the two above. The zone is on **H1**, as in the
+LTF version, but the tap and the CHOCH are on **M15**. Price taps the zone within the last 16 M15
+candles (4 hours), and then an M15 CHOCH prints within the last 8 candles (2 hours). Entry is at the
+M15 FVG or order block left by that move, the stop goes beyond the tap, and the setup expires after
+3 hours. Backtests do not need M5 data for it.
+
+All three A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
 and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.

@@ -94,7 +94,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     sl_buf: "Stop buffer beyond the shock candle (× ATR)", min_risk: "Skip if stop closer than (× ATR)",
     max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
     strength_min: "Currency-strength gap that counts" },
-  apa: APA_LABEL, apa_ltf: APA_LABEL,
+  apa: APA_LABEL, apa_ltf: APA_LABEL, apa_mtf: APA_LABEL,
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },

@@ -69,6 +69,7 @@ class Setup:
     close_by: datetime | None = None  # close before the end of the trading day (trade rules)
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
+    from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
 
     @property
     def dedupe_key(self) -> str:
@@ -220,6 +221,7 @@ def _sweep_mss(ctx: Context, direction: str, frames, params: dict | None = None)
         confirmation="Confirmed: sweep + CHOCH printed. Enter on the retrace into the zone; do not chase.",
         invalidation=f"M15 close {'below' if direction == 'BUY' else 'above'} {extreme:.5g} (sweep extreme).",
         expiry=_expiry(ctx, "M15"),
+        from_sweep=True,
     )
 
 
@@ -324,7 +326,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     b["structure"] = st_pts
 
     sr = 6.0  # every setup type is anchored on a detected zone/level by construction
-    if s.setup_type == "Liquidity sweep + market structure shift":
+    if s.from_sweep:
         sr += 4
     else:
         sweep = ctx.mtf.structures.get("H1")
@@ -883,6 +885,13 @@ def _apa_ltf(ctx: Context, direction: str, frames, params: dict | None = None) -
     return _apa_core(ctx, direction, frames, p, "A.P.A LTF (H1 POI, M5 entry)", 2)
 
 
+def _apa_mtf(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """A.P.A with an H1 point of interest and an M15 entry: between the H4/M15 original and the H1/M5 LTF."""
+    p = {"poi_tf": "H1", "entry_tf": "M15", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
+         "tap_within_bars": 16, "choch_within_bars": 8, "require_sweep": False, "stop_at": "tap", **(params or {})}
+    return _apa_core(ctx, direction, frames, p, "A.P.A MTF (H1 POI, M15 entry)", 3)
+
+
 def _apa_core(ctx: Context, direction: str, frames, p: dict, label: str, expiry_h: float) -> Setup | None:
     import pandas as pd
     tf, etf = p["poi_tf"], p["entry_tf"]
@@ -996,6 +1005,7 @@ def _apa_core(ctx: Context, direction: str, frames, p: dict, label: str, expiry_
 
 BUILDERS["apa"] = _apa
 BUILDERS["apa_ltf"] = _apa_ltf
+BUILDERS["apa_mtf"] = _apa_mtf
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 
