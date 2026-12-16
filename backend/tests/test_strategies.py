@@ -279,7 +279,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
-                     "news_shock_retest": False}
+                     "news_shock_retest": False, "apa": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -614,3 +614,77 @@ def test_session_sweep_only_with_the_trend():
     assert setups._session_sweep_wm(against, "BUY", {"M15": m15}, {"pattern_tfs": ["M15"], "trend_tf": "off"})
     s = setups._session_sweep_wm(_sweep_ctx(1, lv), "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]})
     assert s is not None and "With the H4 trend" in s.technical[-1]
+
+
+# ------------------------------------------------- A.P.A (Advanced Price Action)
+def _apa_case(choch=True, zone_mid_high=False, sweep=False):
+    """BUY case: H4 range 99-101 (equilibrium 100), unmitigated H4 bullish OB 99.4-99.6 in discount, M15 left
+    the zone, tapped it 10 candles ago (low 99.50), then a bullish M15 CHOCH through 99.7 and an M15 FVG
+    99.62-99.68 left by the move. Price now 99.80."""
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+    import pandas as pd
+    from app.analysis.mtf import MTFResult
+    from app.analysis.structure import Event, Swing, Zone
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    idx = pd.date_range("2026-12-08 00:00", "2026-12-09 13:45", freq="15min", tz="UTC")
+    n = len(idx)
+    close = np.full(n, 99.9)
+    close[n - 10] = 99.52                       # the tap
+    close[n - 9:n - 5] = [99.58, 99.62, 99.66, 99.72]
+    close[n - 5:] = 99.80
+    df = pd.DataFrame({"open": close, "close": close, "high": close + 0.02, "low": close - 0.02, "volume": 1.0},
+                      index=idx)
+    zone = Zone("bullish_ob", 100.6, 100.4, 5, "2026-12-07T08:00:00+00:00") if zone_mid_high else \
+        Zone("bullish_ob", 99.6, 99.4, 5, "2026-12-07T08:00:00+00:00")
+    h4 = NS(trend="bullish", order_blocks=[zone], fvgs=[],
+            swings=[Swing(1, "", 99.0, "low"), Swing(8, "", 101.0, "high")])
+    events = [Event("CHOCH", "bullish", n - 5, idx[n - 5].isoformat(), 99.7)] if choch else []
+    if sweep:
+        events.insert(0, Event("SWEEP", "bullish", n - 10, idx[n - 10].isoformat(), 99.55, "sweep of a low"))
+    m15 = NS(events=events, fvgs=[Zone("bullish_fvg", 99.68, 99.62, n - 6, idx[n - 6].isoformat())], order_blocks=[])
+    mtf = MTFResult()
+    mtf.bias = "bullish"
+    mtf.structures.update({"H4": h4, "M15": m15})
+    mtf.indicators.update({"H4": {"atr": 0.5}, "M15": {"atr": 0.05}})
+    ctx = setups.Context(INSTRUMENTS["EURUSD"], mtf, [], 99.8, 0.0001,
+                         datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
+    return setups, ctx, {"M15": df}
+
+
+def test_apa_poi_tap_then_m15_choch_gives_an_actionable_buy():
+    setups, ctx, frames = _apa_case()
+    s = setups._apa(ctx, "BUY", frames)
+    assert s is not None and s.status == "actionable" and s.order_type == "limit"
+    assert s.entry == pytest.approx(99.68) and s.entry_zone == (99.62, 99.68)
+    assert s.stop == pytest.approx(99.50 - 0.005)                # tap extreme minus 0.1x M15 ATR
+    assert any("discount" in x for x in s.technical) and any("POI tapped" in x for x in s.technical)
+    poi = setups._apa(ctx, "BUY", frames, {"stop_at": "poi"})
+    assert poi.stop == pytest.approx(99.4 - 0.005)
+    assert setups._apa(ctx, "SELL", frames) is None              # no bearish POI
+
+
+def test_apa_waits_for_the_choch_and_respects_discount_and_sweep():
+    setups, ctx, frames = _apa_case(choch=False)
+    s = setups._apa(ctx, "BUY", frames)
+    assert s.status == "pending_confirmation" and s.entry == 99.6
+    setups, ctx, frames = _apa_case()
+    assert setups._apa(ctx, "BUY", frames, {"require_sweep": True}).status == "pending_confirmation"
+    setups, ctx, frames = _apa_case(sweep=True)
+    assert setups._apa(ctx, "BUY", frames, {"require_sweep": True}).status == "actionable"
+    setups, ctx, frames = _apa_case(zone_mid_high=True)
+    ctx.price = 100.8
+    assert setups._apa(ctx, "BUY", frames) is None               # POI in the premium half
+    assert setups._apa(ctx, "BUY", frames, {"discount_only": False}) is not None
+
+
+def test_apa_is_a_switched_off_builtin_with_params():
+    assert "apa" in strat.BUILTIN and "apa" in strat.DEFAULT_OFF and "apa" not in strat.SELF_DIRECTED_KEYS
+    d = strat.duplicate_builtin("apa", "APA copy")
+    cs = strat.CustomStrategy.model_validate({**d, "base_params": {**d["base_params"], "poi_tf": "H1"}})
+    assert cs.base == "apa" and cs.base_params["poi_tf"] == "H1"
+    with pytest.raises(ValidationError):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"poi_tf": "M5"}})
