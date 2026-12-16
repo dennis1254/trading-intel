@@ -49,7 +49,7 @@ CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis p
 WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300, "M5": 300}
 WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5),
           "M5": timedelta(days=2)}
-M5_STRATEGIES = {"session_sweep_wm"}     # only these need M5 history (it is large, so it is loaded only for them)
+M5_STRATEGIES = {"session_sweep_wm", "apa_ltf"}     # only these need M5 history (it is large, so it is loaded only for them)
 
 
 def needs_m5(strategies: dict | None) -> bool:
@@ -57,7 +57,8 @@ def needs_m5(strategies: dict | None) -> bool:
         return False
     if M5_STRATEGIES & set(strategies.get("builtins") or []):
         return True
-    return any((c.get("base") in M5_STRATEGIES) for c in strategies.get("custom") or [])
+    return any((c.get("base") in M5_STRATEGIES) or (c.get("base_params") or {}).get("entry_tf") == "M5"
+               for c in strategies.get("custom") or [])
 
 
 @dataclass
