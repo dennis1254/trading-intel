@@ -89,6 +89,10 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     sl_buf: "Stop buffer beyond the shock candle (× ATR)", min_risk: "Skip if stop closer than (× ATR)",
     max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
     strength_min: "Currency-strength gap that counts" },
+  apa: { poi_tf: "Point of interest on", zone: "Zone type", discount_only: "Buys in discount, sells in premium only",
+    max_atr_distance: "Price within (× POI-timeframe ATR of the zone)", tap_within_bars: "POI tapped within the last (M15 candles)",
+    choch_within_bars: "M15 CHOCH within the last (candles)", require_sweep: "Also require a liquidity sweep before the CHOCH",
+    stop_at: "Stop beyond" },
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },
@@ -201,6 +205,11 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
                         : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
                           labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "poi_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1"]}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "stop_at" ? <Sel v={params[k]} opts={["tap", "poi"]}
+                          labels={{ tap: "the tap extreme", poi: "the far side of the zone" }}
                           on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
                           labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
