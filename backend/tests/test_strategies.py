@@ -279,7 +279,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
-                     "news_shock_retest": False, "apa": False, "apa_ltf": False}
+                     "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -707,3 +707,15 @@ def test_apa_ltf_is_a_switched_off_builtin_that_loads_m5():
     assert needs_m5({"builtins": ["apa_ltf"]}) and not needs_m5({"builtins": ["apa"]})
     d = strat.duplicate_builtin("apa", "APA on M5")
     assert needs_m5({"custom": [{**d, "base_params": {**d["base_params"], "entry_tf": "M5"}}]})
+
+
+def test_apa_mtf_uses_an_h1_poi_and_an_m15_choch():
+    from app.engine.backtest import needs_m5
+    setups, ctx, frames = _apa_case(tf="H1", etf="M15")
+    s = setups._apa_mtf(ctx, "BUY", frames)
+    assert s.status == "actionable" and s.entry_timeframe == "M15" and s.entry == pytest.approx(99.68)
+    assert s.expiry == ctx.now + timedelta(hours=3) and any("H1 order block" in x for x in s.technical)
+    assert setups._apa(ctx, "BUY", frames) is None                # H4 POI: no data here
+    assert setups._apa_ltf(ctx, "BUY", frames) is None            # M5 entry: no data here
+    assert "apa_mtf" in strat.DEFAULT_OFF and not needs_m5({"builtins": ["apa_mtf"]})
+    assert strat.CustomStrategy.model_validate(strat.duplicate_builtin("apa_mtf", "copy")).base_params["poi_tf"] == "H1"
