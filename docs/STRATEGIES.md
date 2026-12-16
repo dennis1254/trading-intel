@@ -300,3 +300,20 @@ rule set, so the app pins it down to these rules. Every number below is a settin
 - **Targets, gates and score:** these are the same as every other setup.
 - **Before the CHOCH:** the setup shows as "pending confirmation". It is not published or traded.
 - **Expiry:** 6 hours.
+
+### A.P.A LTF (H1 POI, M5 entry)
+
+Built-in, off by default. This is the lower-timeframe version of A.P.A. It uses the same three steps
+and the same code, one level down:
+
+- **Analysis:** trade only with the higher-timeframe bias. The POI must sit in the discount half of
+  the **H1** range for buys, or the premium half for sells.
+- **Point of interest:** an unmitigated **H1** order block or FVG, with price within 1x H1 ATR of it.
+- **Action:** price taps the zone within the last 36 **M5** candles (3 hours). After the tap, an M5
+  CHOCH prints within the last 12 M5 candles (1 hour).
+- **Entry and stop:** the entry is at the M5 FVG or order block left by the CHOCH move. The stop goes
+  beyond the tap extreme plus 0.1x M5 ATR.
+- **Expiry:** 2 hours.
+
+Both A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
+and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.

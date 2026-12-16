@@ -279,7 +279,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
-                     "news_shock_retest": False, "apa": False}
+                     "news_shock_retest": False, "apa": False, "apa_ltf": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -617,7 +617,7 @@ def test_session_sweep_only_with_the_trend():
 
 
 # ------------------------------------------------- A.P.A (Advanced Price Action)
-def _apa_case(choch=True, zone_mid_high=False, sweep=False):
+def _apa_case(choch=True, zone_mid_high=False, sweep=False, tf="H4", etf="M15"):
     """BUY case: H4 range 99-101 (equilibrium 100), unmitigated H4 bullish OB 99.4-99.6 in discount, M15 left
     the zone, tapped it 10 candles ago (low 99.50), then a bullish M15 CHOCH through 99.7 and an M15 FVG
     99.62-99.68 left by the move. Price now 99.80."""
@@ -648,11 +648,11 @@ def _apa_case(choch=True, zone_mid_high=False, sweep=False):
     m15 = NS(events=events, fvgs=[Zone("bullish_fvg", 99.68, 99.62, n - 6, idx[n - 6].isoformat())], order_blocks=[])
     mtf = MTFResult()
     mtf.bias = "bullish"
-    mtf.structures.update({"H4": h4, "M15": m15})
-    mtf.indicators.update({"H4": {"atr": 0.5}, "M15": {"atr": 0.05}})
+    mtf.structures.update({tf: h4, etf: m15})
+    mtf.indicators.update({tf: {"atr": 0.5}, etf: {"atr": 0.05}})
     ctx = setups.Context(INSTRUMENTS["EURUSD"], mtf, [], 99.8, 0.0001,
                          datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
-    return setups, ctx, {"M15": df}
+    return setups, ctx, {etf: df}
 
 
 def test_apa_poi_tap_then_m15_choch_gives_an_actionable_buy():
@@ -688,3 +688,22 @@ def test_apa_is_a_switched_off_builtin_with_params():
     assert cs.base == "apa" and cs.base_params["poi_tf"] == "H1"
     with pytest.raises(ValidationError):
         strat.CustomStrategy.model_validate({**d, "base_params": {"poi_tf": "M5"}})
+
+
+def test_apa_ltf_uses_an_h1_poi_and_an_m5_choch():
+    setups, ctx, frames = _apa_case(tf="H1", etf="M5")
+    s = setups._apa_ltf(ctx, "BUY", frames)
+    assert s.status == "actionable" and s.entry_timeframe == "M5" and s.entry == pytest.approx(99.68)
+    assert s.stop == pytest.approx(99.50 - 0.005) and s.expiry == ctx.now + timedelta(hours=2)
+    assert any("H1 order block" in x for x in s.technical) and "M5" in s.confirmation
+    assert setups._apa(ctx, "BUY", frames) is None                # the H4/M15 version has no data here
+    assert setups._apa(ctx, "BUY", frames, {"poi_tf": "H1", "entry_tf": "M5"}).entry == s.entry
+
+
+def test_apa_ltf_is_a_switched_off_builtin_that_loads_m5():
+    from app.engine.backtest import needs_m5
+    assert "apa_ltf" in strat.DEFAULT_OFF and "apa_ltf" in BUILDERS
+    assert strat.BASE_PARAMS["apa_ltf"]().model_dump()["entry_tf"] == "M5"
+    assert needs_m5({"builtins": ["apa_ltf"]}) and not needs_m5({"builtins": ["apa"]})
+    d = strat.duplicate_builtin("apa", "APA on M5")
+    assert needs_m5({"custom": [{**d, "base_params": {**d["base_params"], "entry_tf": "M5"}}]})
