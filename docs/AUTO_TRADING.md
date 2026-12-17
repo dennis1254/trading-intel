@@ -33,13 +33,15 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least | 75 |
 | Signal age at most | 20 min |
-| Real market data (never simulated), still pending, has a stop-loss | always |
+| Entry confirmation has printed (the setup is not "pending confirmation") | always |
+| Real market data (never simulated), not yet filled, has a stop-loss | always |
 | Trades per day (WAT day) | 2 |
 | Open trades and working orders at once | 2 |
 | One trade per instrument at a time | always |
 | Daily loss limit (today's closed + open P/L) | 2% of balance |
 | Market entry: price no further past the planned entry than | 0.25 R |
-| Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
+| Market entry: TP1 R:R from the fill price (ask/bid) still at least the setup's minimum | always |
+| Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 2%) |
 | Take-profit placed on the order | TP2 |
 
 ### Trading hours and no-trade times
@@ -60,6 +62,19 @@ The bridge independently refuses an order without a stop-loss, with the stop or 
 wrong side or inside the broker's minimum distance, or whose loss at the stop exceeds
 `MT5_MAX_RISK_PCT` of the balance. If the minimum lot would risk more than allowed, the order is
 refused rather than rounded up.
+
+### Confirmation first
+
+Some setups mark a zone or level before price has reacted there (Trend pullback, Breakout and
+retest, the A.P.A strategies before their CHOCH, and any setup with high-impact news due within two
+hours). Those are published as "needs confirmation" alerts only; auto-trading never places an order
+for them, not even a limit. The hourly scan checks them again, and once the confirmation candle has
+closed it publishes the confirmed setup, which replaces the earlier alert. That one is traded:
+
+- at market, if price is still at the entry area and the R:R from the current price meets the
+  setup's minimum, or
+- as a limit order on a retracement to the entry (zone edge, FVG/order block left by the CHOCH, or
+  the broken level), if price has already moved away.
 
 Limit signals are placed as limit orders (good till cancelled) and cancelled by the platform at
 the signal's expiry. Market signals fill at the current price with up to 20 points of slippage.

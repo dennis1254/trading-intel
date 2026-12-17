@@ -31,6 +31,16 @@ WAT = ZoneInfo("Africa/Lagos")
 NO_SETUP_MESSAGE = "NO VALID TRADE SETUP. WAIT FOR BETTER MARKET CONDITIONS."
 
 
+def _confirmed(sig) -> bool:
+    """A published signal whose setup had its entry confirmation (status actionable)."""
+    return (sig.payload or {}).get("status", "actionable") == "actionable"
+
+
+def _idea(x) -> tuple:
+    """Same instrument, direction and strategy: a later confirmed setup replaces an unconfirmed one."""
+    return (x.symbol, x.direction, x.setup_type)
+
+
 @dataclass
 class InstState:
     inst: Instrument
@@ -342,7 +352,11 @@ class Scanner:
 
             active = [{"symbol": s.symbol, "direction": s.direction} for s in db.scalars(
                 select(Signal).where(Signal.status.in_(["pending", "triggered"]), Signal.simulated.is_(False)))]
-            active_keys = set(db.scalars(select(Signal.dedupe_key).where(Signal.status.in_(["pending", "triggered"]))))
+            open_sigs = list(db.scalars(select(Signal).where(Signal.status.in_(["pending", "triggered"]))))
+            active_keys = {x.dedupe_key for x in open_sigs}
+            # Keys/ideas of signals whose entry confirmation had printed when they were published.
+            confirmed_keys = {x.dedupe_key for x in open_sigs if _confirmed(x)}
+            confirmed_ideas = {_idea(x) for x in open_sigs if _confirmed(x)}
 
             candidates = sorted([(st, s) for st, s in all_setups
                                  if s.rejected_reason is None and s.score >= self.min_score(st.inst)],
@@ -350,8 +364,11 @@ class Scanner:
             for st, s in candidates:
                 if len(published) >= self.s.max_published_per_cycle:
                     break
-                if s.dedupe_key in active_keys:
-                    continue  # same idea already live: no duplicate signal or alert
+                confirmed = s.status == "actionable"
+                if confirmed and s.dedupe_key in confirmed_keys:
+                    continue  # same confirmed idea already live: no duplicate signal or alert
+                if not confirmed and (s.dedupe_key in active_keys or _idea(s) in confirmed_ideas):
+                    continue  # still waiting for confirmation, and already published (or already confirmed)
                 corr = risk_mod.correlation_check({"symbol": s.symbol, "direction": s.direction}, active, cfg)
                 if not corr["ok"]:
                     s.warnings.append(corr["message"])
@@ -362,7 +379,8 @@ class Scanner:
                     plan = None
                 payload = s.to_dict() | {"position": plan.to_dict() if plan else None, "correlation": corr,
                                          "levels": analyses.get(s.symbol, {}).get("levels", [])[:8],
-                                         "provider": st.provider}
+                                         "provider": st.provider,
+                                         "min_rr_required": s.min_rr if s.min_rr is not None else cfg.min_rr}
                 if self.ai is not None and not s.simulated:
                     payload["ai_summary"] = self.ai.summarise_sync(payload)
                 sig = Signal(
@@ -381,6 +399,16 @@ class Scanner:
                 db.flush()
                 active.append({"symbol": s.symbol, "direction": s.direction})
                 active_keys.add(s.dedupe_key)
+                if confirmed:
+                    confirmed_keys.add(s.dedupe_key)
+                    confirmed_ideas.add(_idea(s))
+                    # The same idea published earlier while it still needed confirmation is replaced by this one.
+                    for old in open_sigs:
+                        if old.status == "pending" and not _confirmed(old) and _idea(old) == _idea(s):
+                            old.status, old.closed_at = "expired", now
+                            old.outcome_reason = f"Replaced by the confirmed setup (signal #{sig.id})."
+                            old.events.append(SignalEvent(kind="expired", price=s.current_price,
+                                                          note=old.outcome_reason))
                 if self.notifier and not s.simulated:
                     self.notifier.queue(sig.id, "published")
                 published.append(payload | {"signal_id": sig.id})

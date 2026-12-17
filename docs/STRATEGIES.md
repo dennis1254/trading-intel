@@ -58,6 +58,22 @@ Stop: `swing` (beyond the last swing), `atr` (`multiple`), `zone` (with zone ent
 Backtests load W1, D1, H4, H1 and M15 candles only: conditions on M30 or M5 never pass in a backtest
 (the page warns about this).
 
+## Entry confirmation
+
+A setup that still needs its confirmation is published as a "needs confirmation" alert and is never
+auto-traded. Once the confirmation candle closes, the next scan publishes the confirmed setup and
+expires the alert ("Replaced by the confirmed setup").
+
+- **Trend pullback to demand/supply:** price reaches the H1 zone, then an M15 CHOCH in the trade
+  direction prints (both within the last 8 M15 candles). Entry at market while price is still in the
+  zone, otherwise a limit on the retracement to the zone edge.
+- **Breakout and retest:** an M15 CHOCH in the breakout direction after the H1 BOS, within the last 8
+  M15 candles, while price is back at the broken level. Entry at market.
+- **A.P.A (all three):** the tap and then the CHOCH, as described below.
+- **Any setup with high-impact news due within 2 hours** waits until after the release.
+
+The other built-ins enter only on a closed confirmation candle by construction.
+
 ## Copies of built-in strategies
 
 Click **Duplicate** on a built-in card to save an editable copy under *Your strategies*. The copy
@@ -71,10 +87,11 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 | `sweep_mss` | `choch_within_bars`: M15 CHOCH within this many candles | 16 |
 | | `sweep_window_bars`: sweep within this many candles before the CHOCH | 24 |
 | `zone_pullback` | `max_atr_distance`: price within this many H1 ATRs of the zone | 1.0 |
-| | `confirm_within_bars`: M15 CHOCH within this many candles | 8 |
+| | `confirm_within_bars`: price reaches the zone, then an M15 CHOCH, within this many candles | 8 |
 | | `zone`: `any`, `order_block` or `fvg` | any |
 | `breakout_retest` | `bos_within_bars`: H1 BOS within this many candles | 10 |
 | | `retest_max_atr`: price within this many H1 ATRs beyond the level | 0.6 |
+| | `confirm_within_bars`: M15 CHOCH after the breakout within this many candles | 8 |
 | `h4_trend_choch` | `choch_within_bars`: M15 CHOCH on one of the last N closed candles | 4 |
 | | `clearance_atr`: no tested level within this many H4 ATRs ahead of price | 1.0 |
 | | `min_touches`: turns at a level for it to count as tested | 2 |
@@ -298,7 +315,7 @@ rule set, so the app pins it down to these rules. Every number below is a settin
 - **Stop:** beyond the tap extreme plus the usual buffer. As an option, it can go beyond the far side
   of the H4 zone instead.
 - **Targets, gates and score:** these are the same as every other setup.
-- **Before the CHOCH:** the setup shows as "pending confirmation". It is not published or traded.
+- **Before the CHOCH:** the setup shows as "pending confirmation": an alert only, never auto-traded.
 - **Expiry:** 6 hours.
 
 ### A.P.A LTF (H1 POI, M5 entry)

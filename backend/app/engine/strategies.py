@@ -54,12 +54,13 @@ BUILTIN = {
             "An unmitigated H1 order block or FVG in the bias direction.",
             "Price inside the zone or within 1x H1 ATR of it.",
         ],
-        "entry": "Zone edge (top of demand, bottom of supply) as a limit; at market if price is inside "
-                 "the zone and confirmation has printed.",
+        "entry": "Only after confirmation: at market if price is still inside the zone, otherwise a limit "
+                 "on the retracement to the zone edge (top of demand, bottom of supply).",
         "stop": "Beyond the far side of the zone plus a buffer.",
         "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
-        "confirmation": "An M15 CHOCH in the trade direction inside the zone within the last 8 M15 candles. "
-                        "Without it the setup is 'pending confirmation' and is not published or traded.",
+        "confirmation": "Price reaches the zone and then an M15 CHOCH in the trade direction prints, within the "
+                        "last 8 M15 candles. Without it the setup is 'pending confirmation': shown as an alert, "
+                        "never auto-traded.",
         "invalidation": "H1 close beyond the far side of the zone.",
         "expiry": "12 hours.",
     },
@@ -72,11 +73,13 @@ BUILTIN = {
             "An H1 break of structure (BOS) in the bias direction within the last 10 H1 candles.",
             "Price back at the broken level: between the level and 0.6x H1 ATR beyond it.",
         ],
-        "entry": "Limit at the broken level.",
+        "entry": "Only after confirmation: at market, from wherever price is at the retest (the R:R gates "
+                 "use that price).",
         "stop": "Beyond the swing before the breakout plus a buffer.",
         "targets": "Same as all setups.",
-        "confirmation": "Rejection candle or M15 CHOCH at the level. Until then it stays 'pending "
-                        "confirmation' and is not published or traded.",
+        "confirmation": "An M15 CHOCH in the breakout direction after the breakout, within the last 8 M15 "
+                        "candles, while price is at the level. Until then it stays 'pending confirmation': "
+                        "shown as an alert, never auto-traded.",
         "invalidation": "H1 close back beyond the pre-breakout swing.",
         "expiry": "12 hours.",
     },
@@ -332,8 +335,9 @@ ENGINE_RULES = {
     ],
     "classes": "90+ Excellent, 80-89 High quality, 75-79 Qualified (minimum to publish; crypto 80), "
                "60-74 Moderate (not actionable), below 60 Avoid.",
-    "publishing": "Hourly scan publishes at most 3-5 setups that are actionable, pass every gate and "
-                  "meet the threshold. Otherwise: NO VALID TRADE SETUP.",
+    "publishing": "Hourly scan publishes at most 3-5 setups that pass every gate and meet the threshold. "
+                  "Setups still waiting for confirmation go out as alerts only and are never auto-traded; once "
+                  "confirmation prints, the confirmed setup replaces them. Otherwise: NO VALID TRADE SETUP.",
 }
 
 
@@ -457,6 +461,7 @@ class PullbackParams(BaseModel):
 class BreakoutParams(BaseModel):
     bos_within_bars: int = Field(10, ge=1, le=100, description="H1 BOS within this many candles")
     retest_max_atr: float = Field(0.6, gt=0, le=5, description="price within this many H1 ATRs beyond the level")
+    confirm_within_bars: int = Field(8, ge=1, le=100, description="M15 CHOCH within this many candles")
     model_config = {"extra": "forbid"}
 
 
