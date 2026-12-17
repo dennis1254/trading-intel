@@ -277,8 +277,15 @@ def test_kill_switch(sf):
 def test_settings_validation_and_audit(sf):
     e = ex.Executor(sf, trader(), FakeMD())
     with pytest.raises(Exception):
-        e.update_settings({"risk_pct": 5})
+        e.update_settings({"risk_pct": 25})
     with pytest.raises(Exception):
         e.update_settings({"surprise": 1})
     e.update_settings({"enabled": True, "take_profit": "tp1"})
     assert any(a == "settings" and "take_profit tp2 -> tp1" in m for a, m in logs(sf))
+
+
+def test_risk_pct_allows_up_to_20(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    e.update_settings({"risk_pct": 20})
+    with pytest.raises(Exception):
+        e.update_settings({"risk_pct": 20.5})

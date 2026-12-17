@@ -8,7 +8,7 @@ type S = Record<string, any>;
 
 const FIELDS: { k: string; label: string; help: string; step?: string; opts?: string[] }[] = [
   { k: "min_score", label: "Minimum score", help: "Only signals scoring at least this are executed.", step: "1" },
-  { k: "risk_pct", label: "Risk per trade (%)", help: "Lot size is worked out from this and the stop-loss (max 2).", step: "0.1" },
+  { k: "risk_pct", label: "Risk per trade (%)", help: "Lot size is worked out from this and the stop-loss (max 20).", step: "0.1" },
   { k: "max_trades_per_day", label: "Trades per day", help: "New orders stop after this many (day in WAT).", step: "1" },
   { k: "max_open_trades", label: "Open trades at once", help: "Including unfilled limit orders.", step: "1" },
   { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this.", step: "0.1" },

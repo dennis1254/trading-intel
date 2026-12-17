@@ -36,7 +36,7 @@ WORKING = ("sending", "pending", "open")
 class ExecSettings(BaseModel):
     enabled: bool = False
     min_score: float = Field(75, ge=0, le=100)
-    risk_pct: float = Field(1.0, gt=0, le=2.0)
+    risk_pct: float = Field(1.0, gt=0, le=20.0)
     max_trades_per_day: int = Field(2, ge=1, le=10)
     max_open_trades: int = Field(2, ge=1, le=10)
     daily_loss_pct: float = Field(2.0, gt=0, le=10)

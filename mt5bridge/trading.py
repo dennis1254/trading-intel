@@ -5,7 +5,7 @@ Safeguards enforced here, independent of the backend:
     still work with it off, so positions the platform opened can always be managed or closed.
   * Real-money accounts are refused unless MT5_ALLOW_LIVE=yes is also set.
   * Every new order must carry a stop-loss on the correct side of the entry.
-  * The loss at the stop-loss may not exceed MT5_MAX_RISK_PCT of the balance (default 2%).
+  * The loss at the stop-loss may not exceed MT5_MAX_RISK_PCT of the balance (default 20%).
   * Only positions and orders carrying this bridge's magic number are listed, changed or closed,
     so trades you place by hand in MT5 are never touched.
   * A client_id (kept in the order comment) makes a repeated request return the existing order
@@ -47,7 +47,7 @@ class Trader:
         env = bridge.env
         self.enabled = (env.get("MT5_TRADING") or "").strip().lower() == "on"
         self.allow_live = (env.get("MT5_ALLOW_LIVE") or "").strip().lower() == "yes"
-        self.max_risk_pct = float(env.get("MT5_MAX_RISK_PCT") or 2.0)
+        self.max_risk_pct = float(env.get("MT5_MAX_RISK_PCT") or 20.0)
 
     # ---------------------------------------------------------------- guards
     def _c(self, name: str, default=None):
