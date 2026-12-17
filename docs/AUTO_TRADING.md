@@ -39,7 +39,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | One trade per instrument at a time | always |
 | Daily loss limit (today's closed + open P/L) | 2% of balance |
 | Market entry: price no further past the planned entry than | 0.25 R |
-| Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 2%) |
+| Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
 | Take-profit placed on the order | TP2 |
 
 ### Trading hours and no-trade times

@@ -277,7 +277,7 @@ def test_kill_switch(sf):
 def test_settings_validation_and_audit(sf):
     e = ex.Executor(sf, trader(), FakeMD())
     with pytest.raises(Exception):
-        e.update_settings({"risk_pct": 5})
+        e.update_settings({"risk_pct": 25})
     with pytest.raises(Exception):
         e.update_settings({"surprise": 1})
     e.update_settings({"enabled": True, "take_profit": "tp1"})
@@ -400,3 +400,9 @@ def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
         assert c.get("/api/exec/history", params={"days": 30}).json()["stats"]["closed"] == 3
         u = c.get("/api/exec/history", params={"strategy": "Sweep + MSS", "include_unfilled": True}).json()
         assert u["stats"]["orders"] == 2 and u["stats"]["not_filled"] == 1 and u["stats"]["closed"] == 1
+
+def test_risk_pct_allows_up_to_20(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    e.update_settings({"risk_pct": 20})
+    with pytest.raises(Exception):
+        e.update_settings({"risk_pct": 20.5})

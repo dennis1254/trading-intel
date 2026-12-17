@@ -117,7 +117,7 @@ def test_market_order_sizes_from_risk_and_is_idempotent():
 
 def test_order_safeguards():
     fake = FakeTradeMT5()
-    c = make(fake, MT5_TRADING="on")
+    c = make(fake, MT5_TRADING="on", MT5_MAX_RISK_PCT="2")
     assert c.post("/trade/order", json={**BUY, "sl": 1.1005}).status_code == 422            # wrong side
     assert c.post("/trade/order", json={k: v for k, v in BUY.items() if k != "sl"}).status_code == 422
     big = c.post("/trade/order", json={**BUY, "risk_money": None, "volume": 1.0, "client_id": "s2"})
@@ -157,3 +157,12 @@ def test_closing_works_with_trading_switched_off():
     off = make(fake)
     t = off.get("/trade/positions").json()["positions"][0]["ticket"]
     assert off.post(f"/trade/positions/{t}/close").status_code == 200
+
+
+def test_default_max_risk_is_20_pct():
+    fake = FakeTradeMT5()
+    c = make(fake, MT5_TRADING="on")
+    ok = c.post("/trade/order", json={**BUY, "risk_money": None, "volume": 1.0, "client_id": "d1"})
+    assert ok.status_code == 200 and ok.json()["status"] == "placed"                       # $200 is 4% of 5000
+    big = c.post("/trade/order", json={**BUY, "risk_money": None, "volume": 6.0, "client_id": "d2"})
+    assert big.status_code == 409 and "MT5_MAX_RISK_PCT" in big.json()["detail"]            # $1200 is 24% of 5000
