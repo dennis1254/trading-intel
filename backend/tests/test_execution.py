@@ -360,3 +360,43 @@ def test_trading_hours_validation(sf, bad):
     e = make(sf)
     with pytest.raises(Exception):
         e.update_settings(bad)
+
+def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/h.db")
+    from app.api import main
+    with TestClient(main.app) as c:
+        sf = main.rt.sf
+        rows = [  # strategy, symbol, status, profit, risk, days ago
+            ("Breakout and retest", "EURUSD", "closed", 100.0, 50.0, 1),
+            ("Breakout and retest", "EURUSD", "closed", -50.0, 50.0, 2),
+            ("Breakout and retest", "XAUUSD", "closed", 25.0, 50.0, 3),
+            ("Sweep + MSS", "EURUSD", "closed", -50.0, 50.0, 40),
+            ("Sweep + MSS", "GBPUSD", "rejected", None, None, 1),
+            ("Sweep + MSS", "EURUSD", "open", None, 50.0, 0),       # still open: not history
+        ]
+        for i, (st, sym, status, profit, risk, ago) in enumerate(rows):
+            sid = add_signal(sf, dedupe_key=f"k{i}", symbol=sym, setup_type=st)
+            with sf() as db:
+                when = datetime.now(timezone.utc) - timedelta(days=ago)
+                db.add(AutoTrade(signal_id=sid, client_id=f"c{i}", created_at=when, symbol=sym, direction="BUY",
+                                 kind="market", account="demo", status=status, entry=1.1, stop=1.09,
+                                 risk_money=risk, profit=profit, exit_price=1.11 if status == "closed" else None,
+                                 closed_at=when if status in ("closed", "rejected") else None))
+                db.commit()
+        h = c.get("/api/exec/history").json()
+        assert h["total"] == 4 and h["stats"]["closed"] == 4 and h["stats"]["net_profit"] == 25.0
+        assert h["options"]["strategies"] == ["Breakout and retest", "Sweep + MSS"]
+        assert h["options"]["symbols"] == ["EURUSD", "GBPUSD", "XAUUSD"]
+        by = {g["key"]: g for g in h["by_strategy"]}
+        assert by["Breakout and retest"]["win_rate"] == round(2 / 3, 3) and by["Breakout and retest"]["total_r"] == 1.5
+        assert by["Breakout and retest"]["profit_factor"] == 2.5 and by["Sweep + MSS"]["net_profit"] == -50.0
+        assert {g["key"]: g["closed"] for g in h["by_symbol"]} == {"EURUSD": 3, "XAUUSD": 1}
+
+        f = c.get("/api/exec/history", params={"strategy": "Breakout and retest", "symbol": "eurusd"}).json()
+        assert f["total"] == 2 and {t["strategy"] for t in f["trades"]} == {"Breakout and retest"}
+        assert f["stats"]["net_profit"] == 50.0 and [t["r"] for t in f["trades"]] == [2.0, -1.0]
+
+        assert c.get("/api/exec/history", params={"days": 30}).json()["stats"]["closed"] == 3
+        u = c.get("/api/exec/history", params={"strategy": "Sweep + MSS", "include_unfilled": True}).json()
+        assert u["stats"]["orders"] == 2 and u["stats"]["not_filled"] == 1 and u["stats"]["closed"] == 1

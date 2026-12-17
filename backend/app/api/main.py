@@ -470,6 +470,97 @@ def _exec_trading_hours(cfg, ex) -> dict:
             "schedule": sched}
 
 
+HISTORY_STATUSES = ("closed", "rejected", "cancelled", "expired")
+
+
+def _trade_r(t: dict) -> float | None:
+    """Result of a closed trade in R: profit / money risked, else from prices."""
+    if t["status"] != "closed":
+        return None
+    if t.get("profit") is not None and t.get("risk_money"):
+        return round(t["profit"] / t["risk_money"], 2)
+    if t.get("exit_price") is not None and t["entry"] != t["stop"]:
+        sign = 1 if t["direction"] == "BUY" else -1
+        return round(sign * (t["exit_price"] - t["entry"]) / abs(t["entry"] - t["stop"]), 2)
+    return None
+
+
+def trade_stats(trades: list[dict]) -> dict:
+    """Totals for auto-traded orders: closed trades give the results, refused/expired orders are counted."""
+    closed = [t for t in trades if t["status"] == "closed"]
+    pl = [t["profit"] or 0.0 for t in closed]
+    wins = [x for x in pl if x > 0]
+    losses = [x for x in pl if x < 0]
+    rs = [t["r"] for t in closed if t.get("r") is not None]
+    eq, peak, dd = 0.0, 0.0, 0.0
+    for t in sorted(closed, key=lambda x: x.get("closed_at") or x["created_at"]):
+        eq += t["profit"] or 0.0
+        peak = max(peak, eq)
+        dd = max(dd, peak - eq)
+    return {"orders": len(trades), "closed": len(closed), "not_filled": len(trades) - len(closed),
+            "wins": len(wins), "losses": len(losses),
+            "win_rate": round(len(wins) / len(closed), 3) if closed else None,
+            "net_profit": round(sum(pl), 2), "avg_profit": round(sum(pl) / len(closed), 2) if closed else None,
+            "best": round(max(pl), 2) if pl else None, "worst": round(min(pl), 2) if pl else None,
+            "profit_factor": round(sum(wins) / -sum(losses), 2) if losses else None,
+            "total_r": round(sum(rs), 2) if rs else None, "avg_r": round(sum(rs) / len(rs), 2) if rs else None,
+            "max_drawdown": round(dd, 2)}
+
+
+def _group_stats(trades: list[dict], key) -> list[dict]:
+    g: dict[str, list[dict]] = {}
+    for t in trades:
+        g.setdefault(key(t), []).append(t)
+    rows = [{"key": k, **trade_stats(v)} for k, v in g.items()]
+    return sorted(rows, key=lambda r: (-r["closed"], -r["orders"], r["key"]))
+
+
+@app.get("/api/exec/history")
+def exec_history(strategy: str | None = None, symbol: str | None = None, account: str | None = None,
+                 days: int = Query(0, ge=0, le=3650), include_unfilled: bool = False,
+                 limit: int = Query(500, ge=1, le=5000)):
+    """Auto-traded order history with each trade's strategy, filterable by strategy and pair, with statistics
+    overall, by strategy, by pair and by strategy x pair. Statistics cover every matching trade, not only the
+    rows returned (limit)."""
+    from ..db.models import AutoTrade
+    with rt.sf() as db:
+        q = (select(AutoTrade, Signal.setup_type).outerjoin(Signal, AutoTrade.signal_id == Signal.id)
+             .where(AutoTrade.status.in_(HISTORY_STATUSES)))
+        rows = db.execute(q).all()
+    every = []
+    for t, setup in rows:
+        d = _trade_out(t) | {"strategy": setup or "Unknown (signal deleted)"}
+        d["r"] = _trade_r(d)
+        every.append(d)
+    options = {"strategies": sorted({t["strategy"] for t in every}), "symbols": sorted({t["symbol"] for t in every})}
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+
+    def when(t: dict) -> datetime:
+        w = t["closed_at"] or t["created_at"]
+        return w.replace(tzinfo=timezone.utc) if w.tzinfo is None else w
+
+    def keep(t: dict) -> bool:
+        if strategy and t["strategy"] != strategy:
+            return False
+        if symbol and t["symbol"] != symbol.upper():
+            return False
+        if account and t["account"] != account:
+            return False
+        if not include_unfilled and t["status"] != "closed":
+            return False
+        return not (cutoff and when(t) < cutoff)
+
+    match = sorted((t for t in every if keep(t)), key=when, reverse=True)
+    return {"filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "account": account,
+                        "days": days, "include_unfilled": include_unfilled},
+            "options": options, "stats": trade_stats(match),
+            "by_strategy": _group_stats(match, lambda t: t["strategy"]),
+            "by_symbol": _group_stats(match, lambda t: t["symbol"]),
+            "by_strategy_symbol": _group_stats(match, lambda t: f"{t['strategy']} · {t['symbol']}"),
+            "total": len(match), "trades": match[:limit],
+            "note": "Profit is in your MT5 account currency and includes the broker's costs. R = profit / money risked."}
+
+
 def _exec_symbol_options() -> dict[str, list[str]]:
     """Instruments that can be auto-traded through MT5, by category (exchange futures are alerts only)."""
     from ..instruments import core_instruments
