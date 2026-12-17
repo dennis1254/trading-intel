@@ -452,7 +452,22 @@ async def exec_status():
         bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
-            "symbol_options": _exec_symbol_options()}
+            "symbol_options": _exec_symbol_options(), "trading_hours": _exec_trading_hours(cfg, ex)}
+
+
+def _exec_trading_hours(cfg, ex) -> dict:
+    """Whether new orders are allowed right now, and today's session times in the executor's zone."""
+    from ..engine.sessions import BEST_SESSION_CHOICES, SESSIONS, _window, active_sessions
+    now = datetime.now(timezone.utc)
+    blocked = cfg.time_block(now, ex.tz)
+    sched = []
+    for sd in SESSIONS:
+        s, e = _window(sd, now)
+        sched.append({"session": sd.name, "start": s.astimezone(ex.tz).strftime("%H:%M"),
+                      "end": e.astimezone(ex.tz).strftime("%H:%M")})
+    return {"open": blocked is None, "reason": blocked, "now": now.astimezone(ex.tz).strftime("%a %H:%M"),
+            "tz": str(ex.tz), "active_sessions": active_sessions(now), "session_choices": list(BEST_SESSION_CHOICES),
+            "schedule": sched}
 
 
 def _exec_symbol_options() -> dict[str, list[str]]:
