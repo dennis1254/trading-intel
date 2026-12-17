@@ -76,7 +76,7 @@ const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", entr
 const PARAM_LABEL: Record<string, Record<string, string>> = {
   sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
   zone_pullback: { max_atr_distance: "Price within (× H1 ATR of the zone)", confirm_within_bars: "M15 CHOCH within (candles)", zone: "Zone type" },
-  breakout_retest: { bos_within_bars: "H1 BOS within (candles)", retest_max_atr: "Retest within (× H1 ATR beyond the level)" },
+  breakout_retest: { bos_within_bars: "H1 BOS within (candles)", retest_max_atr: "Retest within (× H1 ATR beyond the level)", confirm_within_bars: "M15 CHOCH within (candles)" },
   h4_trend_choch: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on" },
   h4_choch_quick_tp: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",

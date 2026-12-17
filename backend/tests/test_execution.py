@@ -101,8 +101,12 @@ def add_signal(sf, **kw) -> int:
              direction="BUY", setup_type="t", order_type="market", entry=1.1000, entry_zone_low=1.0995,
              entry_zone_high=1.1005, stop=1.0980, tp1=1.1040, tp2=1.1060, tp3=1.1080, rr=[2, 3, 4], score=80,
              score_breakdown={}, classification="High", entry_timeframe="M15", session="London",
-             expires_at=NOW + timedelta(hours=4), payload={}, simulated=False, status="pending")
+             expires_at=NOW + timedelta(hours=4), payload={}, simulated=False)
     d.update(kw)
+    # Published signals carry their setup's status; a confirmed one is "actionable".
+    d["payload"] = {"status": "actionable", **d["payload"]}
+    # The scanner publishes market signals as triggered (they fill at once) and limit signals as pending.
+    d.setdefault("status", "triggered" if d["order_type"] == "market" else "pending")
     with sf() as db:
         s = Signal(**d)
         db.add(s)
@@ -137,7 +141,9 @@ def test_off_by_default(sf):
     ({"simulated": True}, "simulated"),
     ({"score": 70}, "below the execution minimum"),
     ({"created_at": NOW - timedelta(minutes=45)}, "min old"),
-    ({"status": "invalidated"}, "not pending"),
+    ({"status": "invalidated"}, "not triggered"),
+    ({"status": "pending"}, "not triggered"),        # a market signal is published as triggered
+    ({"payload": {"status": "pending_confirmation"}}, "waiting for its entry confirmation"),
 ])
 def test_signal_safeguards(sf, sig, reason):
     tr = trader()
@@ -400,3 +406,24 @@ def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
         assert c.get("/api/exec/history", params={"days": 30}).json()["stats"]["closed"] == 3
         u = c.get("/api/exec/history", params={"strategy": "Sweep + MSS", "include_unfilled": True}).json()
         assert u["stats"]["orders"] == 2 and u["stats"]["not_filled"] == 1 and u["stats"]["closed"] == 1
+
+
+def test_market_entry_needs_the_minimum_rr_from_the_current_price(sf):
+    # Entry 1.1000, stop 1.0980, TP1 1.1040. Ask 1.1004 is only 0.2R past the entry (drift allowed),
+    # but TP1 from there is 36 / 24 pips = 1:1.5, below the setup's 1:2.
+    tr = trader()
+    e = make(sf, tr, FakeMD(bid=1.1003, ask=1.1004))
+    r = run(e.execute(add_signal(sf, payload={"min_rr_required": 2.0}), NOW))
+    assert "R:R at the current price is 1:1.50" in r["reason"] and tr.fake.calls == []
+    # At the planned price the R:R holds and the order goes out.
+    ok = make(sf, tr, FakeMD())
+    # (Ask 1.1001: 39 / 21 pips = 1:1.86, so this one needs a TP1 a little further away.)
+    r = run(ok.execute(add_signal(sf, dedupe_key="k2", tp1=1.1045, payload={"min_rr_required": 2.0}), NOW))
+    assert r["status"] == "open", r
+
+
+def test_confirmed_limit_signal_is_placed(sf):
+    tr = trader()
+    e = make(sf, tr)
+    r = run(e.execute(add_signal(sf, order_type="limit", entry=1.0995, stop=1.0975), NOW))
+    assert r["status"] == "pending" and tr.fake.calls[0][1]["kind"] == "limit"

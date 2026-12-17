@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
+import pandas as pd
+
 from ..analysis.levels import Level
 from ..analysis.mtf import MTFResult
 from ..instruments import Instrument
@@ -247,18 +249,33 @@ def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = N
     stop = z.bottom - _buffer(ctx, "H1") if direction == "BUY" else z.top + _buffer(ctx, "H1")
     entry = z.top if direction == "BUY" else z.bottom
     inside = z.bottom <= ctx.price <= z.top
+    # Confirmation: an M15 candle reached the zone, then an M15 CHOCH in the trade direction printed
+    # (both within the last `confirm_within_bars` closed M15 candles).
     m15 = ctx.mtf.structures.get("M15")
-    confirmed = bool(m15 and frames.get("M15") is not None and inside and
-                     _recent(m15, "CHOCH", d, len(frames["M15"]), p["confirm_within_bars"]))
+    m15_df = frames.get("M15")
+    confirmed = False
+    if m15 is not None and m15_df is not None and len(m15_df):
+        n = len(m15_df)
+        lo = max(0, n - p["confirm_within_bars"])
+        reached = (m15_df["low"].to_numpy()[lo:] <= z.top) if direction == "BUY" else \
+                  (m15_df["high"].to_numpy()[lo:] >= z.bottom)
+        if reached.any():
+            tap = lo + int(reached.argmax())
+            confirmed = any(e.kind == "CHOCH" and e.direction == d and e.idx >= tap for e in m15.events)
     if inside:
         entry = ctx.price
+    # Confirmed: at market while price is still in (or back at) the zone, otherwise a limit on the
+    # retracement to the zone edge. Unconfirmed: the limit only marks where to look; it is not traded.
+    order = "market" if (confirmed and inside) else "limit"
     return Setup(
         ctx.inst.symbol, direction, "Trend pullback to " + ("demand" if direction == "BUY" else "supply"),
-        "market" if (inside and confirmed) else "limit", "actionable" if confirmed else "pending_confirmation",
+        order, "actionable" if confirmed else "pending_confirmation",
         entry, (z.bottom, z.top), stop, [], [], "H1", ctx.price,
         technical=[f"H1 unmitigated {'order block' if 'ob' in z.kind else 'FVG'} {z.bottom:.5g}-{z.top:.5g} "
                    f"({z.time[:16]} UTC) in the direction of the higher-timeframe trend"],
-        confirmation=("Confirmed: M15 CHOCH inside the zone." if confirmed else
+        confirmation=("Confirmed: price reached the zone and printed an M15 CHOCH. "
+                      + ("Enter now." if inside else "Enter on the retrace to the zone edge; do not chase.")
+                      if confirmed else
                       f"Wait for price to reach the zone and print an M15 {d} CHOCH before entering."),
         invalidation=f"H1 close {'below' if direction == 'BUY' else 'above'} "
                      f"{z.bottom if direction == 'BUY' else z.top:.5g}.",
@@ -268,7 +285,7 @@ def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = N
 
 def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Recent H1 break of structure, price retesting the broken level."""
-    p = {"bos_within_bars": 10, "retest_max_atr": 0.6, **(params or {})}
+    p = {"bos_within_bars": 10, "retest_max_atr": 0.6, "confirm_within_bars": 8, **(params or {})}
     st = ctx.mtf.structures.get("H1")
     df = frames.get("H1")
     if st is None or df is None:
@@ -286,11 +303,30 @@ def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None =
         return None
     ref = prior[-1].price
     stop = ref - _buffer(ctx, "H1") if direction == "BUY" else ref + _buffer(ctx, "H1")
+    # Confirmation: an M15 CHOCH in the breakout direction after the breakout, on one of the last
+    # `confirm_within_bars` closed M15 candles, while price is back at the level (checked above).
+    m15, m15_df = ctx.mtf.structures.get("M15"), frames.get("M15")
+    choch = None
+    if m15 is not None and m15_df is not None:
+        choch = _recent(m15, "CHOCH", d, len(m15_df), p["confirm_within_bars"])
+        if choch is not None and pd.Timestamp(choch.time) <= pd.Timestamp(bos.time):
+            choch = None
+    tech = [f"H1 {d} BOS through {bos.level:.5g} ({bos.time[:16]} UTC); price now retesting it"]
+    if choch is not None:
+        tech.append(f"M15 {d} CHOCH through {choch.level:.5g} ({choch.time[:16]} UTC) at the retest")
+        return Setup(
+            ctx.inst.symbol, direction, "Breakout and retest", "market", "actionable",
+            ctx.price, (min(bos.level, ctx.price), max(bos.level, ctx.price)), stop, [], [], "H1", ctx.price,
+            technical=tech,
+            confirmation=f"Confirmed: M15 {d} CHOCH at the retest of {bos.level:.5g}. Enter at market.",
+            invalidation=f"H1 close back {'below' if direction == 'BUY' else 'above'} {ref:.5g}.",
+            expiry=_expiry(ctx, "H1"),
+        )
     return Setup(
         ctx.inst.symbol, direction, "Breakout and retest", "limit", "pending_confirmation",
         bos.level, (min(bos.level, ctx.price), max(bos.level, ctx.price)), stop, [], [], "H1", ctx.price,
-        technical=[f"H1 {d} BOS through {bos.level:.5g} ({bos.time[:16]} UTC); price now retesting it"],
-        confirmation=f"Wait for a rejection candle / M15 {d} CHOCH at {bos.level:.5g}.",
+        technical=tech,
+        confirmation=f"Wait for an M15 {d} CHOCH at {bos.level:.5g}.",
         invalidation=f"H1 close back {'below' if direction == 'BUY' else 'above'} {ref:.5g}.",
         expiry=_expiry(ctx, "H1"),
     )

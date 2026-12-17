@@ -2,7 +2,8 @@
 
 Off by default. Safeguards, in order of evaluation for a new signal:
   1. Execution switched on in Settings, and the kill switch not engaged.
-  2. Only real, published signals: no simulated data, score >= min_score, still pending,
+  2. Only real, published, confirmed signals: the setup's entry confirmation has printed (a setup
+     still "pending confirmation" is never traded), no simulated data, score >= min_score, not yet filled,
      created within the last `max_signal_age_min` minutes, never executed before.
   3. Demo accounts only, unless live trading has been armed (typed confirmation). The bridge
      separately refuses real-money accounts unless MT5_ALLOW_LIVE=yes is set on the bridge PC.
@@ -12,7 +13,7 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      These rules only stop new orders; open trades keep being managed.
   5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
-     away from the planned entry.
+     away from the planned entry, or if the R:R from the current price is below the setup's minimum.
 Open trades are managed every minute: breakeven at +N R, exit on a confirmed change of
 direction (a CHOCH against the trade on a closed candle of `exit_tf`), cancel unfilled limit
 orders at the signal's expiry. Every step is written to the audit log (exec_log).
@@ -300,7 +301,10 @@ class Executor:
                 return {"signal_id": signal_id, "status": "skipped", "reason": "already executed"}
             data = {c: getattr(sig, c) for c in ("direction", "order_type", "entry", "stop", "tp1", "tp2", "tp3",
                                                  "score", "status", "simulated", "created_at", "expires_at")}
-            data["tp_capped"] = (sig.payload or {}).get("tp_capped")
+            pl = sig.payload or {}
+            data["tp_capped"] = pl.get("tp_capped")
+            data["confirmed"] = pl.get("status") == "actionable"
+            data["min_rr"] = pl.get("min_rr_required", pl.get("min_rr"))
             day = self._day_start(now)
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
@@ -322,8 +326,13 @@ class Executor:
         blocked = cfg.time_block(now, self.tz)
         if blocked:
             return skip(blocked, symbol=sym)
-        if data["status"] != "pending":
-            return skip(f"signal is {data['status']}, not pending", symbol=sym)
+        if not data["confirmed"]:
+            return skip("setup is still waiting for its entry confirmation; auto-trading only takes confirmed "
+                        "setups (a later scan publishes it again once confirmation prints)", symbol=sym)
+        # A market signal is published as "triggered" (it fills at once); a limit signal is "pending" until filled.
+        fresh = "triggered" if data["order_type"] == "market" else "pending"
+        if data["status"] != fresh:
+            return skip(f"signal is {data['status']}, not {fresh}", symbol=sym)
         if data["score"] < cfg.min_score:
             return skip(f"score {data['score']} below the execution minimum {cfg.min_score}", symbol=sym)
         age = now - _utc(data["created_at"])
@@ -370,6 +379,12 @@ class Executor:
                     return skip(f"price already {drift:.2f}R past the planned entry (max {cfg.max_entry_drift_r}R)", symbol=sym)
                 if (px - d["stop"]) * sign <= 0:
                     return skip("price is already beyond the stop-loss", symbol=sym)
+                # TP1 R:R from the price the order will actually fill at, not from the planned entry:
+                # the same minimum the setup had to meet when it was published.
+                rr_now = (d["tp1"] - px) * sign / ((px - d["stop"]) * sign)
+                if d.get("min_rr") and rr_now < d["min_rr"]:
+                    return skip(f"TP1 R:R at the current price is 1:{rr_now:.2f}, below the setup's minimum "
+                                f"1:{d['min_rr']:g}", symbol=sym)
             except Exception as exc:
                 return skip(f"no fresh quote: {exc}", ok=False, symbol=sym)
 
