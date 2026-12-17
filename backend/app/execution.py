@@ -6,8 +6,12 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      created within the last `max_signal_age_min` minutes, never executed before.
   3. Demo accounts only, unless live trading has been armed (typed confirmation). The bridge
      separately refuses real-money accounts unless MT5_ALLOW_LIVE=yes is set on the bridge PC.
-  4. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
-  5. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
+  4. Trading hours: when "only trade in chosen sessions/hours" is on, the time must fall inside a
+     ticked session or a custom trading window; and never inside a blackout (recurring weekly
+     window or one-off date period). Times are in the executor's time zone (WAT by default).
+     These rules only stop new orders; open trades keep being managed.
+  5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
+  6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry.
 Open trades are managed every minute: breakeven at +N R, exit on a confirmed change of
 direction (a CHOCH against the trade on a closed candle of `exit_tf`), cancel unfilled limit
@@ -16,12 +20,13 @@ orders at the signal's expiry. Every step is written to the audit log (exec_log)
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
 import pandas as pd
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 
 from .analysis import structure
@@ -31,6 +36,85 @@ from .instruments import INSTRUMENTS
 log = logging.getLogger(__name__)
 LIVE_CONFIRMATION = "TRADE REAL MONEY"
 WORKING = ("sending", "pending", "open")
+
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _hhmm(v: str) -> time:
+    h, m = v.split(":")
+    return time(int(h), int(m))
+
+
+class TimeWindow(BaseModel):
+    """A weekly window in the executor's time zone. `days` are the days it starts on (Mon=0).
+    end before start = runs past midnight into the next day; end equal to start = the whole day."""
+    start: str = "00:00"
+    end: str = "00:00"
+    days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
+    label: str = Field("", max_length=60)
+    model_config = {"extra": "forbid"}
+
+    @field_validator("start", "end")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        v = str(v).strip()
+        if len(v) == 4 and v[1] == ":":
+            v = "0" + v
+        if not _HHMM.match(v):
+            raise ValueError(f"time must be HH:MM (24-hour), got {v!r}")
+        return v
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[int]) -> list[int]:
+        if any(int(d) not in range(7) for d in v):
+            raise ValueError("days are 0 (Mon) to 6 (Sun)")
+        return sorted({int(d) for d in v})
+
+    def contains(self, local: datetime) -> bool:
+        s, e, t, wd = _hhmm(self.start), _hhmm(self.end), local.time(), local.weekday()
+        if s == e:
+            return wd in self.days
+        if s < e:
+            return wd in self.days and s <= t < e
+        return (wd in self.days and t >= s) or ((wd - 1) % 7 in self.days and t < e)
+
+    def describe(self) -> str:
+        days = "every day" if len(self.days) == 7 else "Mon-Fri" if self.days == [0, 1, 2, 3, 4] \
+            else ", ".join(DAY_NAMES[d] for d in self.days) or "no days"
+        name = f"{self.label} " if self.label else ""
+        return f"{name}({self.start}-{self.end}, {days})".strip()
+
+
+class DatePeriod(BaseModel):
+    """A one-off period, e.g. a holiday or a big news day. start/end are YYYY-MM-DDTHH:MM in the executor's time zone."""
+    start: str
+    end: str
+    label: str = Field("", max_length=60)
+    model_config = {"extra": "forbid"}
+
+    @field_validator("start", "end")
+    @classmethod
+    def _dt(cls, v: str) -> str:
+        v = str(v).strip()[:16]
+        try:
+            return datetime.strptime(v, "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M")
+        except ValueError:
+            raise ValueError(f"date and time must be YYYY-MM-DDTHH:MM, got {v!r}") from None
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.end <= self.start:
+            raise ValueError(f"blackout period {self.label or self.start} ends before it starts")
+        return self
+
+    def contains(self, local: datetime) -> bool:
+        return self.start <= local.strftime("%Y-%m-%dT%H:%M") < self.end
+
+    def describe(self) -> str:
+        return f"{self.label + ' ' if self.label else ''}({self.start.replace('T', ' ')} to {self.end.replace('T', ' ')})".strip()
 
 
 class ExecSettings(BaseModel):
@@ -51,6 +135,13 @@ class ExecSettings(BaseModel):
     # The list is kept when all_symbols is switched back on, so the choice is not lost.
     all_symbols: bool = True
     symbols: list[str] = Field(default_factory=list)
+    # When to trade. session_filter on = only inside a ticked market session or one of trade_windows.
+    # Blackouts (weekly windows and one-off periods) always block new orders, filter on or off.
+    session_filter: bool = False
+    sessions: list[str] = Field(default_factory=list)
+    trade_windows: list[TimeWindow] = Field(default_factory=list, max_length=20)
+    blackouts: list[TimeWindow] = Field(default_factory=list, max_length=20)
+    blackout_periods: list[DatePeriod] = Field(default_factory=list, max_length=50)
     model_config = {"extra": "forbid"}
 
     def model_post_init(self, _):
@@ -61,6 +152,34 @@ class ExecSettings(BaseModel):
             if s in CORE_SYMBOLS and s not in seen:   # MT5 instruments only; unknown names are dropped
                 seen.append(s)
         self.symbols = seen
+
+    @field_validator("sessions")
+    @classmethod
+    def _sessions(cls, v: list[str]) -> list[str]:
+        from .engine.sessions import BEST_SESSION_CHOICES
+        bad = [x for x in v if x not in BEST_SESSION_CHOICES]
+        if bad:
+            raise ValueError(f"unknown session {bad[0]!r}; choose from {', '.join(BEST_SESSION_CHOICES)}")
+        return [x for x in BEST_SESSION_CHOICES if x in v]
+
+    def time_block(self, now: datetime, tz) -> str | None:
+        """Why no new order may be placed at `now`, or None when the time is allowed."""
+        from .engine.sessions import active_sessions
+        local = now.astimezone(tz)
+        stamp = local.strftime("%a %H:%M")
+        for p in self.blackout_periods:
+            if p.contains(local):
+                return f"inside blackout period {p.describe()} at {stamp}"
+        for w in self.blackouts:
+            if w.contains(local):
+                return f"inside blackout {w.describe()} at {stamp}"
+        if self.session_filter:
+            act = set(active_sessions(now))
+            if not (act & set(self.sessions)) and not any(w.contains(local) for w in self.trade_windows):
+                chosen = [*self.sessions, *(w.describe() for w in self.trade_windows)]
+                return (f"{stamp} is outside your trading hours ({'; '.join(chosen)})" if chosen
+                        else "trading hours are on but no session or window is chosen")
+        return None
 
     def symbol_allowed(self, symbol: str) -> bool:
         return self.all_symbols or symbol.upper() in self.symbols
@@ -200,6 +319,9 @@ class Executor:
             return skip("exchange futures signals are alerts only: auto-trading runs through your MT5 broker", symbol=sym)
         if not cfg.symbol_allowed(sym):
             return skip(f"{sym} is not on the list of pairs eligible for auto-trading", symbol=sym)
+        blocked = cfg.time_block(now, self.tz)
+        if blocked:
+            return skip(blocked, symbol=sym)
         if data["status"] != "pending":
             return skip(f"signal is {data['status']}, not pending", symbol=sym)
         if data["score"] < cfg.min_score:

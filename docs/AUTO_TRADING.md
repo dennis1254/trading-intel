@@ -29,6 +29,8 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Check | Default |
 |---|---|
 | Pair is eligible for auto-trading (Settings: *Trade every pair* or *Trade only the pairs ticked below*) | every pair |
+| Inside your trading hours: a ticked session or custom window (only when *Trade only in the sessions or hours below* is on) | any time the market is open |
+| Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least | 75 |
 | Signal age at most | 20 min |
 | Real market data (never simulated), still pending, has a stop-loss | always |
@@ -39,6 +41,20 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Market entry: price no further past the planned entry than | 0.25 R |
 | Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 2%) |
 | Take-profit placed on the order | TP2 |
+
+### Trading hours and no-trade times
+
+Under Settings, **Trading hours** (all times WAT):
+
+- *Trade only in the sessions or hours below* limits new orders to the sessions you tick (Sydney,
+  Asian, London, New York, London/New York overlap; these follow daylight saving) plus any custom
+  windows you add. Ticking nothing with the option on means nothing is auto-traded.
+- **Do not trade (weekly)**: windows such as the Monday open, Friday afternoon or the daily rollover.
+  A window whose end is before its start runs past midnight; the ticked days are the days it starts.
+- **Do not trade (dates)**: one-off periods such as holidays or an NFP/FOMC day.
+
+No-trade times always win over trading windows. They only stop new orders: open trades and pending
+limits keep being managed. A blocked signal is logged in the audit log with the reason.
 
 The bridge independently refuses an order without a stop-loss, with the stop or target on the
 wrong side or inside the broker's minimum distance, or whose loss at the stop exceeds

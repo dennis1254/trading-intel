@@ -299,6 +299,68 @@ def test_all_pairs_keeps_the_saved_selection(sf):
     assert run(e.execute(add_signal(sf), NOW))["status"] == "open"
 
 
+# NOW is Monday 14 Dec 2026, 10:05 UTC = 11:05 WAT: London is open, New York is not.
+def test_session_filter_only_trades_in_ticked_sessions(sf):
+    e = make(sf, session_filter=True, sessions=["New York"])
+    r = run(e.execute(add_signal(sf), NOW))
+    assert r["status"] == "skipped" and "outside your trading hours" in r["reason"]
+    e.update_settings({"sessions": ["London", "New York"]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_custom_trade_window_in_wat(sf):
+    e = make(sf, session_filter=True, sessions=[], trade_windows=[{"start": "12:00", "end": "16:00"}])
+    assert "outside your trading hours" in run(e.execute(add_signal(sf), NOW))["reason"]
+    e.update_settings({"trade_windows": [{"start": "11:00", "end": "12:00", "days": [0]}]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_session_filter_with_nothing_chosen_trades_nothing(sf):
+    e = make(sf, session_filter=True)
+    assert "no session or window is chosen" in run(e.execute(add_signal(sf), NOW))["reason"]
+
+
+def test_weekly_blackout_blocks_even_without_session_filter(sf):
+    e = make(sf, blackouts=[{"start": "11:00", "end": "11:30", "days": [0], "label": "Monday open"}])
+    r = run(e.execute(add_signal(sf), NOW))
+    assert r["status"] == "skipped" and "inside blackout Monday open (11:00-11:30, Mon)" in r["reason"]
+    e.update_settings({"blackouts": [{"start": "11:00", "end": "11:30", "days": [1, 2]}]})   # not Monday
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_blackout_wins_over_trading_window(sf):
+    e = make(sf, session_filter=True, sessions=["London"], blackouts=[{"start": "10:00", "end": "12:00"}])
+    assert "inside blackout" in run(e.execute(add_signal(sf), NOW))["reason"]
+
+
+def test_overnight_window_runs_into_the_next_day():
+    w = ex.TimeWindow(start="22:00", end="02:00", days=[4])           # Friday night
+    tz = ex.ZoneInfo("Africa/Lagos")
+    assert w.contains(datetime(2026, 12, 18, 23, 0, tzinfo=tz))       # Fri 23:00
+    assert w.contains(datetime(2026, 12, 19, 1, 30, tzinfo=tz))       # Sat 01:30
+    assert not w.contains(datetime(2026, 12, 19, 2, 0, tzinfo=tz))
+    assert not w.contains(datetime(2026, 12, 17, 23, 0, tzinfo=tz))   # Thursday
+    assert ex.TimeWindow(start="00:00", end="00:00", days=[0]).contains(datetime(2026, 12, 14, 18, 0, tzinfo=tz))
+
+
+def test_one_off_blackout_period(sf):
+    e = make(sf, blackout_periods=[{"start": "2026-12-14T09:00", "end": "2026-12-14T12:00", "label": "CPI"}])
+    assert "inside blackout period CPI (2026-12-14 09:00 to 2026-12-14 12:00)" in run(e.execute(add_signal(sf), NOW))["reason"]
+    e.update_settings({"blackout_periods": [{"start": "2026-12-15T09:00", "end": "2026-12-15T12:00"}]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+@pytest.mark.parametrize("bad", [
+    {"sessions": ["Tokyo"]},
+    {"blackouts": [{"start": "25:00", "end": "26:00"}]},
+    {"blackouts": [{"start": "10:00", "end": "11:00", "days": [7]}]},
+    {"blackout_periods": [{"start": "2026-12-15T12:00", "end": "2026-12-15T09:00"}]},
+])
+def test_trading_hours_validation(sf, bad):
+    e = make(sf)
+    with pytest.raises(Exception):
+        e.update_settings(bad)
+
 def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/h.db")
