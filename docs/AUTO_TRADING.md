@@ -28,6 +28,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 
 | Check | Default |
 |---|---|
+| Pair is eligible for auto-trading (Settings: *Trade every pair* or *Trade only the pairs ticked below*) | every pair |
 | Score at least | 75 |
 | Signal age at most | 20 min |
 | Real market data (never simulated), still pending, has a stop-loss | always |

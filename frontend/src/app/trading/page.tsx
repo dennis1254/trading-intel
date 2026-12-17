@@ -20,7 +20,47 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "max_entry_drift_r", label: "Max entry drift (R)", help: "Market orders are skipped if price has run this far past the entry.", step: "0.05" },
 ];
 
-function Settings({ s, onSaved, disabled }: { s: S; onSaved: () => void; disabled: boolean }) {
+const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto" };
+
+function flip(list: string[], vs: string[], on: boolean) {
+  return on ? Array.from(new Set([...list, ...vs])) : list.filter((x) => !vs.includes(x));
+}
+
+// Which pairs auto-trading may place orders on. Same layout as the alert routing pair picker.
+function PairPicker({ d, setD, cats }: { d: S; setD: (d: S) => void; cats: Record<string, string[]> }) {
+  const chosen: string[] = d.symbols ?? [];
+  return (
+    <div className="space-y-2">
+      <div className="font-medium">Pairs eligible for auto-trading</div>
+      <div className="flex flex-wrap gap-4">
+        <label className="flex items-center gap-2"><input type="radio" checked={!!d.all_symbols} onChange={() => setD({ ...d, all_symbols: true })} />Trade every pair</label>
+        <label className="flex items-center gap-2"><input type="radio" checked={!d.all_symbols} onChange={() => setD({ ...d, all_symbols: false })} />Trade only the pairs ticked below</label>
+      </div>
+      {!d.all_symbols && (
+        <div className="rounded border border-zinc-800 p-3">
+          <div className="font-medium">Pairs <span className="font-normal text-zinc-500">({chosen.length ? `${chosen.length} chosen` : "none ticked = nothing is auto-traded"})</span></div>
+          {Object.entries(cats).map(([cat, syms]) => {
+            const allOn = syms.every((x) => chosen.includes(x));
+            return (
+              <div key={cat} className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <label className="flex w-40 items-center gap-1 text-zinc-300"><input type="checkbox" checked={allOn}
+                  onChange={(e) => setD({ ...d, symbols: flip(chosen, syms, e.target.checked) })} />{CAT_LABEL[cat] ?? cat}</label>
+                {syms.map((x) => (
+                  <label key={x} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={chosen.includes(x)}
+                    onChange={(e) => setD({ ...d, symbols: flip(chosen, [x], e.target.checked) })} />{x}</label>
+                ))}
+              </div>
+            );
+          })}
+          {!chosen.length && <p className="mt-2 text-xs text-amber-300">No pair is ticked, so no signal will be auto-traded.</p>}
+        </div>
+      )}
+      <p className="text-xs text-zinc-500">Signals on other pairs still appear in the app and still go to Telegram by your alert routing; they are just not traded.</p>
+    </div>
+  );
+}
+
+function Settings({ s, cats, onSaved, disabled }: { s: S; cats: Record<string, string[]>; onSaved: () => void; disabled: boolean }) {
   const [d, setD] = useState<S>(s);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
@@ -42,6 +82,7 @@ function Settings({ s, onSaved, disabled }: { s: S; onSaved: () => void; disable
           <input type="checkbox" checked={!!d.exit_on_choch} onChange={(e) => setD({ ...d, exit_on_choch: e.target.checked })} />
           Exit on a confirmed change of direction</label>
       </div>
+      <PairPicker d={d} setD={setD} cats={cats} />
       {err && <Banner tone="red">{err}</Banner>}
       <div className="flex items-center gap-3">
         <button className="primary" disabled={disabled} onClick={() => save({ ...d, enabled: s.enabled })}>Save settings</button>
@@ -79,7 +120,7 @@ export default function Trading() {
           {live && !st.live_armed && <Banner tone="red">This MT5 login is a real-money account. Orders are blocked until you arm live trading below.</Banner>}
 
           <div className="grid gap-4 md:grid-cols-4">
-            <Stat label="Auto-execution" value={st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off"}
+            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)}
               tone={st.killed ? "text-rose-400" : s.enabled ? "text-emerald-400" : "text-zinc-400"} />
             <Stat label="Account" value={acc ? `${acc.demo ? "Demo" : "LIVE"} · ${acc.server}` : "not connected"} tone={live ? "text-rose-400" : undefined} />
             <Stat label="Balance / equity" value={acc ? `${acc.balance.toFixed(2)} / ${acc.equity.toFixed(2)} ${acc.currency}` : "—"} />
@@ -131,7 +172,7 @@ export default function Trading() {
             )}
           </Card>
 
-          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} onSaved={reload} disabled={!token} />}</Card>
+          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} onSaved={reload} disabled={!token} />}</Card>
 
           <Card title="Closed and refused">
             {!history.length ? <p className="text-sm text-zinc-500">None yet.</p> : (

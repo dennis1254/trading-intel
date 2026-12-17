@@ -451,7 +451,17 @@ async def exec_status():
     else:
         bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
-            "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION}
+            "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
+            "symbol_options": _exec_symbol_options()}
+
+
+def _exec_symbol_options() -> dict[str, list[str]]:
+    """Instruments that can be auto-traded through MT5, by category (exchange futures are alerts only)."""
+    from ..instruments import core_instruments
+    cats: dict[str, list[str]] = {}
+    for inst in core_instruments():
+        cats.setdefault(inst.category.value, []).append(inst.symbol)
+    return cats
 
 
 @app.put("/api/exec/settings", dependencies=[Depends(require_token)])

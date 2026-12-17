@@ -282,3 +282,18 @@ def test_settings_validation_and_audit(sf):
         e.update_settings({"surprise": 1})
     e.update_settings({"enabled": True, "take_profit": "tp1"})
     assert any(a == "settings" and "take_profit tp2 -> tp1" in m for a, m in logs(sf))
+
+
+def test_only_selected_pairs_are_auto_traded(sf):
+    e = make(sf, all_symbols=False, symbols=["gbpusd", "XAUUSD", "NOTAPAIR", "GBPUSD"])
+    assert e.settings().symbols == ["GBPUSD", "XAUUSD"]          # upper-cased, de-duplicated, unknown dropped
+    r = run(e.execute(add_signal(sf), NOW))                      # EURUSD is not on the list
+    assert r["status"] == "skipped" and "not on the list of pairs eligible" in r["reason"]
+    assert run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g"), NOW))["status"] == "open"
+
+
+def test_all_pairs_keeps_the_saved_selection(sf):
+    e = make(sf, all_symbols=False, symbols=["GBPUSD"])
+    e.update_settings({"all_symbols": True})
+    assert e.settings().symbols == ["GBPUSD"]
+    assert run(e.execute(add_signal(sf), NOW))["status"] == "open"
