@@ -47,7 +47,23 @@ class ExecSettings(BaseModel):
     exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
     max_signal_age_min: int = Field(20, ge=1, le=240)
     max_entry_drift_r: float = Field(0.25, ge=0, le=1)
+    # Which pairs may be auto-traded. all_symbols on = every MT5 instrument; off = only those in `symbols`.
+    # The list is kept when all_symbols is switched back on, so the choice is not lost.
+    all_symbols: bool = True
+    symbols: list[str] = Field(default_factory=list)
     model_config = {"extra": "forbid"}
+
+    def model_post_init(self, _):
+        from .instruments import CORE_SYMBOLS
+        seen = []
+        for s in self.symbols:
+            s = str(s).upper()
+            if s in CORE_SYMBOLS and s not in seen:   # MT5 instruments only; unknown names are dropped
+                seen.append(s)
+        self.symbols = seen
+
+    def symbol_allowed(self, symbol: str) -> bool:
+        return self.all_symbols or symbol.upper() in self.symbols
 
 
 class BridgeError(Exception):
@@ -182,6 +198,8 @@ class Executor:
         _inst = INSTRUMENTS.get(sym)
         if _inst is not None and _inst.is_exchange_futures:
             return skip("exchange futures signals are alerts only: auto-trading runs through your MT5 broker", symbol=sym)
+        if not cfg.symbol_allowed(sym):
+            return skip(f"{sym} is not on the list of pairs eligible for auto-trading", symbol=sym)
         if data["status"] != "pending":
             return skip(f"signal is {data['status']}, not pending", symbol=sym)
         if data["score"] < cfg.min_score:
