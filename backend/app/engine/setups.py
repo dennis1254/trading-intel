@@ -69,6 +69,7 @@ class Setup:
     close_by: datetime | None = None  # close before the end of the trading day (trade rules)
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
+    from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
 
     @property
     def dedupe_key(self) -> str:
@@ -220,6 +221,7 @@ def _sweep_mss(ctx: Context, direction: str, frames, params: dict | None = None)
         confirmation="Confirmed: sweep + CHOCH printed. Enter on the retrace into the zone; do not chase.",
         invalidation=f"M15 close {'below' if direction == 'BUY' else 'above'} {extreme:.5g} (sweep extreme).",
         expiry=_expiry(ctx, "M15"),
+        from_sweep=True,
     )
 
 
@@ -324,7 +326,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     b["structure"] = st_pts
 
     sr = 6.0  # every setup type is anchored on a detected zone/level by construction
-    if s.setup_type == "Liquidity sweep + market structure shift":
+    if s.from_sweep:
         sr += 4
     else:
         sweep = ctx.mtf.structures.get("H1")
@@ -854,6 +856,156 @@ def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None
 
 
 BUILDERS["news_shock_retest"] = _news_shock_retest
+
+
+# ------------------------------------------------- A.P.A (Advanced Price Action)
+_TF_DELTA = {"M5": timedelta(minutes=5), "M15": timedelta(minutes=15), "M30": timedelta(minutes=30),
+             "H1": timedelta(hours=1), "H4": timedelta(hours=4), "D1": timedelta(days=1)}
+
+
+def _apa(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """A.P.A, Advanced Price Action: Analysis -> Point of interest -> Action.
+
+    Analysis: trade only with the higher-timeframe bias, and buy only in the discount half (sell only in
+    the premium half) of the POI timeframe's current dealing range (last swing high to last swing low).
+    Point of interest: an unmitigated order block or FVG on the POI timeframe (H4 by default) in the bias
+    direction, which price left and has now come back into.
+    Action: after the tap, a lower-timeframe (M15) change of character in the trade direction. Enter on the
+    M15 FVG / order block left by that move (or the broken M15 level), stop beyond the tap extreme."""
+    p = {"poi_tf": "H4", "entry_tf": "M15", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
+         "tap_within_bars": 24, "choch_within_bars": 12, "require_sweep": False, "stop_at": "tap", **(params or {})}
+    return _apa_core(ctx, direction, frames, p, "A.P.A (Advanced Price Action)", 6)
+
+
+def _apa_ltf(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """A.P.A on lower timeframes: the same three steps with the point of interest on H1 and the
+    entry on an M5 change of character. Faster setups, tighter stops, shorter expiry."""
+    p = {"poi_tf": "H1", "entry_tf": "M5", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
+         "tap_within_bars": 36, "choch_within_bars": 12, "require_sweep": False, "stop_at": "tap", **(params or {})}
+    return _apa_core(ctx, direction, frames, p, "A.P.A LTF (H1 POI, M5 entry)", 2)
+
+
+def _apa_mtf(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """A.P.A with an H1 point of interest and an M15 entry: between the H4/M15 original and the H1/M5 LTF."""
+    p = {"poi_tf": "H1", "entry_tf": "M15", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
+         "tap_within_bars": 16, "choch_within_bars": 8, "require_sweep": False, "stop_at": "tap", **(params or {})}
+    return _apa_core(ctx, direction, frames, p, "A.P.A MTF (H1 POI, M15 entry)", 3)
+
+
+def _apa_core(ctx: Context, direction: str, frames, p: dict, label: str, expiry_h: float) -> Setup | None:
+    import pandas as pd
+    tf, etf = p["poi_tf"], p["entry_tf"]
+    htf = ctx.mtf.structures.get(tf)
+    m15 = ctx.mtf.structures.get(etf)
+    df = frames.get(etf)
+    atr = ctx.mtf.indicators.get(tf, {}).get("atr")
+    if htf is None or m15 is None or df is None or not len(df) or not atr:
+        return None
+    d = "bullish" if direction == "BUY" else "bearish"
+    sign = 1 if direction == "BUY" else -1
+    pool = ((htf.order_blocks if p["zone"] in ("any", "order_block") else [])
+            + (htf.fvgs if p["zone"] in ("any", "fvg") else []))
+    zones = [z for z in pool if not z.mitigated and z.kind.startswith(d)]
+    # Near enough to matter: price inside the zone or within max_atr_distance of its near edge.
+    if sign > 0:
+        zones = [z for z in zones if z.bottom <= ctx.price and ctx.price - z.top <= p["max_atr_distance"] * atr]
+    else:
+        zones = [z for z in zones if z.top >= ctx.price and z.bottom - ctx.price <= p["max_atr_distance"] * atr]
+    range_note = None
+    if p["discount_only"]:
+        highs = [s for s in htf.swings if s.kind == "high"]
+        lows = [s for s in htf.swings if s.kind == "low"]
+        if not highs or not lows or highs[-1].price <= lows[-1].price:
+            return None
+        hi, lo = highs[-1].price, lows[-1].price
+        eq = (hi + lo) / 2
+        zones = [z for z in zones if (z.mid <= eq if sign > 0 else z.mid >= eq)]
+        range_note = (f"{tf} dealing range {lo:.5g}-{hi:.5g}: POI in the "
+                      f"{'discount' if sign > 0 else 'premium'} half (equilibrium {eq:.5g})")
+    if not zones:
+        return None
+    zones.sort(key=lambda z: abs(ctx.price - (z.top if sign > 0 else z.bottom)))
+
+    lows, highs = df["low"].to_numpy(), df["high"].to_numpy()
+    n = len(df)
+    buf = _buffer(ctx, etf)
+    pending = None
+    for z in zones:
+        edge, far = (z.top, z.bottom) if sign > 0 else (z.bottom, z.top)
+        zone_txt = f"{tf} {'order block' if 'ob' in z.kind else 'FVG'} {z.bottom:.5g}-{z.top:.5g} ({z.time[:16]} UTC)"
+        # The tap (on the entry timeframe) must come after price has left the zone (the move that created it is not a tap).
+        start = pd.Timestamp(z.time) + 2 * _TF_DELTA.get(tf, timedelta(hours=4))
+        pos0 = int(df.index.searchsorted(start))
+        left, tap = False, None
+        for i in range(pos0, n):
+            away = lows[i] > edge if sign > 0 else highs[i] < edge
+            if away:
+                left = True
+            elif left and i >= n - p["tap_within_bars"]:
+                tap = i
+                break
+        lines = [f"Analysis: higher-timeframe bias {ctx.mtf.bias}"] + ([range_note] if range_note else [])
+        lines.append(f"POI: unmitigated {zone_txt} in the bias direction")
+        choch = sweep = None
+        if tap is not None:
+            choch = next((e for e in reversed(m15.events) if e.kind == "CHOCH" and e.direction == d
+                          and e.idx >= tap and e.idx >= n - p["choch_within_bars"]), None)
+        if choch is not None and p["require_sweep"]:
+            sweep = next((e for e in reversed(m15.events) if e.kind == "SWEEP" and e.direction == d
+                          and tap - 4 <= e.idx <= choch.idx), None)
+            if sweep is None:
+                choch = None
+        if choch is None:
+            if pending is None:
+                lines.append("Action: " + (f"POI tapped at {df.index[tap].isoformat()[:16]} UTC; waiting for an "
+                                           f"{etf} {d} CHOCH" if tap is not None else "waiting for price to tap the POI"))
+                pending = Setup(
+                    ctx.inst.symbol, direction, label, "limit", "pending_confirmation",
+                    edge, (z.bottom, z.top), far - sign * buf, [], [], etf, ctx.price,
+                    technical=lines,
+                    confirmation=f"Wait for price to tap the {tf} POI and print an {etf} {d} CHOCH"
+                                 + (" after a liquidity sweep" if p["require_sweep"] else "") + " before entering.",
+                    invalidation=f"{tf} close {'below' if sign > 0 else 'above'} {far:.5g} (POI fails).",
+                    expiry=ctx.now + timedelta(hours=expiry_h),
+                )
+            continue
+        extreme = float(lows[tap:].min()) if sign > 0 else float(highs[tap:].max())
+        ref = extreme if p["stop_at"] == "tap" else far
+        stop = ref - sign * buf
+        ezones = [x for x in m15.fvgs + m15.order_blocks if not x.mitigated and x.idx >= tap and x.kind.startswith(d)]
+        if ezones:
+            ez = max(ezones, key=lambda x: x.idx)
+            ezone = (ez.bottom, ez.top)
+            src = f"{etf} {'FVG' if 'fvg' in ez.kind else 'order block'} left by the CHOCH move"
+        else:
+            ezone = (choch.level, choch.level)
+            src = f"retest of the broken {etf} structure level"
+        entry = ezone[1] if sign > 0 else ezone[0]
+        order = "limit"
+        if (ctx.price - entry) * sign <= 0:          # price already back at (or better than) the entry
+            entry, order = ctx.price, "market"
+        if (entry - stop) * sign <= 0:
+            continue
+        lines.append(f"Action: POI tapped at {df.index[tap].isoformat()[:16]} UTC, then {etf} {d} CHOCH through "
+                     f"{choch.level:.5g} ({choch.time[:16]} UTC)")
+        if sweep is not None:
+            lines.append(f"{etf} {sweep.detail} at {sweep.level:.5g} before the CHOCH")
+        lines.append(f"Entry at {src}")
+        return Setup(
+            ctx.inst.symbol, direction, label, order, "actionable",
+            entry, ezone, stop, [], [], etf, ctx.price,
+            technical=lines,
+            confirmation=f"Confirmed: price reacted from the POI with an {etf} CHOCH. Enter on the retrace; do not chase.",
+            invalidation=f"{etf} close {'below' if sign > 0 else 'above'} {ref:.5g} "
+                         f"({'the tap extreme' if p['stop_at'] == 'tap' else 'the far side of the POI'}).",
+            expiry=ctx.now + timedelta(hours=expiry_h),
+        )
+    return pending
+
+
+BUILDERS["apa"] = _apa
+BUILDERS["apa_ltf"] = _apa_ltf
+BUILDERS["apa_mtf"] = _apa_mtf
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 

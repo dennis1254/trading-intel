@@ -284,6 +284,123 @@ def test_settings_validation_and_audit(sf):
     assert any(a == "settings" and "take_profit tp2 -> tp1" in m for a, m in logs(sf))
 
 
+def test_only_selected_pairs_are_auto_traded(sf):
+    e = make(sf, all_symbols=False, symbols=["gbpusd", "XAUUSD", "NOTAPAIR", "GBPUSD"])
+    assert e.settings().symbols == ["GBPUSD", "XAUUSD"]          # upper-cased, de-duplicated, unknown dropped
+    r = run(e.execute(add_signal(sf), NOW))                      # EURUSD is not on the list
+    assert r["status"] == "skipped" and "not on the list of pairs eligible" in r["reason"]
+    assert run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g"), NOW))["status"] == "open"
+
+
+def test_all_pairs_keeps_the_saved_selection(sf):
+    e = make(sf, all_symbols=False, symbols=["GBPUSD"])
+    e.update_settings({"all_symbols": True})
+    assert e.settings().symbols == ["GBPUSD"]
+    assert run(e.execute(add_signal(sf), NOW))["status"] == "open"
+
+
+# NOW is Monday 14 Dec 2026, 10:05 UTC = 11:05 WAT: London is open, New York is not.
+def test_session_filter_only_trades_in_ticked_sessions(sf):
+    e = make(sf, session_filter=True, sessions=["New York"])
+    r = run(e.execute(add_signal(sf), NOW))
+    assert r["status"] == "skipped" and "outside your trading hours" in r["reason"]
+    e.update_settings({"sessions": ["London", "New York"]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_custom_trade_window_in_wat(sf):
+    e = make(sf, session_filter=True, sessions=[], trade_windows=[{"start": "12:00", "end": "16:00"}])
+    assert "outside your trading hours" in run(e.execute(add_signal(sf), NOW))["reason"]
+    e.update_settings({"trade_windows": [{"start": "11:00", "end": "12:00", "days": [0]}]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_session_filter_with_nothing_chosen_trades_nothing(sf):
+    e = make(sf, session_filter=True)
+    assert "no session or window is chosen" in run(e.execute(add_signal(sf), NOW))["reason"]
+
+
+def test_weekly_blackout_blocks_even_without_session_filter(sf):
+    e = make(sf, blackouts=[{"start": "11:00", "end": "11:30", "days": [0], "label": "Monday open"}])
+    r = run(e.execute(add_signal(sf), NOW))
+    assert r["status"] == "skipped" and "inside blackout Monday open (11:00-11:30, Mon)" in r["reason"]
+    e.update_settings({"blackouts": [{"start": "11:00", "end": "11:30", "days": [1, 2]}]})   # not Monday
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+def test_blackout_wins_over_trading_window(sf):
+    e = make(sf, session_filter=True, sessions=["London"], blackouts=[{"start": "10:00", "end": "12:00"}])
+    assert "inside blackout" in run(e.execute(add_signal(sf), NOW))["reason"]
+
+
+def test_overnight_window_runs_into_the_next_day():
+    w = ex.TimeWindow(start="22:00", end="02:00", days=[4])           # Friday night
+    tz = ex.ZoneInfo("Africa/Lagos")
+    assert w.contains(datetime(2026, 12, 18, 23, 0, tzinfo=tz))       # Fri 23:00
+    assert w.contains(datetime(2026, 12, 19, 1, 30, tzinfo=tz))       # Sat 01:30
+    assert not w.contains(datetime(2026, 12, 19, 2, 0, tzinfo=tz))
+    assert not w.contains(datetime(2026, 12, 17, 23, 0, tzinfo=tz))   # Thursday
+    assert ex.TimeWindow(start="00:00", end="00:00", days=[0]).contains(datetime(2026, 12, 14, 18, 0, tzinfo=tz))
+
+
+def test_one_off_blackout_period(sf):
+    e = make(sf, blackout_periods=[{"start": "2026-12-14T09:00", "end": "2026-12-14T12:00", "label": "CPI"}])
+    assert "inside blackout period CPI (2026-12-14 09:00 to 2026-12-14 12:00)" in run(e.execute(add_signal(sf), NOW))["reason"]
+    e.update_settings({"blackout_periods": [{"start": "2026-12-15T09:00", "end": "2026-12-15T12:00"}]})
+    assert run(e.execute(add_signal(sf, dedupe_key="b"), NOW))["status"] == "open"
+
+
+@pytest.mark.parametrize("bad", [
+    {"sessions": ["Tokyo"]},
+    {"blackouts": [{"start": "25:00", "end": "26:00"}]},
+    {"blackouts": [{"start": "10:00", "end": "11:00", "days": [7]}]},
+    {"blackout_periods": [{"start": "2026-12-15T12:00", "end": "2026-12-15T09:00"}]},
+])
+def test_trading_hours_validation(sf, bad):
+    e = make(sf)
+    with pytest.raises(Exception):
+        e.update_settings(bad)
+
+def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/h.db")
+    from app.api import main
+    with TestClient(main.app) as c:
+        sf = main.rt.sf
+        rows = [  # strategy, symbol, status, profit, risk, days ago
+            ("Breakout and retest", "EURUSD", "closed", 100.0, 50.0, 1),
+            ("Breakout and retest", "EURUSD", "closed", -50.0, 50.0, 2),
+            ("Breakout and retest", "XAUUSD", "closed", 25.0, 50.0, 3),
+            ("Sweep + MSS", "EURUSD", "closed", -50.0, 50.0, 40),
+            ("Sweep + MSS", "GBPUSD", "rejected", None, None, 1),
+            ("Sweep + MSS", "EURUSD", "open", None, 50.0, 0),       # still open: not history
+        ]
+        for i, (st, sym, status, profit, risk, ago) in enumerate(rows):
+            sid = add_signal(sf, dedupe_key=f"k{i}", symbol=sym, setup_type=st)
+            with sf() as db:
+                when = datetime.now(timezone.utc) - timedelta(days=ago)
+                db.add(AutoTrade(signal_id=sid, client_id=f"c{i}", created_at=when, symbol=sym, direction="BUY",
+                                 kind="market", account="demo", status=status, entry=1.1, stop=1.09,
+                                 risk_money=risk, profit=profit, exit_price=1.11 if status == "closed" else None,
+                                 closed_at=when if status in ("closed", "rejected") else None))
+                db.commit()
+        h = c.get("/api/exec/history").json()
+        assert h["total"] == 4 and h["stats"]["closed"] == 4 and h["stats"]["net_profit"] == 25.0
+        assert h["options"]["strategies"] == ["Breakout and retest", "Sweep + MSS"]
+        assert h["options"]["symbols"] == ["EURUSD", "GBPUSD", "XAUUSD"]
+        by = {g["key"]: g for g in h["by_strategy"]}
+        assert by["Breakout and retest"]["win_rate"] == round(2 / 3, 3) and by["Breakout and retest"]["total_r"] == 1.5
+        assert by["Breakout and retest"]["profit_factor"] == 2.5 and by["Sweep + MSS"]["net_profit"] == -50.0
+        assert {g["key"]: g["closed"] for g in h["by_symbol"]} == {"EURUSD": 3, "XAUUSD": 1}
+
+        f = c.get("/api/exec/history", params={"strategy": "Breakout and retest", "symbol": "eurusd"}).json()
+        assert f["total"] == 2 and {t["strategy"] for t in f["trades"]} == {"Breakout and retest"}
+        assert f["stats"]["net_profit"] == 50.0 and [t["r"] for t in f["trades"]] == [2.0, -1.0]
+
+        assert c.get("/api/exec/history", params={"days": 30}).json()["stats"]["closed"] == 3
+        u = c.get("/api/exec/history", params={"strategy": "Sweep + MSS", "include_unfilled": True}).json()
+        assert u["stats"]["orders"] == 2 and u["stats"]["not_filled"] == 1 and u["stats"]["closed"] == 1
+
 def test_risk_pct_allows_up_to_20(sf):
     e = ex.Executor(sf, trader(), FakeMD())
     e.update_settings({"risk_pct": 20})

@@ -277,3 +277,51 @@ closed H1 candles. All of its inputs are settings on a copy.
   not the indicator's flat 0.05x ATR.
 - **Auto-trading:** places a single take-profit, so it cannot split 50/50. It uses the target set in
   the auto-trading settings (TP2 by default).
+
+### A.P.A (Advanced Price Action)
+
+Built-in, off by default. A.P.A is the three-step method taught in retail "Advanced Price Action"
+courses: **A**nalysis, **P**oint of interest, **A**ction. The method is a framework, not one fixed
+rule set, so the app pins it down to these rules. Every number below is a setting on a copy.
+
+- **Analysis:** trade only with the higher-timeframe bias. Buy only in the discount half of the H4
+  dealing range (from the last H4 swing low to the last H4 swing high), and sell only in the premium
+  half. You can turn the discount/premium filter off.
+- **Point of interest (POI):** an unmitigated H4 order block or FVG in the bias direction, with price
+  inside it or within 1x H4 ATR of it. The POI timeframe can be H1, H4 or D1, and the zone type can be
+  order blocks only, FVGs only, or either.
+- **Action:** price left the zone and came back into it (a tap) within the last 24 M15 candles. After
+  the tap, an M15 CHOCH in the trade direction printed within the last 12 M15 candles. You can also
+  require an M15 liquidity sweep before the CHOCH.
+- **Entry:** a limit at the newest unmitigated M15 FVG or order block left by the CHOCH move. If there
+  is none, the limit goes at the broken M15 level. The entry is at market if price is already back there.
+- **Stop:** beyond the tap extreme plus the usual buffer. As an option, it can go beyond the far side
+  of the H4 zone instead.
+- **Targets, gates and score:** these are the same as every other setup.
+- **Before the CHOCH:** the setup shows as "pending confirmation". It is not published or traded.
+- **Expiry:** 6 hours.
+
+### A.P.A LTF (H1 POI, M5 entry)
+
+Built-in, off by default. This is the lower-timeframe version of A.P.A. It uses the same three steps
+and the same code, one level down:
+
+- **Analysis:** trade only with the higher-timeframe bias. The POI must sit in the discount half of
+  the **H1** range for buys, or the premium half for sells.
+- **Point of interest:** an unmitigated **H1** order block or FVG, with price within 1x H1 ATR of it.
+- **Action:** price taps the zone within the last 36 **M5** candles (3 hours). After the tap, an M5
+  CHOCH prints within the last 12 M5 candles (1 hour).
+- **Entry and stop:** the entry is at the M5 FVG or order block left by the CHOCH move. The stop goes
+  beyond the tap extreme plus 0.1x M5 ATR.
+- **Expiry:** 2 hours.
+
+### A.P.A MTF (H1 POI, M15 entry)
+
+Built-in, off by default. This version sits between the two above. The zone is on **H1**, as in the
+LTF version, but the tap and the CHOCH are on **M15**. Price taps the zone within the last 16 M15
+candles (4 hours), and then an M15 CHOCH prints within the last 8 candles (2 hours). Entry is at the
+M15 FVG or order block left by that move, the stop goes beyond the tap, and the setup expires after
+3 hours. Backtests do not need M5 data for it.
+
+All three A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
+and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
+import TradeHistory from "@/components/TradeHistory";
 
 type S = Record<string, any>;
 
@@ -20,7 +21,141 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "max_entry_drift_r", label: "Max entry drift (R)", help: "Market orders are skipped if price has run this far past the entry.", step: "0.05" },
 ];
 
-function Settings({ s, onSaved, disabled }: { s: S; onSaved: () => void; disabled: boolean }) {
+const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto" };
+
+function flip(list: string[], vs: string[], on: boolean) {
+  return on ? Array.from(new Set([...list, ...vs])) : list.filter((x) => !vs.includes(x));
+}
+
+// Which pairs auto-trading may place orders on. Same layout as the alert routing pair picker.
+function PairPicker({ d, setD, cats }: { d: S; setD: (d: S) => void; cats: Record<string, string[]> }) {
+  const chosen: string[] = d.symbols ?? [];
+  return (
+    <div className="space-y-2">
+      <div className="font-medium">Pairs eligible for auto-trading</div>
+      <div className="flex flex-wrap gap-4">
+        <label className="flex items-center gap-2"><input type="radio" checked={!!d.all_symbols} onChange={() => setD({ ...d, all_symbols: true })} />Trade every pair</label>
+        <label className="flex items-center gap-2"><input type="radio" checked={!d.all_symbols} onChange={() => setD({ ...d, all_symbols: false })} />Trade only the pairs ticked below</label>
+      </div>
+      {!d.all_symbols && (
+        <div className="rounded border border-zinc-800 p-3">
+          <div className="font-medium">Pairs <span className="font-normal text-zinc-500">({chosen.length ? `${chosen.length} chosen` : "none ticked = nothing is auto-traded"})</span></div>
+          {Object.entries(cats).map(([cat, syms]) => {
+            const allOn = syms.every((x) => chosen.includes(x));
+            return (
+              <div key={cat} className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <label className="flex w-40 items-center gap-1 text-zinc-300"><input type="checkbox" checked={allOn}
+                  onChange={(e) => setD({ ...d, symbols: flip(chosen, syms, e.target.checked) })} />{CAT_LABEL[cat] ?? cat}</label>
+                {syms.map((x) => (
+                  <label key={x} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={chosen.includes(x)}
+                    onChange={(e) => setD({ ...d, symbols: flip(chosen, [x], e.target.checked) })} />{x}</label>
+                ))}
+              </div>
+            );
+          })}
+          {!chosen.length && <p className="mt-2 text-xs text-amber-300">No pair is ticked, so no signal will be auto-traded.</p>}
+        </div>
+      )}
+      <p className="text-xs text-zinc-500">Signals on other pairs still appear in the app and still go to Telegram by your alert routing; they are just not traded.</p>
+    </div>
+  );
+}
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+type Win = { start: string; end: string; days: number[]; label: string };
+type Period = { start: string; end: string; label: string };
+
+// A list of weekly time windows (WAT): from, to, which days, optional name.
+function WindowList({ items, onChange, add, empty }: { items: Win[]; onChange: (w: Win[]) => void; add: string; empty: string }) {
+  const set = (i: number, patch: Partial<Win>) => onChange(items.map((w, j) => (j === i ? { ...w, ...patch } : w)));
+  return (
+    <div className="space-y-2">
+      {!items.length && <p className="text-xs text-zinc-500">{empty}</p>}
+      {items.map((w, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2">
+          <input className="w-36" placeholder="Name (optional)" value={w.label} onChange={(e) => set(i, { label: e.target.value })} />
+          <input type="time" value={w.start} onChange={(e) => set(i, { start: e.target.value })} />
+          <span className="text-zinc-500">to</span>
+          <input type="time" value={w.end} onChange={(e) => set(i, { end: e.target.value })} />
+          {DAYS.map((name, d) => (
+            <label key={d} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={w.days.includes(d)}
+              onChange={(e) => set(i, { days: e.target.checked ? [...w.days, d].sort() : w.days.filter((x) => x !== d) })} />{name}</label>
+          ))}
+          <button className="secondary !px-2 !py-0.5 text-xs" onClick={() => onChange(items.filter((_, j) => j !== i))}>Remove</button>
+          {w.start > w.end && <span className="text-xs text-zinc-500">runs past midnight</span>}
+          {w.start === w.end && <span className="text-xs text-zinc-500">whole day</span>}
+        </div>
+      ))}
+      <button className="secondary text-xs" onClick={() => onChange([...items, { start: "08:00", end: "12:00", days: [0, 1, 2, 3, 4], label: "" }])}>{add}</button>
+    </div>
+  );
+}
+
+// When auto-trading may open new trades: chosen sessions / custom hours, and blackouts.
+function TradingHours({ d, setD, hours }: { d: S; setD: (d: S) => void; hours: any }) {
+  const chosen: string[] = d.sessions ?? [];
+  const sched: Record<string, string> = Object.fromEntries((hours?.schedule ?? []).map((r: any) => [r.session, `${r.start}-${r.end}`]));
+  const lon = hours?.schedule?.find((r: any) => r.session === "London"), ny = hours?.schedule?.find((r: any) => r.session === "New York");
+  if (lon && ny) sched["London/New York overlap"] = `${ny.start}-${lon.end}`;
+  const periods: Period[] = d.blackout_periods ?? [];
+  const setP = (i: number, patch: Partial<Period>) => setD({ ...d, blackout_periods: periods.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="font-medium">Trading hours <span className="font-normal text-zinc-500">(times in WAT; new orders only, open trades are always managed)</span></div>
+        <div className="mt-1 flex flex-wrap gap-4">
+          <label className="flex items-center gap-2"><input type="radio" checked={!d.session_filter} onChange={() => setD({ ...d, session_filter: false })} />Trade at any time the market is open</label>
+          <label className="flex items-center gap-2"><input type="radio" checked={!!d.session_filter} onChange={() => setD({ ...d, session_filter: true })} />Trade only in the sessions or hours below</label>
+        </div>
+      </div>
+      {d.session_filter && (
+        <div className="space-y-3 rounded border border-zinc-800 p-3">
+          <div>
+            <div className="text-zinc-300">Sessions <span className="text-xs text-zinc-500">(follow daylight saving; today&apos;s times shown)</span></div>
+            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+              {(hours?.session_choices ?? []).map((x: string) => (
+                <label key={x} className="flex items-center gap-1"><input type="checkbox" checked={chosen.includes(x)}
+                  onChange={(e) => setD({ ...d, sessions: flip(chosen, [x], e.target.checked) })} />{x}
+                  {sched[x] && <span className="text-xs text-zinc-500">{sched[x]}</span>}</label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="text-zinc-300">Custom trading windows <span className="text-xs text-zinc-500">(also allowed, on top of the sessions ticked)</span></div>
+            <WindowList items={d.trade_windows ?? []} onChange={(w) => setD({ ...d, trade_windows: w })} add="Add a trading window" empty="None." />
+          </div>
+          {!chosen.length && !(d.trade_windows ?? []).length && <p className="text-xs text-amber-300">No session or window is chosen, so nothing will be auto-traded.</p>}
+        </div>
+      )}
+      <div className="space-y-3 rounded border border-zinc-800 p-3">
+        <div>
+          <div className="text-zinc-300">Do not trade (weekly) <span className="text-xs text-zinc-500">e.g. Monday open, Friday afternoon, the daily rollover</span></div>
+          <WindowList items={d.blackouts ?? []} onChange={(w) => setD({ ...d, blackouts: w })} add="Add a no-trade time" empty="None." />
+        </div>
+        <div>
+          <div className="text-zinc-300">Do not trade (dates) <span className="text-xs text-zinc-500">e.g. holidays, NFP or FOMC day</span></div>
+          <div className="mt-1 space-y-2">
+            {periods.map((p, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <input className="w-36" placeholder="Name (optional)" value={p.label} onChange={(e) => setP(i, { label: e.target.value })} />
+                <input type="datetime-local" value={p.start} onChange={(e) => setP(i, { start: e.target.value })} />
+                <span className="text-zinc-500">to</span>
+                <input type="datetime-local" value={p.end} onChange={(e) => setP(i, { end: e.target.value })} />
+                <button className="secondary !px-2 !py-0.5 text-xs" onClick={() => setD({ ...d, blackout_periods: periods.filter((_, j) => j !== i) })}>Remove</button>
+              </div>
+            ))}
+            <button className="secondary text-xs" onClick={() => {
+              const t = new Date(Date.now() + 3600_000).toLocaleString("sv-SE", { timeZone: "Africa/Lagos" }).slice(0, 16).replace(" ", "T");
+              setD({ ...d, blackout_periods: [...periods, { start: t.slice(0, 11) + "00:00", end: t.slice(0, 11) + "23:59", label: "" }] });
+            }}>Add a no-trade date</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Settings({ s, cats, hours, onSaved, disabled }: { s: S; cats: Record<string, string[]>; hours: any; onSaved: () => void; disabled: boolean }) {
   const [d, setD] = useState<S>(s);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
@@ -42,6 +177,8 @@ function Settings({ s, onSaved, disabled }: { s: S; onSaved: () => void; disable
           <input type="checkbox" checked={!!d.exit_on_choch} onChange={(e) => setD({ ...d, exit_on_choch: e.target.checked })} />
           Exit on a confirmed change of direction</label>
       </div>
+      <PairPicker d={d} setD={setD} cats={cats} />
+      <TradingHours d={d} setD={setD} hours={hours} />
       {err && <Banner tone="red">{err}</Banner>}
       <div className="flex items-center gap-3">
         <button className="primary" disabled={disabled} onClick={() => save({ ...d, enabled: s.enabled })}>Save settings</button>
@@ -64,7 +201,6 @@ export default function Trading() {
 
   const s = data?.settings, st = data?.state, acc = data?.account;
   const working = (data?.trades ?? []).filter((t: any) => ["sending", "pending", "open"].includes(t.status));
-  const history = (data?.trades ?? []).filter((t: any) => !["sending", "pending", "open"].includes(t.status));
   const live = acc && !acc.demo;
 
   return (
@@ -76,10 +212,11 @@ export default function Trading() {
         <>
           {data.bridge_error && <Banner tone="red">MT5 bridge: {data.bridge_error}</Banner>}
           {st.killed && <Banner tone="red">Kill switch engaged {wat(st.killed_at)}. No new orders are sent until you resume.</Banner>}
+          {s.enabled && data.trading_hours && !data.trading_hours.open && <Banner>Outside trading hours now: {data.trading_hours.reason}. Signals are not auto-traded until the window opens.</Banner>}
           {live && !st.live_armed && <Banner tone="red">This MT5 login is a real-money account. Orders are blocked until you arm live trading below.</Banner>}
 
           <div className="grid gap-4 md:grid-cols-4">
-            <Stat label="Auto-execution" value={st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off"}
+            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)}
               tone={st.killed ? "text-rose-400" : s.enabled ? "text-emerald-400" : "text-zinc-400"} />
             <Stat label="Account" value={acc ? `${acc.demo ? "Demo" : "LIVE"} · ${acc.server}` : "not connected"} tone={live ? "text-rose-400" : undefined} />
             <Stat label="Balance / equity" value={acc ? `${acc.balance.toFixed(2)} / ${acc.equity.toFixed(2)} ${acc.currency}` : "—"} />
@@ -131,20 +268,9 @@ export default function Trading() {
             )}
           </Card>
 
-          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} onSaved={reload} disabled={!token} />}</Card>
+          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
 
-          <Card title="Closed and refused">
-            {!history.length ? <p className="text-sm text-zinc-500">None yet.</p> : (
-              <Table head={["Symbol", "Side", "Status", "Entry", "Exit", "P/L", "Reason", "Closed"]}>
-                {history.map((t: any) => (
-                  <tr key={t.id}><td>{t.symbol}</td><td>{t.direction}</td><td><Pill tone={t.status === "closed" ? "zinc" : "amber"}>{t.status}</Pill></td>
-                    <td>{t.entry}</td><td>{t.exit_price ?? "—"}</td>
-                    <td className={t.profit > 0 ? "text-emerald-400" : t.profit < 0 ? "text-rose-400" : ""}>{t.profit ?? "—"}</td>
-                    <td className="!whitespace-normal">{t.close_reason ?? t.error ?? ""}</td><td>{t.closed_at ? wat(t.closed_at) : "—"}</td></tr>
-                ))}
-              </Table>
-            )}
-          </Card>
+          <TradeHistory />
 
           <Card title="Audit log">
             <Table head={["Time (WAT)", "Action", "Symbol", "Details"]}>

@@ -209,10 +209,92 @@ BUILTIN = {
         "invalidation": "Price beyond the stop (the shock candle's far end plus buffer).",
         "expiry": "1 hour to enter; an open trade is closed after 24 candles (the time stop).",
     },
+    "apa": {
+        "name": "A.P.A (Advanced Price Action)",
+        "timeframe": "H4 point of interest, M15 entry",
+        "summary": "Analysis, Point of interest, Action: with the higher-timeframe trend, wait for price to come "
+                   "back into an H4 order block or FVG in the discount (buys) or premium (sells) half of the range, "
+                   "then enter on an M15 change of character out of it.",
+        "requires": [
+            "Analysis: higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "Analysis: the point of interest sits in the discount half of the H4 dealing range for buys (premium "
+            "half for sells). The range runs from the last H4 swing low to the last H4 swing high.",
+            "Point of interest: an unmitigated H4 order block or FVG in the bias direction, with price inside it or "
+            "within 1x H4 ATR of it.",
+            "Action: price left the zone and has come back into it (a tap) within the last 24 M15 candles, then "
+            "printed an M15 CHOCH in the trade direction within the last 12 M15 candles. Optionally, a liquidity "
+            "sweep before the CHOCH.",
+        ],
+        "entry": "Limit at the newest unmitigated M15 FVG or order block left by the CHOCH move; if there is none, at "
+                 "the broken M15 structure level. At market if price is already back there.",
+        "stop": "Beyond the tap extreme (the lowest low since the tap for buys, the highest high for sells) plus a "
+                "buffer (10% of M15 ATR, at least 2x spread). Option: beyond the far side of the H4 zone instead.",
+        "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
+        "confirmation": "The M15 CHOCH after the tap. Before it prints, the setup is 'pending confirmation' and is "
+                        "not published or traded.",
+        "invalidation": "M15 close beyond the stop reference; an H4 close through the far side of the zone cancels "
+                        "the point of interest.",
+        "expiry": "6 hours.",
+    },
+    "apa_ltf": {
+        "name": "A.P.A LTF (H1 POI, M5 entry)",
+        "timeframe": "H1 point of interest, M5 entry",
+        "summary": "The lower-timeframe version of A.P.A: the same Analysis, Point of interest, Action steps one "
+                   "level down. Buy a return to an H1 order block or FVG in the discount half of the H1 range (sell "
+                   "in the premium half) after an M5 change of character. Faster, tighter-stop setups.",
+        "requires": [
+            "Analysis: higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "Analysis: the point of interest sits in the discount half of the H1 dealing range for buys (premium "
+            "half for sells), from the last H1 swing low to the last H1 swing high.",
+            "Point of interest: an unmitigated H1 order block or FVG in the bias direction, with price inside it or "
+            "within 1x H1 ATR of it.",
+            "Action: price left the zone and came back into it within the last 36 M5 candles (3 hours), then "
+            "printed an M5 CHOCH in the trade direction within the last 12 M5 candles (1 hour). Optionally, a "
+            "liquidity sweep before the CHOCH.",
+        ],
+        "entry": "Limit at the newest unmitigated M5 FVG or order block left by the CHOCH move; if there is none, at "
+                 "the broken M5 structure level. At market if price is already back there.",
+        "stop": "Beyond the tap extreme plus a buffer (10% of M5 ATR, at least 2x spread). Option: beyond the far "
+                "side of the H1 zone instead.",
+        "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
+        "confirmation": "The M5 CHOCH after the tap. Before it prints, the setup is 'pending confirmation' and is not "
+                        "published or traded.",
+        "invalidation": "M5 close beyond the stop reference; an H1 close through the far side of the zone cancels the "
+                        "point of interest.",
+        "expiry": "2 hours.",
+    },
+    "apa_mtf": {
+        "name": "A.P.A MTF (H1 POI, M15 entry)",
+        "timeframe": "H1 point of interest, M15 entry",
+        "summary": "A.P.A between the original and the LTF version: a return to an H1 order block or FVG in the "
+                   "discount half of the H1 range (premium for sells), then an M15 change of character. Less noise "
+                   "than M5 entries, more setups than H4 zones.",
+        "requires": [
+            "Analysis: higher-timeframe bias is bullish (for buys) or bearish (for sells).",
+            "Analysis: the point of interest sits in the discount half of the H1 dealing range for buys (premium "
+            "half for sells), from the last H1 swing low to the last H1 swing high.",
+            "Point of interest: an unmitigated H1 order block or FVG in the bias direction, with price inside it or "
+            "within 1x H1 ATR of it.",
+            "Action: price left the zone and came back into it within the last 16 M15 candles (4 hours), then "
+            "printed an M15 CHOCH in the trade direction within the last 8 M15 candles (2 hours). Optionally, a "
+            "liquidity sweep before the CHOCH.",
+        ],
+        "entry": "Limit at the newest unmitigated M15 FVG or order block left by the CHOCH move; if there is none, at "
+                 "the broken M15 structure level. At market if price is already back there.",
+        "stop": "Beyond the tap extreme plus a buffer (10% of M15 ATR, at least 2x spread). Option: beyond the far "
+                "side of the H1 zone instead.",
+        "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
+        "confirmation": "The M15 CHOCH after the tap. Before it prints, the setup is 'pending confirmation' and is not "
+                        "published or traded.",
+        "invalidation": "M15 close beyond the stop reference; an H1 close through the far side of the zone cancels the "
+                        "point of interest.",
+        "expiry": "3 hours.",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
-DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
+DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
+               "apa", "apa_ltf", "apa_mtf"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -441,13 +523,41 @@ class NewsShockParams(BaseModel):
         return self
 
 
+class ApaParams(BaseModel):
+    poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H4", description="timeframe of the point of interest")
+    entry_tf: Literal["M15", "M5"] = Field("M15", description="timeframe of the change of character and entry")
+    zone: Literal["any", "order_block", "fvg"] = "any"
+    discount_only: bool = Field(True, description="buy only in the discount half, sell only in the premium half of the range")
+    max_atr_distance: float = Field(1.0, ge=0, le=5, description="price within this many POI-timeframe ATRs of the zone")
+    tap_within_bars: int = Field(24, ge=1, le=200, description="price tapped the POI within the last N M15 candles")
+    choch_within_bars: int = Field(12, ge=1, le=100, description="M15 CHOCH within the last N candles, after the tap")
+    require_sweep: bool = Field(False, description="also require an M15 liquidity sweep before the CHOCH")
+    stop_at: Literal["tap", "poi"] = Field("tap", description="stop beyond the tap extreme or beyond the whole zone")
+    model_config = {"extra": "forbid"}
+
+
+
+class ApaLtfParams(ApaParams):
+    poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H1", description="timeframe of the point of interest")
+    entry_tf: Literal["M15", "M5"] = Field("M5", description="timeframe of the change of character and entry")
+    tap_within_bars: int = Field(36, ge=1, le=200, description="price tapped the POI within the last N entry candles")
+    choch_within_bars: int = Field(12, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
+
+
+
+class ApaMtfParams(ApaParams):
+    poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H1", description="timeframe of the point of interest")
+    tap_within_bars: int = Field(16, ge=1, le=200, description="price tapped the POI within the last N entry candles")
+    choch_within_bars: int = Field(8, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
-               "news_shock_retest": NewsShockParams}
+               "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
-               "news_shock_retest": 1}
+               "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3}
 
 
 class Offsets(BaseModel):
@@ -469,7 +579,7 @@ class CustomStrategy(BaseModel):
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
-                  "trend_momentum", "session_sweep_wm", "news_shock_retest"] | None = Field(
+                  "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
