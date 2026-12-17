@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
+import TradeHistory from "@/components/TradeHistory";
 
 type S = Record<string, any>;
 
@@ -105,7 +106,6 @@ export default function Trading() {
 
   const s = data?.settings, st = data?.state, acc = data?.account;
   const working = (data?.trades ?? []).filter((t: any) => ["sending", "pending", "open"].includes(t.status));
-  const history = (data?.trades ?? []).filter((t: any) => !["sending", "pending", "open"].includes(t.status));
   const live = acc && !acc.demo;
 
   return (
@@ -174,18 +174,7 @@ export default function Trading() {
 
           <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} onSaved={reload} disabled={!token} />}</Card>
 
-          <Card title="Closed and refused">
-            {!history.length ? <p className="text-sm text-zinc-500">None yet.</p> : (
-              <Table head={["Symbol", "Side", "Status", "Entry", "Exit", "P/L", "Reason", "Closed"]}>
-                {history.map((t: any) => (
-                  <tr key={t.id}><td>{t.symbol}</td><td>{t.direction}</td><td><Pill tone={t.status === "closed" ? "zinc" : "amber"}>{t.status}</Pill></td>
-                    <td>{t.entry}</td><td>{t.exit_price ?? "—"}</td>
-                    <td className={t.profit > 0 ? "text-emerald-400" : t.profit < 0 ? "text-rose-400" : ""}>{t.profit ?? "—"}</td>
-                    <td className="!whitespace-normal">{t.close_reason ?? t.error ?? ""}</td><td>{t.closed_at ? wat(t.closed_at) : "—"}</td></tr>
-                ))}
-              </Table>
-            )}
-          </Card>
+          <TradeHistory />
 
           <Card title="Audit log">
             <Table head={["Time (WAT)", "Action", "Symbol", "Details"]}>
