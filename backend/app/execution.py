@@ -124,7 +124,7 @@ class ExecSettings(BaseModel):
     risk_pct: float = Field(1.0, gt=0, le=20.0)
     max_trades_per_day: int = Field(2, ge=1, le=10)
     max_open_trades: int = Field(2, ge=1, le=10)
-    daily_loss_pct: float = Field(2.0, gt=0, le=10)
+    daily_loss_pct: float = Field(2.0, gt=0, le=100)
     take_profit: str = Field("tp2", pattern="^(tp1|tp2|tp3)$")
     breakeven_at_r: float = Field(1.0, ge=0, le=5)          # 0 = off
     breakeven_buffer_pips: float = Field(0.0, ge=0, le=50)  # added on top of the spread

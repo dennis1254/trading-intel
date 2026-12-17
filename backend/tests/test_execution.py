@@ -512,3 +512,9 @@ def test_history_and_performance_filter_by_pair_category(monkeypatch, tmp_path):
         assert c.get("/api/journal/stats").json()["by_category"]["crypto"]["r"] == -1.0
         e = c.get("/api/journal/executed", params={"category": "minor"}).json()
         assert len(e["trades"]) == 1 and e["total_pnl"] == -100 and e["by_category"]["minor"]["n"] == 1
+
+def test_daily_loss_pct_allows_up_to_100(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    e.update_settings({"daily_loss_pct": 40})
+    with pytest.raises(Exception):
+        e.update_settings({"daily_loss_pct": 101})

@@ -38,7 +38,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Trades per day (WAT day) | 2 |
 | Open trades and working orders at once | 2 |
 | One trade per instrument at a time | always |
-| Daily loss limit (today's closed + open P/L) | 2% of balance |
+| Daily loss limit (today's closed + open P/L) | 2% of balance (max 100%) |
 | Market entry: price no further past the planned entry than | 0.25 R |
 | Market entry: TP1 R:R from the fill price (ask/bid) still at least the setup's minimum | always |
 | Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
