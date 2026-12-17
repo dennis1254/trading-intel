@@ -229,43 +229,78 @@ def signal_detail(signal_id: int):
                 "events": [{"at": e.at, "kind": e.kind, "price": e.price, "note": e.note} for e in s.events]}
 
 
-@app.get("/api/journal/stats")
-def journal_stats():
-    """Theoretical signal performance (hypothetical, not executed trades)."""
-    with rt.sf() as db:
-        rows = db.scalars(select(Signal).where(Signal.simulated.is_(False))).all()
-    closed = [s for s in rows if s.outcome_r is not None]
-    wins = [s for s in closed if s.outcome_r > 0]
-    losses = [s for s in closed if s.outcome_r < 0]
-    gross_win = sum(s.outcome_r for s in wins)
-    gross_loss = -sum(s.outcome_r for s in losses)
+def _aware(d: datetime | None) -> datetime | None:
+    return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+
+
+def _r_group(items: list[dict], key) -> dict:
+    """Per-key results in R: n, wins, losses, win_rate, r (total), avg_r, profit_factor (and pnl if present)."""
+    g: dict = {}
+    for t in items:
+        g.setdefault(key(t), []).append(t)
+    out = {}
+    for k, v in sorted(g.items(), key=lambda kv: (-len(kv[1]), str(kv[0]))):
+        rs = [t["r"] for t in v]
+        w, lo = [x for x in rs if x > 0], [x for x in rs if x < 0]
+        d = {"n": len(v), "wins": len(w), "losses": len(lo), "win_rate": round(len(w) / len(v), 3),
+             "r": round(sum(rs), 2), "avg_r": round(sum(rs) / len(v), 2),
+             "profit_factor": round(sum(w) / -sum(lo), 2) if lo else None}
+        if any(t.get("pnl") is not None for t in v):
+            d["pnl"] = round(sum(t.get("pnl") or 0 for t in v), 2)
+        out[k] = d
+    return out
+
+
+def _r_summary(closed: list[dict]) -> dict:
+    rs = [t["r"] for t in closed]
+    w, lo = [x for x in rs if x > 0], [x for x in rs if x < 0]
     eq, peak, mdd = 0.0, 0.0, 0.0
-    for s in sorted(closed, key=lambda x: x.closed_at or x.created_at):
-        eq += s.outcome_r
+    for t in sorted(closed, key=lambda x: x["when"]):
+        eq += t["r"]
         peak = max(peak, eq)
         mdd = max(mdd, peak - eq)
+    return {"closed": len(closed), "wins": len(w), "losses": len(lo),
+            "win_rate": round(len(w) / len(closed), 3) if closed else None,
+            "profit_factor": round(sum(w) / -sum(lo), 2) if lo else None,
+            "expectancy_r": round(sum(rs) / len(closed), 3) if closed else None,
+            "total_r": round(sum(rs), 2) if closed else None, "max_drawdown_r": round(mdd, 2)}
 
-    def group(key):
-        g: dict = {}
-        for s in closed:
-            k = key(s)
-            d = g.setdefault(k, {"n": 0, "wins": 0, "r": 0.0})
-            d["n"] += 1
-            d["wins"] += s.outcome_r > 0
-            d["r"] = round(d["r"] + s.outcome_r, 2)
-        return g
 
+def _perf_filter(strategy: str | None, symbol: str | None, days: int):
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+
+    def keep(t: dict) -> bool:
+        if strategy and t["strategy"] != strategy:
+            return False
+        if symbol and t["symbol"] != symbol.upper():
+            return False
+        return not (cutoff and t["when"] < cutoff)
+    return keep
+
+
+@app.get("/api/journal/stats")
+def journal_stats(strategy: str | None = None, symbol: str | None = None, days: int = Query(0, ge=0, le=3650)):
+    """Theoretical signal performance (hypothetical, not executed trades), filterable by strategy (setup type),
+    pair and period (by signal time), with breakdowns by instrument, strategy, strategy x pair, session and score."""
+    with rt.sf() as db:
+        rows = db.scalars(select(Signal).where(Signal.simulated.is_(False))).all()
+    sigs = [{"symbol": s.symbol, "strategy": s.setup_type, "session": s.session, "score": s.score,
+             "when": _aware(s.created_at), "closed_at": _aware(s.closed_at), "triggered": s.triggered_at is not None,
+             "r": s.outcome_r} for s in rows]
+    options = {"strategies": sorted({t["strategy"] for t in sigs}), "symbols": sorted({t["symbol"] for t in sigs})}
+    keep = _perf_filter(strategy, symbol, days)
+    match = [t for t in sigs if keep(t)]
+    closed = [t | {"when": t["closed_at"] or t["when"]} for t in match if t["r"] is not None]
     return {
         "label": "Theoretical signal performance (hypothetical; not executed trading results)",
-        "total_signals": len(rows), "triggered": sum(1 for s in rows if s.triggered_at),
-        "closed": len(closed), "wins": len(wins), "losses": len(losses),
-        "win_rate": round(len(wins) / len(closed), 3) if closed else None,
-        "profit_factor": round(gross_win / gross_loss, 2) if gross_loss else None,
-        "expectancy_r": round(sum(s.outcome_r for s in closed) / len(closed), 3) if closed else None,
-        "max_drawdown_r": round(mdd, 2),
-        "by_instrument": group(lambda s: s.symbol), "by_session": group(lambda s: s.session),
-        "by_setup": group(lambda s: s.setup_type),
-        "by_score_band": group(lambda s: "90+" if s.score >= 90 else "80-89" if s.score >= 80 else "75-79"),
+        "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "days": days},
+        "options": options,
+        "total_signals": len(match), "triggered": sum(1 for t in match if t["triggered"]), **_r_summary(closed),
+        "by_instrument": _r_group(closed, lambda t: t["symbol"]),
+        "by_setup": _r_group(closed, lambda t: t["strategy"]),
+        "by_strategy_symbol": _r_group(closed, lambda t: f"{t['strategy']} · {t['symbol']}"),
+        "by_session": _r_group(closed, lambda t: t["session"]),
+        "by_score_band": _r_group(closed, lambda t: "90+" if t["score"] >= 90 else "80-89" if t["score"] >= 80 else "75-79"),
     }
 
 
@@ -369,20 +404,29 @@ def add_executed(t: ExecutedIn):
 
 
 @app.get("/api/journal/executed")
-def list_executed():
-    """Trades the user actually took, entered by hand. Separate from theoretical signal results."""
+def list_executed(strategy: str | None = None, symbol: str | None = None, days: int = Query(0, ge=0, le=3650)):
+    """Trades the user actually took (entered by hand, or journaled by auto-trading). Separate from theoretical
+    signal results. Filterable by strategy (the linked signal's setup type), pair and period (by open time)."""
     with rt.sf() as db:
-        rows = db.scalars(select(ExecutedTrade).order_by(desc(ExecutedTrade.opened_at))).all()
-    trades = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "direction": t.direction,
-               "opened_at": t.opened_at, "closed_at": t.closed_at, "entry": t.entry, "stop": t.stop,
-               "lots": t.lots, "exit_price": t.exit_price, "pnl": t.pnl, "r": _exec_r(t), "notes": t.notes}
-              for t in rows]
+        rows = db.execute(select(ExecutedTrade, Signal.setup_type).outerjoin(Signal, ExecutedTrade.signal_id == Signal.id)
+                          .order_by(desc(ExecutedTrade.opened_at))).all()
+    every = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "direction": t.direction,
+              "strategy": setup or "No signal linked", "when": _aware(t.opened_at),
+              "opened_at": t.opened_at, "closed_at": t.closed_at, "entry": t.entry, "stop": t.stop,
+              "lots": t.lots, "exit_price": t.exit_price, "pnl": t.pnl, "r": _exec_r(t), "notes": t.notes}
+             for t, setup in rows]
+    options = {"strategies": sorted({t["strategy"] for t in every}), "symbols": sorted({t["symbol"] for t in every})}
+    trades = [t for t in every if _perf_filter(strategy, symbol, days)(t)]
     closed = [t for t in trades if t["r"] is not None]
-    wins = [t for t in closed if t["r"] > 0]
-    return {"label": "Executed trades (entered manually from your broker)", "trades": trades,
-            "closed": len(closed), "win_rate": round(len(wins) / len(closed), 3) if closed else None,
-            "total_r": round(sum(t["r"] for t in closed), 2) if closed else None,
-            "total_pnl": round(sum(t["pnl"] or 0 for t in trades), 2)}
+    summary = _r_summary(closed)
+    for t in trades:
+        t.pop("when")
+    return {"label": "Executed trades (entered manually from your broker)", "trades": trades, "options": options,
+            "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "days": days},
+            **summary, "total_pnl": round(sum(t["pnl"] or 0 for t in trades), 2),
+            "by_strategy": _r_group(closed, lambda t: t["strategy"]),
+            "by_instrument": _r_group(closed, lambda t: t["symbol"]),
+            "by_strategy_symbol": _r_group(closed, lambda t: f"{t['strategy']} · {t['symbol']}")}
 
 
 # ------------------------------------------------------------------ news & sentiment

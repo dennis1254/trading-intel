@@ -401,6 +401,50 @@ def test_history_filters_and_stats_by_strategy_and_pair(monkeypatch, tmp_path):
         u = c.get("/api/exec/history", params={"strategy": "Sweep + MSS", "include_unfilled": True}).json()
         assert u["stats"]["orders"] == 2 and u["stats"]["not_filled"] == 1 and u["stats"]["closed"] == 1
 
+
+def test_performance_stats_filter_by_strategy_and_pair(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/p.db")
+    from app.api import main
+    with TestClient(main.app) as c:
+        sf = main.rt.sf
+        with sf() as db:       # the app may still hold an earlier test's database
+            for m in (AutoTrade, ExecutedTrade, Signal):
+                db.query(m).delete()
+            db.commit()
+        now = datetime.now(timezone.utc)
+        rows = [("Breakout and retest", "EURUSD", 2.0, 1), ("Breakout and retest", "EURUSD", -1.0, 2),
+                ("Breakout and retest", "XAUUSD", 1.0, 3), ("Sweep + MSS", "EURUSD", -1.0, 40), ("Sweep + MSS", "GBPUSD", None, 1)]
+        ids = []
+        for i, (st, sym, r, ago) in enumerate(rows):
+            when = now - timedelta(days=ago)
+            ids.append(add_signal(sf, dedupe_key=f"p{i}", symbol=sym, setup_type=st, created_at=when, outcome_r=r,
+                                  closed_at=when if r is not None else None, status="tp1" if r and r > 0 else "stopped"))
+        s = c.get("/api/journal/stats").json()
+        assert s["total_signals"] == 5 and s["closed"] == 4 and s["total_r"] == 1.0
+        assert s["options"]["strategies"] == ["Breakout and retest", "Sweep + MSS"]
+        b = s["by_setup"]["Breakout and retest"]
+        assert (b["n"], b["wins"], b["r"], b["profit_factor"]) == (3, 2, 2.0, 3.0)
+        assert s["by_strategy_symbol"]["Breakout and retest · EURUSD"]["n"] == 2
+        f = c.get("/api/journal/stats", params={"strategy": "Breakout and retest", "symbol": "eurusd"}).json()
+        assert f["closed"] == 2 and f["total_r"] == 1.0 and list(f["by_instrument"]) == ["EURUSD"]
+        assert c.get("/api/journal/stats", params={"days": 30}).json()["closed"] == 3
+
+        with sf() as db:
+            db.add_all([ExecutedTrade(signal_id=ids[0], symbol="EURUSD", direction="BUY", opened_at=now, entry=1.1, stop=1.09,
+                                      lots=1, exit_price=1.12, pnl=200),
+                        ExecutedTrade(signal_id=ids[3], symbol="EURUSD", direction="BUY", opened_at=now, entry=1.1, stop=1.09,
+                                      lots=1, exit_price=1.09, pnl=-100),
+                        ExecutedTrade(symbol="XAUUSD", direction="SELL", opened_at=now, entry=2000, stop=2010, lots=1)])
+            db.commit()
+        e = c.get("/api/journal/executed").json()
+        assert len(e["trades"]) == 3 and e["closed"] == 2 and e["total_pnl"] == 100
+        assert e["by_strategy"]["Breakout and retest"]["pnl"] == 200 and e["by_strategy"]["Sweep + MSS"]["r"] == -1.0
+        assert "No signal linked" in e["options"]["strategies"]
+        e2 = c.get("/api/journal/executed", params={"strategy": "Sweep + MSS"}).json()
+        assert len(e2["trades"]) == 1 and e2["total_r"] == -1.0
+
+
 def test_risk_pct_allows_up_to_20(sf):
     e = ex.Executor(sf, trader(), FakeMD())
     e.update_settings({"risk_pct": 20})
