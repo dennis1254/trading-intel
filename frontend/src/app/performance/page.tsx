@@ -1,25 +1,73 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { dirClass, fmt, pct, post, wat } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 
-function Groups({ title, g }: { title: string; g: Record<string, any> }) {
+type Pick = (key: string) => void;
+const tone = (x: number | null | undefined) => (x == null ? "" : x > 0 ? "text-emerald-400" : x < 0 ? "text-rose-400" : "");
+
+function Groups({ title, g, onPick, empty = "No closed signals yet." }: { title: string; g: Record<string, any>; onPick?: Pick; empty?: string }) {
   const rows = Object.entries(g ?? {});
+  const pnl = rows.some(([, v]) => v.pnl !== undefined);
   return (
     <Card title={title}>
-      {!rows.length ? <p className="text-sm text-zinc-500">No closed signals yet.</p> : (
-        <Table head={["", "Closed", "Win rate", "Total R"]}>
-          {rows.map(([k, v]) => <tr key={k}><td>{k}</td><td>{v.n}</td><td>{pct(v.wins / v.n)}</td><td className={v.r > 0 ? "text-emerald-400" : "text-rose-400"}>{v.r}</td></tr>)}
+      {!rows.length ? <p className="text-sm text-zinc-500">{empty}</p> : (
+        <Table head={["", "Closed", "Won", "Lost", "Win rate", "Total R", "Avg R", "Profit factor", ...(pnl ? ["P&L"] : [])]}>
+          {rows.map(([k, v]) => (
+            <tr key={k} className={onPick ? "cursor-pointer hover:bg-zinc-800/50" : ""} onClick={onPick ? () => onPick(k) : undefined}
+              title={onPick ? "Show only these" : undefined}>
+              <td className={onPick ? "link" : ""}>{k}</td><td>{v.n}</td><td>{v.wins}</td><td>{v.losses ?? v.n - v.wins}</td><td>{pct(v.wins / v.n)}</td>
+              <td className={tone(v.r)}>{v.r}</td><td className={tone(v.avg_r)}>{v.avg_r ?? "-"}</td><td>{v.profit_factor ?? "-"}</td>
+              {pnl && <td className={tone(v.pnl)}>{v.pnl ?? "-"}</td>}
+            </tr>
+          ))}
         </Table>
       )}
     </Card>
   );
 }
 
+type F = { strategy: string; symbol: string; days: string };
+
+function Filters({ f, setF, options }: { f: F; setF: (f: F) => void; options: { strategies: string[]; symbols: string[] } }) {
+  const on = f.strategy || f.symbol || f.days !== "0";
+  return (
+    <div className="sticky top-0 z-10 -mx-1 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-2 text-sm backdrop-blur">
+      <span className="text-zinc-400">Show</span>
+      <select value={f.strategy} onChange={(e) => setF({ ...f, strategy: e.target.value })}>
+        <option value="">All strategies</option>{options.strategies.map((x) => <option key={x}>{x}</option>)}
+      </select>
+      <select value={f.symbol} onChange={(e) => setF({ ...f, symbol: e.target.value })}>
+        <option value="">All pairs</option>{options.symbols.map((x) => <option key={x}>{x}</option>)}
+      </select>
+      <select value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })}>
+        {[["0", "All time"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["365", "Last year"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+      {on && <button className="secondary" onClick={() => setF({ strategy: "", symbol: "", days: "0" })}>Clear filters</button>}
+      <span className="text-xs text-zinc-500">Applies to both sections below. Click a row in any breakdown to filter to it.</span>
+    </div>
+  );
+}
+
 export default function Performance() {
-  const th = useApi<any>("/api/journal/stats");
-  const ex = useApi<any>("/api/journal/executed");
+  const [flt, setFlt] = useState<F>({ strategy: "", symbol: "", days: "0" });
+  const qs = useMemo(() => {
+    const p = new URLSearchParams();
+    if (flt.strategy) p.set("strategy", flt.strategy);
+    if (flt.symbol) p.set("symbol", flt.symbol);
+    if (flt.days !== "0") p.set("days", flt.days);
+    return p.toString();
+  }, [flt]);
+  const th = useApi<any>(`/api/journal/stats?${qs}`);
+  const ex = useApi<any>(`/api/journal/executed?${qs}`);
+  const options = useMemo(() => {
+    const u = (k: string) => Array.from(new Set([...(th.data?.options?.[k] ?? []), ...(ex.data?.options?.[k] ?? [])])).sort();
+    return { strategies: u("strategies"), symbols: u("symbols") };
+  }, [th.data, ex.data]);
+  const pickStrategy: Pick = (k) => setFlt({ ...flt, strategy: k });
+  const pickSymbol: Pick = (k) => setFlt({ ...flt, symbol: k });
+  const pickBoth: Pick = (k) => { const i = k.lastIndexOf(" · "); setFlt({ ...flt, strategy: k.slice(0, i), symbol: k.slice(i + 3) }); };
   const [form, setForm] = useState<any>({ symbol: "", direction: "BUY", opened_at: "", entry: "", stop: "", lots: "", exit_price: "", closed_at: "", pnl: "", signal_id: "", notes: "" });
   const [msg, setMsg] = useState<string | null>(null);
   const token = useToken();
@@ -43,21 +91,24 @@ export default function Performance() {
 
   return (
     <div className="space-y-4">
+      <Filters f={flt} setF={setFlt} options={options} />
       <h1 className="text-lg font-semibold">Theoretical signal performance</h1>
       <p className="text-sm text-zinc-400">{d?.label ?? "Hypothetical results of published signals, tracked against later candles. Not executed trades."}</p>
       <State loading={th.loading} error={th.error} />
       {d && (
-        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
+        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-8">
           <Stat label="Signals" value={d.total_signals} /><Stat label="Triggered" value={d.triggered} /><Stat label="Closed" value={d.closed} />
           <Stat label="Win rate" value={pct(d.win_rate)} /><Stat label="Profit factor" value={d.profit_factor ?? "-"} />
           <Stat label="Expectancy (R)" value={d.expectancy_r ?? "-"} tone={d.expectancy_r > 0 ? "text-emerald-400" : d.expectancy_r < 0 ? "text-rose-400" : ""} />
           <Stat label="Max drawdown (R)" value={d.max_drawdown_r} />
+          <Stat label="Total R" value={d.total_r ?? "-"} tone={tone(d.total_r)} />
         </div>
       )}
       {d && (
         <div className="grid gap-4 md:grid-cols-2">
-          <Groups title="By instrument" g={d.by_instrument} /><Groups title="By session" g={d.by_session} />
-          <Groups title="By setup type" g={d.by_setup} /><Groups title="By score band" g={d.by_score_band} />
+          <div className="md:col-span-2"><Groups title="By strategy" g={d.by_setup} onPick={pickStrategy} /></div><div className="md:col-span-2"><Groups title="By pair" g={d.by_instrument} onPick={pickSymbol} /></div>
+          <div className="md:col-span-2"><Groups title="By strategy and pair" g={d.by_strategy_symbol} onPick={pickBoth} /></div>
+          <Groups title="By session" g={d.by_session} /><Groups title="By score band" g={d.by_score_band} />
         </div>
       )}
 
@@ -65,10 +116,20 @@ export default function Performance() {
       <p className="text-sm text-zinc-400">Trades you actually placed with your broker, entered by hand. Kept separate from the theoretical results above.</p>
       <State loading={ex.loading} error={ex.error} />
       {ex.data && (
-        <div className="grid gap-3 sm:grid-cols-4">
-          <Stat label="Closed" value={ex.data.closed} /><Stat label="Win rate" value={pct(ex.data.win_rate)} />
-          <Stat label="Total R" value={ex.data.total_r ?? "-"} /><Stat label="Total P&L" value={ex.data.total_pnl} />
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <Stat label="Closed" value={ex.data.closed} /><Stat label="Win rate" value={pct(ex.data.win_rate)} />
+            <Stat label="Profit factor" value={ex.data.profit_factor ?? "-"} />
+            <Stat label="Total R" value={ex.data.total_r ?? "-"} tone={tone(ex.data.total_r)} />
+            <Stat label="Max drawdown (R)" value={ex.data.max_drawdown_r} />
+            <Stat label="Total P&L" value={ex.data.total_pnl} tone={tone(ex.data.total_pnl)} />
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="md:col-span-2"><Groups title="Executed by strategy" g={ex.data.by_strategy} onPick={pickStrategy} empty="No closed trades yet." /></div>
+            <div className="md:col-span-2"><Groups title="Executed by pair" g={ex.data.by_instrument} onPick={pickSymbol} empty="No closed trades yet." /></div>
+            <div className="md:col-span-2"><Groups title="Executed by strategy and pair" g={ex.data.by_strategy_symbol} onPick={pickBoth} empty="No closed trades yet." /></div>
+          </div>
+        </>
       )}
       <Card title="Log an executed trade">
         {!token && <Banner>Set your API token on the Settings page first; saving needs it.</Banner>}
@@ -90,9 +151,9 @@ export default function Performance() {
       </Card>
       {ex.data?.trades?.length > 0 && (
         <Card title="Executed trade log">
-          <Table head={["Opened", "Instrument", "Dir", "Entry", "Stop", "Lots", "Exit", "R", "P&L", "Signal", "Notes"]}>
+          <Table head={["Opened", "Strategy", "Instrument", "Dir", "Entry", "Stop", "Lots", "Exit", "R", "P&L", "Signal", "Notes"]}>
             {ex.data.trades.map((t: any) => (
-              <tr key={t.id}><td>{wat(t.opened_at)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
+              <tr key={t.id}><td>{wat(t.opened_at)}</td><td>{t.strategy}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
                 <td className="font-mono">{fmt(t.entry)}</td><td className="font-mono">{fmt(t.stop)}</td><td>{t.lots}</td>
                 <td className="font-mono">{fmt(t.exit_price)}</td><td>{t.r ?? "-"}</td><td>{t.pnl ?? "-"}</td><td>{t.signal_id ?? "-"}</td><td>{t.notes}</td></tr>
             ))}
