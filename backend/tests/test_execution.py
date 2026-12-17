@@ -477,3 +477,38 @@ def test_risk_pct_allows_up_to_20(sf):
     e.update_settings({"risk_pct": 20})
     with pytest.raises(Exception):
         e.update_settings({"risk_pct": 20.5})
+
+
+def test_history_and_performance_filter_by_pair_category(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/c.db")
+    from app.api import main
+    with TestClient(main.app) as c:
+        sf = main.rt.sf
+        with sf() as db:
+            for m in (AutoTrade, ExecutedTrade, Signal):
+                db.query(m).delete()
+            db.commit()
+        now = datetime.now(timezone.utc)
+        for i, (sym, cat, r) in enumerate([("EURUSD", "major", 2.0), ("EURGBP", "minor", -1.0), ("XAUUSD", "metal", 1.0),
+                                           ("BTCUSD", "crypto", -1.0), ("GBPUSD", "major", 1.0)]):
+            sid = add_signal(sf, dedupe_key=f"c{i}", symbol=sym, category=cat, setup_type="Zone pullback",
+                             created_at=now, outcome_r=r, closed_at=now)
+            with sf() as db:
+                db.add(AutoTrade(signal_id=sid, client_id=f"cc{i}", created_at=now, symbol=sym, direction="BUY", kind="market",
+                                 account="demo", status="closed", entry=1.1, stop=1.09, risk_money=50.0, profit=50.0 * r,
+                                 exit_price=1.1 + 0.01 * r, closed_at=now))
+                db.add(ExecutedTrade(signal_id=sid, symbol=sym, direction="BUY", opened_at=now, entry=1.1, stop=1.09, lots=1,
+                                     exit_price=1.1 + 0.01 * r, pnl=100 * r))
+                db.commit()
+        h = c.get("/api/exec/history").json()
+        assert h["options"]["categories"] == ["major", "minor", "metal", "crypto"]
+        assert h["options"]["symbol_category"]["XAUUSD"] == "metal"
+        assert {g["key"]: g["closed"] for g in h["by_category"]} == {"major": 2, "minor": 1, "metal": 1, "crypto": 1}
+        hm = c.get("/api/exec/history", params={"category": "major"}).json()
+        assert hm["total"] == 2 and hm["stats"]["net_profit"] == 150.0
+        s = c.get("/api/journal/stats", params={"category": "major"}).json()
+        assert s["closed"] == 2 and s["total_r"] == 3.0 and set(s["by_instrument"]) == {"EURUSD", "GBPUSD"}
+        assert c.get("/api/journal/stats").json()["by_category"]["crypto"]["r"] == -1.0
+        e = c.get("/api/journal/executed", params={"category": "minor"}).json()
+        assert len(e["trades"]) == 1 and e["total_pnl"] == -100 and e["by_category"]["minor"]["n"] == 1

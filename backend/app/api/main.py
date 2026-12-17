@@ -266,11 +266,29 @@ def _r_summary(closed: list[dict]) -> dict:
             "total_r": round(sum(rs), 2) if closed else None, "max_drawdown_r": round(mdd, 2)}
 
 
-def _perf_filter(strategy: str | None, symbol: str | None, days: int):
+CATEGORY_ORDER = ["major", "minor", "exotic", "metal", "index", "crypto", "binance_futures", "gate_futures", "other"]
+
+
+def _category(symbol: str, fallback: str | None = None) -> str:
+    inst = INSTRUMENTS.get(symbol.upper())
+    return inst.category.value if inst else (fallback or "other")
+
+
+def _options(items: list[dict]) -> dict:
+    """Filter choices: strategies, pairs, categories present, and which category each pair is in."""
+    cats = {t["symbol"]: t["category"] for t in items}
+    return {"strategies": sorted({t["strategy"] for t in items}), "symbols": sorted(cats),
+            "categories": sorted(set(cats.values()), key=lambda c: (CATEGORY_ORDER + [c]).index(c)),
+            "symbol_category": cats}
+
+
+def _perf_filter(strategy: str | None, symbol: str | None, days: int, category: str | None = None):
     cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
 
     def keep(t: dict) -> bool:
         if strategy and t["strategy"] != strategy:
+            return False
+        if category and t["category"] != category:
             return False
         if symbol and t["symbol"] != symbol.upper():
             return False
@@ -279,24 +297,26 @@ def _perf_filter(strategy: str | None, symbol: str | None, days: int):
 
 
 @app.get("/api/journal/stats")
-def journal_stats(strategy: str | None = None, symbol: str | None = None, days: int = Query(0, ge=0, le=3650)):
+def journal_stats(strategy: str | None = None, symbol: str | None = None, category: str | None = None,
+                  days: int = Query(0, ge=0, le=3650)):
     """Theoretical signal performance (hypothetical, not executed trades), filterable by strategy (setup type),
     pair and period (by signal time), with breakdowns by instrument, strategy, strategy x pair, session and score."""
     with rt.sf() as db:
         rows = db.scalars(select(Signal).where(Signal.simulated.is_(False))).all()
-    sigs = [{"symbol": s.symbol, "strategy": s.setup_type, "session": s.session, "score": s.score,
+    sigs = [{"symbol": s.symbol, "category": _category(s.symbol, s.category), "strategy": s.setup_type, "session": s.session, "score": s.score,
              "when": _aware(s.created_at), "closed_at": _aware(s.closed_at), "triggered": s.triggered_at is not None,
              "r": s.outcome_r} for s in rows]
-    options = {"strategies": sorted({t["strategy"] for t in sigs}), "symbols": sorted({t["symbol"] for t in sigs})}
-    keep = _perf_filter(strategy, symbol, days)
+    options = _options(sigs)
+    keep = _perf_filter(strategy, symbol, days, category)
     match = [t for t in sigs if keep(t)]
     closed = [t | {"when": t["closed_at"] or t["when"]} for t in match if t["r"] is not None]
     return {
         "label": "Theoretical signal performance (hypothetical; not executed trading results)",
-        "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "days": days},
+        "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "category": category, "days": days},
         "options": options,
         "total_signals": len(match), "triggered": sum(1 for t in match if t["triggered"]), **_r_summary(closed),
         "by_instrument": _r_group(closed, lambda t: t["symbol"]),
+        "by_category": _r_group(closed, lambda t: t["category"]),
         "by_setup": _r_group(closed, lambda t: t["strategy"]),
         "by_strategy_symbol": _r_group(closed, lambda t: f"{t['strategy']} · {t['symbol']}"),
         "by_session": _r_group(closed, lambda t: t["session"]),
@@ -404,28 +424,32 @@ def add_executed(t: ExecutedIn):
 
 
 @app.get("/api/journal/executed")
-def list_executed(strategy: str | None = None, symbol: str | None = None, days: int = Query(0, ge=0, le=3650)):
+def list_executed(strategy: str | None = None, symbol: str | None = None, category: str | None = None,
+                  days: int = Query(0, ge=0, le=3650)):
     """Trades the user actually took (entered by hand, or journaled by auto-trading). Separate from theoretical
     signal results. Filterable by strategy (the linked signal's setup type), pair and period (by open time)."""
     with rt.sf() as db:
         rows = db.execute(select(ExecutedTrade, Signal.setup_type).outerjoin(Signal, ExecutedTrade.signal_id == Signal.id)
                           .order_by(desc(ExecutedTrade.opened_at))).all()
-    every = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "direction": t.direction,
+    every = [{"id": t.id, "signal_id": t.signal_id, "symbol": t.symbol, "category": _category(t.symbol),
+              "direction": t.direction,
               "strategy": setup or "No signal linked", "when": _aware(t.opened_at),
               "opened_at": t.opened_at, "closed_at": t.closed_at, "entry": t.entry, "stop": t.stop,
               "lots": t.lots, "exit_price": t.exit_price, "pnl": t.pnl, "r": _exec_r(t), "notes": t.notes}
              for t, setup in rows]
-    options = {"strategies": sorted({t["strategy"] for t in every}), "symbols": sorted({t["symbol"] for t in every})}
-    trades = [t for t in every if _perf_filter(strategy, symbol, days)(t)]
+    options = _options(every)
+    trades = [t for t in every if _perf_filter(strategy, symbol, days, category)(t)]
     closed = [t for t in trades if t["r"] is not None]
     summary = _r_summary(closed)
     for t in trades:
         t.pop("when")
     return {"label": "Executed trades (entered manually from your broker)", "trades": trades, "options": options,
-            "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "days": days},
+            "filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "category": category,
+                        "days": days},
             **summary, "total_pnl": round(sum(t["pnl"] or 0 for t in trades), 2),
             "by_strategy": _r_group(closed, lambda t: t["strategy"]),
             "by_instrument": _r_group(closed, lambda t: t["symbol"]),
+            "by_category": _r_group(closed, lambda t: t["category"]),
             "by_strategy_symbol": _r_group(closed, lambda t: f"{t['strategy']} · {t['symbol']}")}
 
 
@@ -560,7 +584,8 @@ def _group_stats(trades: list[dict], key) -> list[dict]:
 
 
 @app.get("/api/exec/history")
-def exec_history(strategy: str | None = None, symbol: str | None = None, account: str | None = None,
+def exec_history(strategy: str | None = None, symbol: str | None = None, category: str | None = None,
+                 account: str | None = None,
                  days: int = Query(0, ge=0, le=3650), include_unfilled: bool = False,
                  limit: int = Query(500, ge=1, le=5000)):
     """Auto-traded order history with each trade's strategy, filterable by strategy and pair, with statistics
@@ -573,10 +598,10 @@ def exec_history(strategy: str | None = None, symbol: str | None = None, account
         rows = db.execute(q).all()
     every = []
     for t, setup in rows:
-        d = _trade_out(t) | {"strategy": setup or "Unknown (signal deleted)"}
+        d = _trade_out(t) | {"strategy": setup or "Unknown (signal deleted)", "category": _category(t.symbol)}
         d["r"] = _trade_r(d)
         every.append(d)
-    options = {"strategies": sorted({t["strategy"] for t in every}), "symbols": sorted({t["symbol"] for t in every})}
+    options = _options(every)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
 
     def when(t: dict) -> datetime:
@@ -588,6 +613,8 @@ def exec_history(strategy: str | None = None, symbol: str | None = None, account
             return False
         if symbol and t["symbol"] != symbol.upper():
             return False
+        if category and t["category"] != category:
+            return False
         if account and t["account"] != account:
             return False
         if not include_unfilled and t["status"] != "closed":
@@ -595,11 +622,13 @@ def exec_history(strategy: str | None = None, symbol: str | None = None, account
         return not (cutoff and when(t) < cutoff)
 
     match = sorted((t for t in every if keep(t)), key=when, reverse=True)
-    return {"filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "account": account,
+    return {"filters": {"strategy": strategy, "symbol": symbol.upper() if symbol else None, "category": category,
+                        "account": account,
                         "days": days, "include_unfilled": include_unfilled},
             "options": options, "stats": trade_stats(match),
             "by_strategy": _group_stats(match, lambda t: t["strategy"]),
             "by_symbol": _group_stats(match, lambda t: t["symbol"]),
+            "by_category": _group_stats(match, lambda t: t["category"]),
             "by_strategy_symbol": _group_stats(match, lambda t: f"{t['strategy']} · {t['symbol']}"),
             "total": len(match), "trades": match[:limit],
             "note": "Profit is in your MT5 account currency and includes the broker's costs. R = profit / money risked."}

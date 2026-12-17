@@ -46,3 +46,9 @@ export async function send<T = any>(method: "PUT" | "DELETE", path: string, body
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+
+/** Display names for instrument categories, in the order the pair pickers use. */
+export const CATEGORY_LABEL: Record<string, string> = {
+  major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto",
+  binance_futures: "Binance futures", gate_futures: "Gate futures", other: "Other",
+};
