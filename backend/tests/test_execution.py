@@ -427,3 +427,10 @@ def test_confirmed_limit_signal_is_placed(sf):
     e = make(sf, tr)
     r = run(e.execute(add_signal(sf, order_type="limit", entry=1.0995, stop=1.0975), NOW))
     assert r["status"] == "pending" and tr.fake.calls[0][1]["kind"] == "limit"
+
+
+def test_daily_loss_pct_allows_up_to_100(sf):
+    e = ex.Executor(sf, trader(), FakeMD())
+    e.update_settings({"daily_loss_pct": 40})
+    with pytest.raises(Exception):
+        e.update_settings({"daily_loss_pct": 101})

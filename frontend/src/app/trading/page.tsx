@@ -12,7 +12,7 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "risk_pct", label: "Risk per trade (%)", help: "Lot size is worked out from this and the stop-loss (max 20).", step: "0.1" },
   { k: "max_trades_per_day", label: "Trades per day", help: "New orders stop after this many (day in WAT).", step: "1" },
   { k: "max_open_trades", label: "Open trades at once", help: "Including unfilled limit orders.", step: "1" },
-  { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this.", step: "0.1" },
+  { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this (max 100).", step: "0.1" },
   { k: "take_profit", label: "Take-profit", help: "Which target goes on the order.", opts: ["tp1", "tp2", "tp3"] },
   { k: "breakeven_at_r", label: "Breakeven at (R)", help: "Stop moves to entry + spread once price is this many R in profit. 0 = off.", step: "0.1" },
   { k: "breakeven_buffer_pips", label: "Breakeven buffer (pips)", help: "Extra pips beyond entry + spread.", step: "0.1" },
