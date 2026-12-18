@@ -98,6 +98,13 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
     min_stop_atr: "Stop at least (× H1 ATR)" },
+  mtf_alignment: { preset: "Timeframes", htf_ema: "Higher timeframe: close beyond the EMA (period)",
+    require_ema: "Also require the higher-timeframe EMA", require_pullback: "Require a middle-timeframe pullback to value (off = HTF bias + LTF trigger)",
+    pullback_within_bars: "Pullback within the last (middle-timeframe candles)", min_pullback_atr: "Pullback at least (× middle-timeframe ATR)",
+    value_ema: "Middle-timeframe EMA that counts as value (period)", value_atr: "Pullback within (× middle-timeframe ATR of value)",
+    trigger: "Lower-timeframe entry trigger", trigger_within_bars: "Trigger on the last (lower-timeframe candles, empty = past hour)",
+    max_extension_atr: "Do not chase: entry within (× middle-timeframe ATR of the pullback extreme)",
+    targets: "Take-profits at", news_blackout: "Stand aside when high-impact news is due within 2 hours" },
 };
 
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
@@ -218,6 +225,17 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                         : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
                           labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
                           on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "preset" ? <Sel v={params[k]} opts={["intraday", "swing", "scalp"]}
+                          labels={{ intraday: "intraday: H4 → H1 → M15", swing: "swing: W1 → D1 → H4", scalp: "scalp: H1 → M15 → M5" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "trigger" ? <Sel v={params[k]} opts={["either", "choch", "engulfing"]}
+                          labels={{ either: "CHOCH or engulfing candle", choch: "CHOCH only", engulfing: "engulfing candle only" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "targets" && d.base === "mtf_alignment" ? <Sel v={params[k]} opts={["htf_levels", "all_levels"]}
+                          labels={{ htf_levels: "the next higher-timeframe levels", all_levels: "all levels (standard)" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "trigger_within_bars" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
+                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}

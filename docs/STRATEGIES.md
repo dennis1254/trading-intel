@@ -342,3 +342,42 @@ M15 FVG or order block left by that move, the stop goes beyond the tap, and the 
 
 All three A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
 and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.
+
+### Timeframe alignment
+
+Built-in, off by default. Top-down multi-timeframe analysis (also called confluence): trade only
+when three timeframes agree. It picks its own direction from the higher timeframe, so it does not
+need the overall bias.
+
+| Preset | Higher (bias) | Middle (pullback) | Lower (entry) | Expiry |
+|---|---|---|---|---|
+| `intraday` (default) | H4 | H1 | M15 | 2 hours |
+| `swing` | W1 | D1 | H4 | 8 hours |
+| `scalp` | H1 | M15 | M5 | 1 hour |
+
+1. **Bias (higher timeframe):** market structure is bullish (higher highs and higher lows) for buys,
+   bearish for sells, and the close is beyond the 50 EMA. A ranging higher timeframe means no trade.
+2. **Setup (middle timeframe):** within the last 12 candles, a pullback against the bias of at least
+   0.5x ATR that reached value, within 0.5x ATR: the 50 EMA, an unmitigated order block or FVG, a
+   support (resistance) level, or the previous breakout (BOS) level. If the pullback breaks the last
+   higher-timeframe swing, the bias is broken and there is no trade.
+3. **Trigger (lower timeframe):** after the pullback's extreme, a CHOCH in the trade direction or an
+   engulfing candle at the pullback, on the lower-timeframe candles of the past hour. Entry is the
+   trigger candle's close (market, or a limit back at it). No chasing: the entry must be within 1.5x
+   middle-timeframe ATR of the pullback's extreme.
+4. **Stop and targets:** the stop goes beyond the lower-timeframe swing that ended the pullback, plus
+   a buffer (tight). TP1-TP3 are the next opposing levels built on the higher timeframe or above
+   (swing levels, H4 order blocks, previous day/week high/low) at the minimum R:R or more. If there is
+   none, the usual targets are used.
+5. **News:** if high-impact news for the instrument is due within 2 hours, it stands aside (no
+   alert at all). Turn `news_blackout` off on a copy to fall back to the usual "wait for the release".
+
+Settings on a copy: `preset`, `htf_ema`, `require_ema`, `require_pullback` (off = "HTF bias + LTF
+trigger" only, for when waiting for perfect alignment misses trades), `pullback_within_bars`,
+`min_pullback_atr`, `value_ema`, `value_atr`, `trigger` (`either`, `choch`, `engulfing`),
+`trigger_within_bars` (empty = the past hour), `max_extension_atr`, `targets` (`htf_levels` or
+`all_levels`) and `news_blackout`. When you pick the swing or scalp preset, set the copy's expiry to
+match (8 or 1 hours). Backtests load M5 history for the scalp preset only.
+
+Alignment improves the odds but guarantees nothing. Position size still comes from your risk per
+trade (a fixed 1-2% is typical). Backtest it before trading it live (see docs/BACKTEST_RESULTS.md).

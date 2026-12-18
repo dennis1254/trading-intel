@@ -279,7 +279,8 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         b = {x["key"]: x["enabled"] for x in c.get("/api/strategies").json()["builtin"]}
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
-                     "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False}
+                     "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False,
+                     "mtf_alignment": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -719,3 +720,105 @@ def test_apa_mtf_uses_an_h1_poi_and_an_m15_choch():
     assert setups._apa_ltf(ctx, "BUY", frames) is None            # M5 entry: no data here
     assert "apa_mtf" in strat.DEFAULT_OFF and not needs_m5({"builtins": ["apa_mtf"]})
     assert strat.CustomStrategy.model_validate(strat.duplicate_builtin("apa_mtf", "copy")).base_params["poi_tf"] == "H1"
+
+
+def _mtf_frames(n=8000, drift=0.000012, sign=1):
+    import numpy as np
+    import pandas as pd
+    idx = pd.date_range("2026-01-05", periods=n, freq="15min", tz="UTC")
+    x = np.arange(n)
+    mid = 1.1 + sign * drift * x + 0.003 * np.sin(x / 40.0) + 0.0006 * np.sin(x / 5.0)   # trend, pullbacks, LTF swings
+    m15 = pd.DataFrame({"open": np.r_[mid[0], mid[:-1]], "close": mid}, index=idx)
+    m15["high"] = m15[["open", "close"]].max(axis=1) + 0.0001
+    m15["low"] = m15[["open", "close"]].min(axis=1) - 0.0001
+    m15["volume"] = 1.0
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+    return {"M15": m15, "H1": m15.resample("1h").agg(agg), "H4": m15.resample("4h").agg(agg),
+            "D1": m15.resample("1D").agg(agg), "W1": m15.resample("W-MON").agg(agg)}
+
+
+def _mtf_ctx(frames, t, event_risk=None):
+    from app.analysis import levels as levels_mod
+    from app.analysis.mtf import analyse_frames
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    fr = {tf: df[df.index + _bar(tf) <= t] for tf, df in frames.items()}
+    mtf = analyse_frames(fr)
+    atr_d1 = mtf.indicators.get("D1", {}).get("atr") or 0.005
+    inst = INSTRUMENTS["EURUSD"]
+    lv = levels_mod.detect(inst, fr, mtf.structures, atr_d1, t.to_pydatetime())
+    price = float(fr["M15"]["close"].iloc[-1])
+    return setups.Context(inst, mtf, lv, price, 0.00008, t.to_pydatetime(), "London", 1.0, None, event_risk,
+                          RiskConfig()), fr
+
+
+def _bar(tf):
+    import pandas as pd
+    return {"M15": pd.Timedelta(minutes=15), "H1": pd.Timedelta(hours=1), "H4": pd.Timedelta(hours=4),
+            "D1": pd.Timedelta(days=1), "W1": pd.Timedelta(weeks=1)}[tf]
+
+
+def _mtf_hits(sign=1, **params):
+    from app.engine import setups
+    frames = _mtf_frames(sign=sign)
+    hits = []
+    for t in frames["H1"].index[-400::3]:
+        ctx, fr = _mtf_ctx(frames, t)
+        for side in ("BUY", "SELL"):
+            s = setups._mtf_alignment(ctx, side, fr, params)
+            if s:
+                hits.append((ctx, fr, s))
+    return hits
+
+
+def test_mtf_alignment_only_trades_with_the_higher_timeframe():
+    up = _mtf_hits(1)
+    assert up and all(s.direction == "BUY" for _, _, s in up)          # dips bought, never sold
+    down = _mtf_hits(-1)
+    assert down and all(s.direction == "SELL" for _, _, s in down)
+    for ctx, _, s in up:
+        assert s.setup_type == "Timeframe alignment" and s.status == "actionable" and s.entry_timeframe == "M15"
+        assert s.stop < s.entry
+        assert any("H1 pullback" in line for line in s.technical)
+        h1_atr = ctx.mtf.indicators["H1"]["atr"]
+        assert s.entry - s.stop < 3 * h1_atr                           # tight LTF stop
+
+
+def test_mtf_alignment_stands_aside_for_news_and_ranges():
+    from app.engine import setups
+    ctx, fr, s = _mtf_hits(1)[0]
+    ctx.event_risk = [{"currency": "USD", "title": "CPI", "time_wat": "14:30"}]
+    assert setups._mtf_alignment(ctx, s.direction, fr) is None
+    assert setups._mtf_alignment(ctx, s.direction, fr, {"news_blackout": False}) is not None
+    ctx.event_risk = None
+    ctx.mtf.structures["H4"].trend = "ranging"
+    assert setups._mtf_alignment(ctx, s.direction, fr) is None
+
+
+def test_mtf_alignment_targets_are_higher_timeframe_levels():
+    from app.analysis.levels import Level
+    from app.engine import setups
+    ctx, fr, s = _mtf_hits(1)[0]
+    risk = s.entry - s.stop
+    mk = lambda px, src: Level(px, "resistance", "major", src, "", "", "")
+    ctx.levels = [mk(s.entry + 2.5 * risk, "H1 swing cluster (3 touches)"),
+                  mk(s.entry + 3 * risk, "H4 swing cluster (2 touches)"),
+                  mk(s.entry + 5 * risk, "Previous week high")]
+    tps, src = setups.htf_targets(ctx, {}, "BUY", s.entry, s.stop, "H4")
+    assert len(tps) == 3 and "H4 swing cluster" in src[0] and "Previous week high" in src[1]
+    assert all("H1" not in x for x in src)                              # H1 levels are not HTF targets
+    ctx.levels, ctx.mtf.structures = [], {}                            # no HTF level at all: standard targets
+    assert setups.htf_targets(ctx, {}, "BUY", s.entry, s.stop, "H4") == ([], [])
+
+
+def test_mtf_alignment_is_a_switched_off_builtin_with_presets():
+    from app.engine import backtest, setups
+    d = strat.duplicate_builtin("mtf_alignment", "Alignment copy")
+    assert d["direction"] == "both" and d["base_params"]["preset"] == "intraday"
+    assert "mtf_alignment" in strat.DEFAULT_OFF and "mtf_alignment" in setups.SELF_DIRECTED
+    assert setups.MTF_PRESETS["swing"] == ("W1", "D1", "H4") and setups.MTF_PRESETS["scalp"] == ("H1", "M15", "M5")
+    scalp = {**d, "base_params": {**d["base_params"], "preset": "scalp"}}
+    assert backtest.needs_m5({"custom": [scalp]}) and not backtest.needs_m5({"custom": [d]})
+    with pytest.raises(ValidationError):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"preset": "monthly"}})

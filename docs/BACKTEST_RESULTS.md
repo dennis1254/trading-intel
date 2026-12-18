@@ -70,3 +70,23 @@ is enough to see a direction, not to rely on a number.
 - Re-run after any scoring change, comparing out-of-sample results only.
 
 Reproduce with `POST /api/backtests` (see docs/TESTING.md) or the dashboard's Backtests page.
+
+## Run: Timeframe alignment (intraday H4/H1/M15), crypto, 1 Jun - 1 Dec 2026
+
+Same data, costs, lifecycle and limitations as the run above (Binance spot BTC, ETH, SOL, XRP, BNB;
+12 bps round trip; hourly evaluation on closed candles), with only this strategy switched on.
+No historical calendar, so the news stand-aside never fired here.
+
+| Set | Trades filled | Win rate | Expectancy | Profit factor | Total | Max drawdown |
+|---|---:|---:|---:|---:|---:|---:|
+| Every candidate scoring ≥ 55 | 569 | 28.1% | −0.01R | 0.99 | −3.0R | 115.2R |
+| Published threshold (≥ 75) | 185 | 29.2% | +0.19R | 1.23 | +35.3R | 54.8R |
+| Walk-forward out-of-sample | 156 | 26.9% | −0.18R | 0.80 | −27.2R | 50.9R |
+
+- Higher scores did better: 55-64 −0.33R, 65-74 0.00R, 75-79 +0.08R, 80-89 +0.20R, 90+ +1.44R (8 trades).
+- Sells (+0.29R, 131 trades) carried the result; buys lost slightly (−0.05R, 54 trades).
+  The period was mostly a crypto downtrend, so this says more about the market than the strategy.
+- By session: London lost heavily (−0.95R, 20 trades); London/New York overlap +0.55R.
+- **Verdict:** positive at the publish threshold in-sample but negative out-of-sample, with deep
+  drawdowns. Not proven on crypto. Leave it off for live alerts until it has been tested on forex
+  and metals history, ideally with the score threshold at 80.

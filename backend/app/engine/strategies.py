@@ -293,11 +293,43 @@ BUILTIN = {
                         "point of interest.",
         "expiry": "3 hours.",
     },
+    "mtf_alignment": {
+        "name": "Timeframe alignment",
+        "timeframe": "H4 bias, H1 pullback, M15 entry (swing W1/D1/H4 or scalp H1/M15/M5 on a copy)",
+        "summary": "Top-down multi-timeframe confluence: the higher timeframe sets the direction, the middle "
+                   "timeframe pulls back to value, and the lower timeframe times the entry. Trade only when all "
+                   "three agree; buy dips in an uptrend, sell rallies in a downtrend, never chase.",
+        "requires": [
+            "Higher timeframe (H4): market structure bullish (higher highs and higher lows) for buys, bearish for "
+            "sells, and the close on the same side of the 50 EMA. Ranging or choppy: no trade. The overall bias is "
+            "not required: this strategy takes its direction from the higher timeframe alone.",
+            "Middle timeframe (H1): within the last 12 candles, a pullback against the bias of at least 0.5x H1 ATR "
+            "that reached value (within 0.5x H1 ATR): the H1 50 EMA, an unmitigated H1 order block or FVG, a "
+            "support (resistance) level, or the previous H1 breakout level. The pullback must not break the last "
+            "H4 swing low (high), or the bias is broken.",
+            "Lower timeframe (M15): after the pullback's extreme, an M15 CHOCH in the trade direction or an "
+            "engulfing candle at the pullback, on one of the last closed M15 candles of the past hour.",
+            "Not chasing: the entry is no more than 1.5x H1 ATR from the pullback's extreme.",
+            "News: no high-impact release for the instrument's currencies within the next 2 hours (stand aside).",
+        ],
+        "entry": "The close of the trigger candle: at market if price is at or better, otherwise a limit back at it.",
+        "stop": "Beyond the M15 swing that formed at the end of the pullback, plus a buffer (10% of M15 ATR, at "
+                "least 2x spread). Tight by design.",
+        "targets": "TP1-TP3 at the next opposing levels built on H4 or higher (H4/D1/W1/MN swing levels, H4 order "
+                   "blocks, previous day/week high/low) with at least the minimum R:R. If none exists, the usual "
+                   "targets.",
+        "confirmation": "Already confirmed by the closed trigger candle (status actionable).",
+        "invalidation": "M15 close beyond the stop's swing; an H4 close beyond the last H4 swing cancels the bias.",
+        "expiry": "2 hours (1 hour for scalp, 8 hours for swing).",
+        "evidence": "Alignment improves the odds but guarantees nothing. Size positions at a fixed 1-2% risk and "
+                    "judge it on its own backtest before trading it live.",
+    },
 }
-SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
+SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
+                      "mtf_alignment"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-               "apa", "apa_ltf", "apa_mtf"}
+               "apa", "apa_ltf", "apa_mtf", "mtf_alignment"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -556,13 +588,32 @@ class ApaMtfParams(ApaParams):
     choch_within_bars: int = Field(8, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
 
 
+class MtfAlignmentParams(BaseModel):
+    preset: Literal["intraday", "swing", "scalp"] = Field(
+        "intraday", description="timeframes: intraday H4/H1/M15, swing W1/D1/H4, scalp H1/M15/M5")
+    htf_ema: int = Field(50, ge=10, le=250, description="higher-timeframe close must be beyond this EMA")
+    require_ema: bool = Field(True, description="also require the higher-timeframe close beyond its EMA")
+    require_pullback: bool = Field(True, description="require a middle-timeframe pullback to value (off = HTF bias + LTF trigger)")
+    pullback_within_bars: int = Field(12, ge=3, le=100, description="pullback within the last N middle-timeframe candles")
+    min_pullback_atr: float = Field(0.5, ge=0, le=5, description="pullback depth at least this many middle-timeframe ATRs")
+    value_ema: int = Field(50, ge=5, le=250, description="middle-timeframe EMA that counts as value")
+    value_atr: float = Field(0.5, ge=0, le=3, description="pullback within this many middle-timeframe ATRs of value")
+    trigger: Literal["either", "choch", "engulfing"] = Field("either", description="lower-timeframe entry trigger")
+    trigger_within_bars: int | None = Field(None, ge=1, le=100, description="trigger on the last N lower-timeframe candles (empty = the past hour)")
+    max_extension_atr: float = Field(1.5, gt=0, le=10, description="entry at most this many middle-timeframe ATRs from the pullback extreme")
+    targets: Literal["htf_levels", "all_levels"] = Field("htf_levels", description="aim at higher-timeframe levels or all levels")
+    news_blackout: bool = Field(True, description="stand aside when high-impact news is due within 2 hours")
+    model_config = {"extra": "forbid"}
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
-               "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams}
+               "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
+               "mtf_alignment": MtfAlignmentParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
-               "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3}
+               "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2}
 
 
 class Offsets(BaseModel):
@@ -584,7 +635,8 @@ class CustomStrategy(BaseModel):
     best_sessions_only: bool = Field(False, description="Trade each instrument only in its best sessions.")
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
-                  "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf"] | None = Field(
+                  "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
+                  "mtf_alignment"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -904,7 +956,8 @@ def duplicate_builtin(key: str, name: str) -> dict:
         "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
-        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm") else "H1",
+        "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
+                                             "mtf_alignment") else "H1",
         "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
     }).model_dump(by_alias=True)
