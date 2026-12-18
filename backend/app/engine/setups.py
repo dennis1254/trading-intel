@@ -1042,8 +1042,212 @@ def _apa_core(ctx: Context, direction: str, frames, p: dict, label: str, expiry_
 BUILDERS["apa"] = _apa
 BUILDERS["apa_ltf"] = _apa_ltf
 BUILDERS["apa_mtf"] = _apa_mtf
+
+
+# ------------------------------------------------------- timeframe alignment
+MTF_PRESETS = {"intraday": ("H4", "H1", "M15"), "swing": ("W1", "D1", "H4"), "scalp": ("H1", "M15", "M5")}
+MTF_EXPIRY_H = {"M5": 1, "M15": 2, "H1": 4, "H4": 8}
+_TF_RANK = {"M5": 0, "M15": 1, "M30": 2, "H1": 3, "H4": 4, "D1": 5, "W1": 6, "MN1": 7}
+_TF_MINUTES = {"M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440, "W1": 10080}
+
+
+def _level_tf(source: str) -> str | None:
+    """Timeframe a level was built on, read from its label ('H4 swing cluster', 'Previous week high')."""
+    head = source.split(" ", 1)[0]
+    if head in _TF_RANK:
+        return head
+    if source.startswith("Previous day"):
+        return "D1"
+    if source.startswith("Previous week"):
+        return "W1"
+    return None
+
+
+def htf_targets(ctx: Context, frames, direction: str, entry: float, stop: float, htf: str):
+    """TP1-TP3 at opposing levels built on `htf` or higher (the 'next HTF level'). Returns ([], []) when
+    none gives the minimum R:R, so the setup falls back to the standard targets."""
+    sign = 1 if direction == "BUY" else -1
+    risk = abs(entry - stop)
+    if not risk:
+        return [], []
+    opposing = {"resistance", "supply", "liquidity"} if sign > 0 else {"support", "demand", "liquidity"}
+    cands = [(lv.price, lv.source) for lv in ctx.levels
+             if lv.kind in opposing and _TF_RANK.get(_level_tf(lv.source) or "", -1) >= _TF_RANK[htf]]
+    tfs = [t for t in ("H4", "D1", "W1", "MN1") if _TF_RANK[t] >= _TF_RANK[htf]]
+    cands += [(px, f"{tf} swing level ({n} touch{'es' if n > 1 else ''})")
+              for px, tf, n in tested_levels(ctx, frames, tfs, 1)]
+    beyond = sorted([c for c in cands if (c[0] - entry) * sign > 0], key=lambda c: (c[0] - entry) * sign)
+    targets, sources = [], []
+    for px, src in beyond:
+        front = px - sign * min(0.05 * risk, abs(px - entry) * 0.05)     # fill before the reaction
+        if not targets and (front - entry) * sign < ctx.cfg.min_rr * risk:
+            continue
+        if targets and (front - targets[-1]) * sign < 0.5 * risk:
+            continue
+        targets.append(round(front, 10))
+        sources.append(f"{src} (HTF level)")
+        if len(targets) == 3:
+            break
+    if not targets:
+        return [], []
+    while len(targets) < 3:
+        nxt = targets[-1] + sign * risk
+        targets.append(round(nxt, 10))
+        sources.append(f"Projection ({abs(nxt - entry) / risk:.1f}R, no further HTF level)")
+    return targets, sources
+
+
+def _engulfing(df, i: int, sign: int) -> bool:
+    o, c = df["open"].to_numpy(), df["close"].to_numpy()
+    if i < 1:
+        return False
+    if sign > 0:
+        return c[i - 1] < o[i - 1] and c[i] > o[i] and c[i] >= o[i - 1] and o[i] <= c[i - 1] \
+            and (c[i] - o[i]) > (o[i - 1] - c[i - 1])
+    return c[i - 1] > o[i - 1] and c[i] < o[i] and c[i] <= o[i - 1] and o[i] >= c[i - 1] \
+        and (o[i] - c[i]) > (c[i - 1] - o[i - 1])
+
+
+def _mtf_alignment(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """Top-down timeframe alignment. The higher timeframe sets the direction (structure + EMA), the
+    middle timeframe must have pulled back to value in that direction, and the lower timeframe times the
+    entry with a CHOCH or an engulfing candle at the pullback. Stop beyond the lower-timeframe swing,
+    targets at the next higher-timeframe level."""
+    from ..analysis.indicators import ema
+    p = {"preset": "intraday", "htf_ema": 50, "require_ema": True, "require_pullback": True,
+         "pullback_within_bars": 12, "min_pullback_atr": 0.5, "value_ema": 50, "value_atr": 0.5,
+         "trigger": "either", "trigger_within_bars": None, "max_extension_atr": 1.5,
+         "targets": "htf_levels", "news_blackout": True, **(params or {})}
+    htf, mid, ltf = MTF_PRESETS[p["preset"]]
+    sign = 1 if direction == "BUY" else -1
+    d = "bullish" if sign > 0 else "bearish"
+    if p["news_blackout"] and ctx.event_risk:
+        return None                                      # stand aside around high-impact releases
+    h_st, m_st, l_st = (ctx.mtf.structures.get(t) for t in (htf, mid, ltf))
+    h_df, m_df, l_df = (frames.get(t) for t in (htf, mid, ltf))
+    if None in (h_st, m_st, l_st) or h_df is None or m_df is None or l_df is None:
+        return None
+    m_atr = ctx.mtf.indicators.get(mid, {}).get("atr")
+    if not m_atr:
+        return None
+
+    # 1. Higher timeframe: structure trend (HH/HL or LH/LL) and price on the right side of its EMA.
+    if h_st.trend != d:
+        return None
+    h_close = float(h_df["close"].iloc[-1])
+    h_ema = None
+    if p["require_ema"]:
+        if len(h_df) < p["htf_ema"]:
+            return None
+        h_ema = float(ema(h_df["close"], p["htf_ema"]).iloc[-1])
+        if (h_close - h_ema) * sign <= 0:
+            return None
+    side = "low" if sign > 0 else "high"
+    h_swing = next((sw for sw in reversed(h_st.swings) if sw.kind == side), None)
+    lines = [f"{htf} bias {d}: market structure {'higher highs and higher lows' if sign > 0 else 'lower highs and lower lows'}"
+             + (f", close {'above' if sign > 0 else 'below'} the {p['htf_ema']} EMA ({h_ema:.5g})" if h_ema else "")]
+
+    # 2. Middle timeframe: a pullback against the bias that reached value.
+    if p["require_pullback"]:
+        win = m_df.iloc[-p["pullback_within_bars"]:]
+        ext_i = int(win["high"].to_numpy().argmax() if sign > 0 else win["low"].to_numpy().argmin())
+        after = win.iloc[ext_i:]
+        if len(after) < 2:
+            return None
+        anchor_i = int(after["low"].to_numpy().argmin() if sign > 0 else after["high"].to_numpy().argmax())
+        anchor = float(after["low"].iloc[anchor_i] if sign > 0 else after["high"].iloc[anchor_i])
+        anchor_t = after.index[anchor_i]
+        top = float(win["high"].iloc[ext_i] if sign > 0 else win["low"].iloc[ext_i])
+        if (top - anchor) * sign < p["min_pullback_atr"] * m_atr:
+            return None
+        tol = p["value_atr"] * m_atr
+        values = []
+        if len(m_df) >= p["value_ema"]:
+            v_ema = ema(m_df["close"], p["value_ema"]).loc[anchor_t]
+            if (anchor - float(v_ema)) * sign <= tol:
+                values.append(f"{mid} {p['value_ema']} EMA ({float(v_ema):.5g})")
+        for z in m_st.order_blocks + m_st.fvgs:
+            if z.kind.startswith(d) and not z.mitigated and z.bottom - tol <= anchor <= z.top + tol:
+                values.append(f"{mid} {'order block' if z.kind.endswith('_ob') else 'FVG'} {z.bottom:.5g}-{z.top:.5g}")
+                break
+        sr = {"support", "demand"} if sign > 0 else {"resistance", "supply"}
+        lvl = next((lv for lv in sorted(ctx.levels, key=lambda lv: abs(lv.price - anchor))
+                    if lv.kind in sr and abs(lv.price - anchor) <= tol), None)
+        if lvl:
+            values.append(f"{lvl.source} at {lvl.price:.5g}")
+        bos = next((e for e in reversed(m_st.events) if e.kind == "BOS" and e.direction == d), None)
+        if bos and abs(bos.level - anchor) <= tol:
+            values.append(f"previous {mid} breakout level {bos.level:.5g}")
+        if not values:
+            return None
+        lines.append(f"{mid} pullback of {abs(top - anchor) / m_atr:.1f}x ATR to {anchor:.5g} "
+                     f"({anchor_t.isoformat()[:16]} UTC) reached value: {'; '.join(values)}")
+    else:
+        seg = l_df.iloc[-12:]
+        j = int(seg["low"].to_numpy().argmin() if sign > 0 else seg["high"].to_numpy().argmax())
+        anchor = float(seg["low"].iloc[j] if sign > 0 else seg["high"].iloc[j])
+        anchor_t = seg.index[j]
+        lines.append(f"{mid} pullback not required (HTF bias + LTF trigger)")
+    if h_swing is not None and (anchor - h_swing.price) * sign <= 0:
+        return None                                      # the pullback broke the HTF structure: not a dip
+    # 3. Lower timeframe: the pullback ends (CHOCH or engulfing candle), after the pullback extreme.
+    n = len(l_df)
+    within = p["trigger_within_bars"] or max(1, 60 // _TF_MINUTES[ltf])     # default: one hourly scan
+    l_atr = ctx.mtf.indicators.get(ltf, {}).get("atr") or 0
+    trig_i, trig_txt = None, ""
+    if p["trigger"] in ("choch", "either"):
+        e = _recent(l_st, "CHOCH", d, n, within)
+        if e and l_df.index[e.idx] >= anchor_t:
+            trig_i, trig_txt = e.idx, f"{ltf} {d} CHOCH through {e.level:.5g}"
+    if trig_i is None and p["trigger"] in ("engulfing", "either"):
+        zone_tol = max(p["value_atr"] * m_atr, l_atr)
+        for i in range(n - 1, max(n - within, 1) - 1, -1):
+            if l_df.index[i - 1] < anchor_t or not _engulfing(l_df, i, sign):
+                continue
+            ext = min(l_df["low"].iloc[i - 1], l_df["low"].iloc[i]) if sign > 0 else \
+                max(l_df["high"].iloc[i - 1], l_df["high"].iloc[i])
+            if abs(float(ext) - anchor) <= zone_tol:
+                trig_i, trig_txt = i, f"{ltf} {d} engulfing candle at the pullback"
+                break
+    if trig_i is None:
+        return None
+    close_px = float(l_df["close"].iloc[trig_i])
+    trig_t = l_df.index[trig_i].isoformat()[:16]
+    lines.append(f"{trig_txt}, closed at {close_px:.5g} ({trig_t} UTC)")
+
+    # 4. Stop beyond the LTF swing; no chasing an extended move.
+    prior = [sw for sw in l_st.swings if sw.idx <= trig_i and sw.kind == side
+             and l_df.index[sw.idx] >= anchor_t - pd.Timedelta(minutes=_TF_MINUTES[mid])]
+    seg = l_df.iloc[max(0, trig_i - 12):trig_i + 1]
+    extreme = prior[-1].price if prior else float(seg["low"].min() if sign > 0 else seg["high"].max())
+    stop = extreme - sign * _buffer(ctx, ltf)
+    at_market = (ctx.price - close_px) * sign <= 0
+    entry = ctx.price if at_market else close_px
+    if (entry - stop) * sign <= 0:
+        return None
+    if (entry - anchor) * sign > p["max_extension_atr"] * m_atr:
+        return None
+    targets, sources = ([], [])
+    if p["targets"] == "htf_levels":
+        targets, sources = htf_targets(ctx, frames, direction, entry, stop, htf)
+        lines.append(f"Targets at the next {htf}-or-higher levels" if targets
+                     else f"No {htf}-or-higher level at {ctx.cfg.min_rr:g}R or more: standard targets used")
+    return Setup(
+        ctx.inst.symbol, direction, "Timeframe alignment", "market" if at_market else "limit", "actionable",
+        entry, (min(entry, close_px), max(entry, close_px)), stop, targets, sources, ltf, ctx.price,
+        technical=lines,
+        confirmation=f"Confirmed: {htf}, {mid} and {ltf} aligned {d} on closed candles.",
+        invalidation=f"{ltf} close {'below' if sign > 0 else 'above'} {extreme:.5g} (the {ltf} swing); "
+                     + (f"{htf} close {'below' if sign > 0 else 'above'} {h_swing.price:.5g} breaks the bias."
+                        if h_swing is not None else "an HTF structure break cancels the bias."),
+        expiry=ctx.now + timedelta(hours=MTF_EXPIRY_H[ltf]),
+    )
+
+
+BUILDERS["mtf_alignment"] = _mtf_alignment
 # Built-ins that choose their own direction instead of following the overall bias.
-SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest"}
+SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
+                 "mtf_alignment"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

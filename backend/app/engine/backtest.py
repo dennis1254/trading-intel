@@ -58,6 +58,7 @@ def needs_m5(strategies: dict | None) -> bool:
     if M5_STRATEGIES & set(strategies.get("builtins") or []):
         return True
     return any((c.get("base") in M5_STRATEGIES) or (c.get("base_params") or {}).get("entry_tf") == "M5"
+               or (c.get("base") == "mtf_alignment" and (c.get("base_params") or {}).get("preset") == "scalp")
                for c in strategies.get("custom") or [])
 
 
