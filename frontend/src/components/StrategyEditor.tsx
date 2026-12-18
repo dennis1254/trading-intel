@@ -105,6 +105,16 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     trigger: "Lower-timeframe entry trigger", trigger_within_bars: "Trigger on the last (lower-timeframe candles, empty = past hour)",
     max_extension_atr: "Do not chase: entry within (× middle-timeframe ATR of the pullback extreme)",
     targets: "Take-profits at", news_blackout: "Stand aside when high-impact news is due within 2 hours" },
+  mtf_pullback_breakdown: { setups: "Entry setups", require_d1: "Stand aside while D1 structure is ranging",
+    counter_trend: "After an H4 flip against D1: counter-trend at half size (off = stand aside)",
+    zone_atr: "Zone half-width (× H1 ATR)", round_step_pips: "Round numbers every (pips; 50 = xx.00 and xx.50, 0 = off)",
+    trigger_within_bars: "Rejection candle on the last (15m candles)", break_within_bars: "1H breakout close within the last (H1 candles)",
+    max_stop_atr: "Skip if the stop is farther than (× H1 ATR)", tp1_min_rr: "TP1: next level at least (R)",
+    tp2_min_rr: "TP2: next level at least (R)", tp1_close: "Share closed at TP1 (stop then to break-even)",
+    require_fib: "Require the 61.8% retracement in the pullback zone", skip_london_open: "Stand aside in the first 30 min of the London open",
+    asian_hours: "Thin Asian hours", news_minutes: "Stand aside before high-impact news (minutes, 0 = off)",
+    cb_flat: "Be flat 1 hour before a central-bank decision", friday_cutoff: "Friday: no entries after 17:00 Lagos, flat by 20:00",
+    holiday: "Christmas / New Year weeks", loss_streak: "After losses in a row today (auto-trading)", loss_streak_n: "Losses in a row" },
 };
 
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
@@ -234,7 +244,19 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                         : k === "targets" && d.base === "mtf_alignment" ? <Sel v={params[k]} opts={["htf_levels", "all_levels"]}
                           labels={{ htf_levels: "the next higher-timeframe levels", all_levels: "all levels (standard)" }}
                           on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "trigger_within_bars" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
+                        : k === "setups" ? <Sel v={params[k]} opts={["both", "pullback", "breakdown"]}
+                          labels={{ both: "pullback and breakdown", pullback: "pullback (15m rejection) only", breakdown: "breakdown retest only" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "asian_hours" ? <Sel v={params[k]} opts={["half_size", "skip", "allow"]}
+                          labels={{ half_size: "fade range edges at half size", skip: "stand aside", allow: "trade normally" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "holiday" ? <Sel v={params[k]} opts={["half_size", "skip", "off"]}
+                          labels={{ half_size: "half size", skip: "stand aside", off: "no change" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "loss_streak" ? <Sel v={params[k]} opts={["half_size", "stop", "off"]}
+                          labels={{ half_size: "half size", stop: "stop for the day", off: "no change" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "trigger_within_bars" && d.base === "mtf_alignment" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
                         on={(x) => u("base_params")({ ...params, [k]: x })} />

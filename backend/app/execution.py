@@ -352,11 +352,16 @@ class Executor:
             data["confirmed"] = pl.get("status") == "actionable"
             data["min_rr"] = pl.get("min_rr_required", pl.get("min_rr"))
             data["strategy"] = strategy_key(sig.setup_type, pl)
+            data["size_mult"] = float(pl.get("size_mult") or 1.0)
+            data["loss_streak"] = pl.get("loss_streak")
             day = self._day_start(now)
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
             working = db.scalars(select(AutoTrade).where(AutoTrade.status.in_(WORKING))).all()
-            realised = sum(t.profit or 0 for t in db.scalars(select(AutoTrade).where(AutoTrade.closed_at >= day)).all())
+            closed_today = db.scalars(select(AutoTrade).where(AutoTrade.closed_at >= day)
+                                      .order_by(AutoTrade.closed_at.desc())).all()
+            profits_today = [t.profit or 0 for t in closed_today]     # most recent first
+            realised = sum(profits_today)
             db.commit()
 
         if not cfg.enabled:
@@ -438,7 +443,20 @@ class Executor:
             except Exception as exc:
                 return skip(f"no fresh quote: {exc}", ok=False, symbol=sym)
 
-        risk_money = round(acc["balance"] * cfg.risk_pct / 100, 2)
+        size = min(max(d.get("size_mult") or 1.0, 0.0), 1.0)
+        rule = d.get("loss_streak") or {}
+        if rule.get("after") and rule.get("action") in ("half_size", "stop"):
+            streak = 0
+            for pr in profits_today:
+                if pr < 0:
+                    streak += 1
+                else:
+                    break
+            if streak >= rule["after"]:
+                if rule["action"] == "stop":
+                    return skip(f"{streak} losses in a row today: this strategy stops for the day", symbol=sym)
+                size *= 0.5
+        risk_money = round(acc["balance"] * cfg.risk_pct / 100 * size, 2)
         client_id = f"s{signal_id}"
         with self.sf() as db:
             t = AutoTrade(signal_id=signal_id, client_id=client_id, created_at=now, symbol=sym, direction=d["direction"], kind=kind,

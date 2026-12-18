@@ -280,7 +280,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
                      "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False,
-                     "mtf_alignment": False}
+                     "mtf_alignment": False, "mtf_pullback_breakdown": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -834,3 +834,137 @@ def test_strategy_key_from_payload_or_setup_type():
     assert strategy_key("Something else") is None
     assert strategy_label("custom:Gold scalp") == "Custom: Gold scalp"
     assert strategy_label("sweep_mss") == "Liquidity sweep + market structure shift"
+
+
+# ------------------------------------------------- MTF trend pullback & breakdown
+_PBD_CACHE: dict = {}
+
+
+def _pbd_hits(sign=1, **params):
+    from app.engine import setups
+    key = (sign, tuple(sorted(params.items())))
+    if key not in _PBD_CACHE:
+        frames = _mtf_frames(sign=sign)
+        hits = []
+        for t in frames["H1"].index[-300::3]:
+            ctx, fr = _mtf_ctx(frames, t)
+            for side in ("BUY", "SELL"):
+                s = setups._mtf_pullback_breakdown(ctx, side, fr, {"require_d1": False, **params})
+                if s:
+                    hits.append((ctx, fr, s))
+        _PBD_CACHE[key] = hits
+    return _PBD_CACHE[key]
+
+
+def test_pbd_sells_rallies_in_a_downtrend_and_buys_dips_in_an_uptrend():
+    for sign, side in ((1, "BUY"), (-1, "SELL")):
+        hits = _pbd_hits(sign)
+        assert hits and all(s.direction == side for _, _, s in hits)
+        kinds = {s.setup_type for _, _, s in hits}
+        assert kinds == {"MTF trend pullback", "MTF breakdown retest"}
+        for ctx, fr, s in hits:
+            sg = 1 if side == "BUY" else -1
+            assert (s.entry - s.stop) * sg > 0 and s.min_rr == 1.3 and s.tp_weights == [0.5, 0.0, 0.5]
+            mid = sum(s.entry_zone) / 2
+            if s.order_type == "limit":
+                assert s.entry == pytest.approx(mid)            # R:R is measured from the middle of the entry zone
+            assert s.rr[0] >= 1.3 and s.targets[1] == s.targets[2]
+            assert s.close_by is not None and s.close_by.astimezone(setups_wat()).strftime("%a %H:%M") == "Fri 20:00"
+            assert s.expiry <= s.close_by
+            assert any("Lagos" in line for line in s.technical)
+
+
+def _pbd_first(sign=-1):
+    import copy
+    return copy.deepcopy(_pbd_hits(sign)[0])          # tests below mutate the context
+
+
+def setups_wat():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo("Africa/Lagos")
+
+
+def test_pbd_pullback_needs_a_rejection_close_not_a_touch():
+    for ctx, fr, s in _pbd_hits(-1):
+        if s.setup_type != "MTF trend pullback":
+            continue
+        m15 = fr["M15"].tail(4)
+        close_px, edge = s.entry_zone                             # sells: rejection close .. zone bottom
+        c = m15[(m15["close"] - close_px).abs() < 1e-12]
+        assert len(c) and (c["high"] >= edge).all() and (c["close"] < edge).all()
+
+
+def test_pbd_breakdown_enters_on_the_retest_of_the_broken_level():
+    for ctx, fr, s in _pbd_hits(-1):
+        if s.setup_type != "MTF breakdown retest":
+            continue
+        bottom, top = s.entry_zone
+        h1 = fr["H1"].tail(13)
+        broke = (h1["close"] < bottom) & (h1["close"].shift() >= bottom)
+        assert broke.any()                                        # a 1H close beyond the level
+        assert s.stop > top                                       # stop beyond the level and the breakout candle
+        assert ctx.price <= top                                   # not reclaimed
+
+
+def test_pbd_filters_stand_aside():
+    from app.engine import setups
+    ctx, fr, s = _pbd_first()
+    p = {"require_d1": False}
+    run = lambda: setups._mtf_pullback_breakdown(ctx, s.direction, fr, p)
+    assert run() is not None
+    now = ctx.now
+    ctx.calendar = [{"currency": "JPY", "title": "CPI y/y", "time": (now + timedelta(minutes=45)).isoformat()}]
+    assert run() is None                                          # within an hour before high-impact news
+    ctx.calendar = [{"currency": "JPY", "title": "CPI y/y", "time": (now - timedelta(minutes=5)).isoformat()}]
+    if (now - timedelta(minutes=5)).hour == now.hour:
+        assert run() is None                                      # the 1H candle with the release is still open
+    ctx.calendar = [{"currency": "CHF", "title": "SNB Policy Rate", "time": (now + timedelta(hours=5)).isoformat()}]
+    got = run()
+    assert got is not None and got.close_by == now + timedelta(hours=4) and "SNB Policy Rate" in got.close_reason
+    ctx.calendar = None
+    ctx.mtf.structures["D1"].trend = "ranging"
+    assert setups._mtf_pullback_breakdown(ctx, s.direction, fr) is None    # require_d1: no daily trend, stand aside
+
+
+def test_pbd_counter_trend_is_half_size_and_optional():
+    from app.engine import setups
+    ctx, fr, s = _pbd_first()
+    ctx.mtf.structures["D1"].trend = "bullish"                    # H4 broke down against an up-trending daily
+    got = setups._mtf_pullback_breakdown(ctx, s.direction, fr)
+    assert got is not None and got.size_mult == 0.5 and any("Counter-trend" in x for x in got.technical)
+    assert setups._mtf_pullback_breakdown(ctx, s.direction, fr, {"counter_trend": False}) is None
+
+
+def test_pbd_time_rules():
+    from app.engine import setups
+    utc = timezone.utc
+    assert setups.london_open_window(datetime(2026, 12, 18, 8, 10, tzinfo=utc))       # 09:10 Lagos in winter
+    assert not setups.london_open_window(datetime(2026, 12, 18, 8, 40, tzinfo=utc))
+    assert setups.london_open_window(datetime(2026, 7, 15, 7, 10, tzinfo=utc))         # 08:10 BST in summer
+    assert setups.friday_flat_time(datetime(2026, 12, 16, 9, tzinfo=utc)) == datetime(2026, 12, 18, 19, tzinfo=utc)
+    assert setups.holiday_week(datetime(2026, 12, 28, tzinfo=utc)) and not setups.holiday_week(datetime(2026, 12, 18, tzinfo=utc))
+    assert setups.is_cb_decision("BOJ Policy Rate") and setups.is_cb_decision("Federal Funds Rate")
+    assert setups.is_cb_decision("SNB Monetary Policy Assessment") and setups.is_cb_decision("Main Refinancing Rate")
+    assert not setups.is_cb_decision("CPI m/m")
+
+
+def test_pbd_friday_cutoff_and_holiday_half_size():
+    from app.engine import setups
+    ctx, fr, s = _pbd_first()
+    ctx.now = datetime(2026, 12, 18, 16, 30, tzinfo=timezone.utc)   # Friday 17:30 Lagos
+    assert setups._mtf_pullback_breakdown(ctx, s.direction, fr, {"require_d1": False}) is None
+    ctx.now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)       # Christmas week, Tuesday
+    got = setups._mtf_pullback_breakdown(ctx, s.direction, fr, {"require_d1": False, "holiday": "skip"})
+    assert got is None
+
+
+def test_pbd_is_a_switched_off_builtin_with_validated_settings():
+    from app.engine import setups
+    d = strat.duplicate_builtin("mtf_pullback_breakdown", "CHFJPY pullbacks")
+    assert d["direction"] == "both" and d["entry_timeframe"] == "M15" and d["base_params"]["tp1_min_rr"] == 1.3
+    assert "mtf_pullback_breakdown" in strat.DEFAULT_OFF and "mtf_pullback_breakdown" in setups.SELF_DIRECTED
+    assert strat.strategy_key("MTF breakdown retest") == "mtf_pullback_breakdown"
+    with pytest.raises(ValidationError):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"tp1_min_rr": 3, "tp2_min_rr": 2}})
+    with pytest.raises(ValidationError):
+        strat.CustomStrategy.model_validate({**d, "base_params": {"asian_hours": "sometimes"}})
