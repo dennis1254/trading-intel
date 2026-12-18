@@ -381,3 +381,56 @@ match (8 or 1 hours). Backtests load M5 history for the scalp preset only.
 
 Alignment improves the odds but guarantees nothing. Position size still comes from your risk per
 trade (a fixed 1-2% is typical). Backtest it before trading it live (see docs/BACKTEST_RESULTS.md).
+
+### MTF trend pullback & breakdown
+
+Built-in, off by default. Pure price action (no indicators), written for CHF/JPY but usable on any pair.
+It picks its own direction from D1 and H4 structure, so it does not need the overall bias. Times in
+its notes are shown in UTC and Lagos time.
+
+1. **Bias (D1 + H4 only):** the last H4 structure break (a candle *close* beyond the most recent swing;
+   a wick does not count) must be in the trade direction, and D1 structure must agree (lower highs and
+   lower lows for sells, higher highs and higher lows for buys). D1 ranging: stand aside
+   (`require_d1` off = trade the H4 bias alone).
+2. **After a flip** (H4 broke against the daily trend): counter-trend trades only, at half size, with a
+   1H close as the trigger. `counter_trend` off = stand aside instead.
+3. **Key zones**, marked before any trade: broken support/resistance (role reversal), the latest H1/H4
+   swing highs and lows, the last Tokyo, London and New York session highs/lows, round numbers
+   (xx.00/xx.50: `round_step_pips` 50) and every level the engine already detects. Levels closer than
+   the zone width (0.15x H1 ATR each side) merge into one zone that keeps all its reasons. The 61.8%
+   retracement of the last H1 leg is noted as confluence (`require_fib` makes it mandatory).
+4. **Setups**
+   - **A) Pullback:** a 15m rejection candle on the last hour of candles: the wick goes into the zone
+     *and* the candle closes back outside it. A touch alone is not a trigger.
+   - **B) Breakdown:** a 1H close beyond a level within the last 12 H1 candles, not reclaimed since.
+     Entry on the retest from the other side (a limit order at the level), never the breakout candle.
+     If price ran to TP1 without a retest, the trade is skipped (never chase).
+   - **C) Counter-trend:** A or B after a flip, half size, triggered on H1.
+5. **Risk:** the entry zone is the rejection close to the zone edge (pullback) or the broken level
+   (breakdown). Entry and R:R are measured from its middle (a limit there, or market if price is already
+   there or better). The stop goes just beyond the zone or swing that invalidates the idea, never a fixed
+   pip count, and the setup is skipped if that is more than 2.5x H1 ATR away. TP1 is the next zone at
+   1.3R or more and closes 50% (the stop then moves to break-even); TP2 is the next zone at 2.5R or more
+   (a 2.5R projection if there is none). The strategy's minimum R:R is 1:1.3.
+6. **Filters (stand aside):**
+   - the first 30 minutes of the London open (08:00-08:30 London: 09:00-09:30 Lagos in winter,
+     08:00-08:30 Lagos in summer);
+   - within 1 hour before a high-impact release for either currency, and after it until the 1H candle
+     that contains it has closed (trade the reaction only after a 1H close);
+   - Friday after 17:00 Lagos (no new entries). Every trade is closed by Friday 20:00 Lagos: no weekend
+     holds;
+   - central-bank decisions (Fed, SNB, BoJ, ECB and others) for either currency: trades are closed one
+     hour before, and no setup is published with less than an hour to go;
+   - thin Asian hours: pullbacks (fading a range edge) only, at half size (`asian_hours`: or stand aside,
+     or trade normally);
+   - Christmas and New Year (24 December to 1 January): half size (`holiday`: or stand aside).
+7. **Size:** set your risk per trade at 1-2% in the auto-trading settings. Half-size setups (counter-trend,
+   Asian hours, holidays) are sized at half of it, in the position plan and in auto-trading. After 2 losses
+   in a row on the same day, auto-trading halves this strategy's size (`loss_streak`: or stops it for the
+   day).
+
+What it does not do: the hourly scan, signal cards and Telegram alerts replace the strategy text's
+"output format" (Section 7), and the trade history and performance pages replace the running trade
+log. This strategy is discretionary and has not been backtested on forex history here: judge it on its
+log in R per trade, not on single trades. Backtests have no calendar, so the news and central-bank rules
+never fire there.

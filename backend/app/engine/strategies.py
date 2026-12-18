@@ -324,12 +324,57 @@ BUILTIN = {
         "evidence": "Alignment improves the odds but guarantees nothing. Size positions at a fixed 1-2% risk and "
                     "judge it on its own backtest before trading it live.",
     },
+    "mtf_pullback_breakdown": {
+        "name": "MTF trend pullback & breakdown",
+        "timeframe": "D1 + H4 bias, H1 levels, M15 trigger (price action, no indicators)",
+        "summary": "Pure price action, built for CHF/JPY but works on any pair. Sell rallies into resistance (buy dips "
+                   "into support) on a 15m rejection candle, or trade the retest of a level broken by a 1H close. "
+                   "Counter-trend only after an H4 structure break, at half size. Stands aside at the London open, "
+                   "around high-impact news, late on Friday and before central-bank decisions.",
+        "requires": [
+            "Bias from D1 and H4 only: the last H4 structure break (a candle close beyond the most recent swing; a wick "
+            "does not count) is in the trade direction, and D1 structure agrees (lower highs and lower lows for sells, "
+            "higher highs and higher lows for buys).",
+            "After a flip (H4 broke against the daily trend): counter-trend trades only, at half size, with a 1H close "
+            "trigger. Option: stand aside instead.",
+            "Key zones marked first: broken support/resistance (role reversal), the latest H1/H4 swing highs and lows, "
+            "the last Tokyo, London and New York session highs/lows, round numbers (xx.00 and xx.50) and every level the "
+            "engine detects. Levels close together merge into one zone that keeps all its reasons. The 61.8% "
+            "retracement of the last H1 leg is noted as confluence (optional requirement).",
+            "A) Pullback: a 15m rejection candle on the last hour of candles: the wick goes into the zone AND the candle "
+            "closes back outside it. A touch alone is not a trigger.",
+            "B) Breakdown: a 1H close beyond a level within the last 12 H1 candles, not reclaimed since; entry on the "
+            "retest from the other side, never on the breakout candle. Skipped if price ran to TP1 without a retest.",
+            "Filters (stand aside): first 30 minutes of the London open (08:00-08:30 London, 09:00-09:30 Lagos in "
+            "winter); within 1 hour before a high-impact release for either currency, and after it until the 1H "
+            "candle containing it has closed; Friday after 17:00 Lagos. Thin Asian hours: pullbacks (fading a range "
+            "edge) only, at half size. Christmas/New Year (24 Dec-1 Jan): half size. Price mid-range between zones: "
+            "no trade.",
+        ],
+        "entry": "From the middle of the entry zone (R:R is measured there): pullback, between the rejection close and "
+                 "the zone edge; breakdown, the broken level itself. Limit order at the middle, or at market if price "
+                 "is already there or better.",
+        "stop": "Just beyond the zone or swing that invalidates the idea (the zone's far side or the rejection wick; the "
+                "breakout candle's extreme for breakdowns), plus a buffer. Not a fixed pip count. Skipped if wider than "
+                "2.5x H1 ATR.",
+        "targets": "The next support/resistance zones: TP1 at the first one at least 1.3R away (closes 50% and moves the "
+                   "stop to break-even), TP2 at the next one at 2.5R or more (a 2.5R projection only if there is none). "
+                   "This strategy's minimum R:R is 1:1.3. Auto-trading places one take-profit, chosen in its settings.",
+        "confirmation": "Already confirmed by the closed rejection candle (pullback) or the 1H breakout close "
+                        "(breakdown; the order waits at the retest).",
+        "invalidation": "A close beyond the stop's zone or swing; an H4 close beyond the last H4 swing flips the bias.",
+        "expiry": "2 hours (pullback), 6 hours (breakdown retest). Trades are closed by Friday 20:00 Lagos (no weekend "
+                  "holds) and 1 hour before a central-bank decision for either currency.",
+        "evidence": "Discretionary and not backtested on forex history here: judge it on its trade log (R per trade), "
+                    "not on single trades. Risk 1-2% per trade; auto-trading halves the size after 2 losses in a row "
+                    "in a day (option: stop for the day).",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                      "mtf_alignment"}
+                      "mtf_alignment", "mtf_pullback_breakdown"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-               "apa", "apa_ltf", "apa_mtf", "mtf_alignment"}
+               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -340,6 +385,7 @@ def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
 CUSTOM_PREFIX = "custom:"
 # setup_type -> built-in key, for signals published before setups carried their strategy.
 _SETUP_TYPE_KEYS = {"News shock retest": "news_shock_retest", "Trend pullback to demand": "zone_pullback",
+                    "MTF trend pullback": "mtf_pullback_breakdown", "MTF breakdown retest": "mtf_pullback_breakdown",
                     "Trend pullback to supply": "zone_pullback"}
 
 
@@ -631,14 +677,45 @@ class MtfAlignmentParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class PullbackBreakdownParams(BaseModel):
+    setups: Literal["both", "pullback", "breakdown"] = Field("both", description="which entry setups to take")
+    require_d1: bool = Field(True, description="stand aside while D1 structure is ranging (off = H4 bias alone)")
+    counter_trend: bool = Field(True, description="after an H4 flip against D1: trade it at half size (off = stand aside)")
+    zone_atr: float = Field(0.15, gt=0, le=2, description="zone half-width around a level (x H1 ATR)")
+    round_step_pips: float = Field(50.0, ge=0, le=100_000, description="round-number step in pips (50 = xx.00 and xx.50; 0 = off)")
+    trigger_within_bars: int = Field(4, ge=1, le=48, description="rejection candle on the last N trigger candles")
+    break_within_bars: int = Field(12, ge=1, le=100, description="1H breakout close within the last N H1 candles")
+    max_stop_atr: float = Field(2.5, gt=0, le=10, description="skip if the stop is farther than this (x H1 ATR)")
+    tp1_min_rr: float = Field(1.3, ge=0.5, le=10, description="TP1 at the next level at least this many R away")
+    tp2_min_rr: float = Field(2.5, ge=1, le=20, description="TP2 at the next level at least this many R away")
+    tp1_close: float = Field(0.5, gt=0, lt=1, description="share closed at TP1 (the stop then moves to break-even)")
+    require_fib: bool = Field(False, description="require the 61.8% retracement inside the pullback zone")
+    skip_london_open: bool = Field(True, description="stand aside in the first 30 minutes of the London open")
+    asian_hours: Literal["half_size", "skip", "allow"] = Field("half_size", description="thin Asian hours")
+    news_minutes: int = Field(60, ge=0, le=600, description="stand aside this long before high-impact news (0 = off)")
+    cb_flat: bool = Field(True, description="be flat 1 hour before a central-bank decision")
+    friday_cutoff: bool = Field(True, description="no entries after 17:00 Lagos on Friday, flat by 20:00")
+    holiday: Literal["half_size", "skip", "off"] = Field("half_size", description="Christmas/New Year weeks")
+    loss_streak: Literal["half_size", "stop", "off"] = Field("half_size", description="after losses in a row today")
+    loss_streak_n: int = Field(2, ge=1, le=10, description="losses in a row that count")
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _tp_order(self):
+        if self.tp2_min_rr < self.tp1_min_rr:
+            raise ValueError("TP2's R:R must be at or beyond TP1's")
+        return self
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
                "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
-               "mtf_alignment": MtfAlignmentParams}
+               "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
-               "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2}
+               "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2,
+               "mtf_pullback_breakdown": 4}
 
 
 class Offsets(BaseModel):
@@ -661,7 +738,7 @@ class CustomStrategy(BaseModel):
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
                   "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
-                  "mtf_alignment"] | None = Field(
+                  "mtf_alignment", "mtf_pullback_breakdown"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -933,6 +1010,8 @@ def _from_base(strat: CustomStrategy, ctx, direction: str, frames, lines: list[s
     s.setup_type = f"Custom: {strat.name}"
     s.technical = lines + s.technical
     s.expiry = ctx.now + timedelta(hours=strat.expiry_hours)
+    if s.close_by is not None and s.expiry > s.close_by:
+        s.expiry = s.close_by            # never outlive the built-in's own close time (e.g. Friday flat)
     return _finish(strat, ctx, s)
 
 
@@ -982,7 +1061,7 @@ def duplicate_builtin(key: str, name: str) -> dict:
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
         "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
-                                             "mtf_alignment") else "H1",
+                                             "mtf_alignment", "mtf_pullback_breakdown") else "H1",
         "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
     }).model_dump(by_alias=True)

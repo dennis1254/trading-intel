@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -72,6 +73,8 @@ class Setup:
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
+    size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
+    loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
     strategy: str = ""              # which strategy made it: built-in key or "custom:<name>" (auto-trading filters on it)
 
     @property
@@ -104,6 +107,7 @@ class Context:
     simulated: bool = False
     news: dict | None = None        # news_alignment() result; None = no news data
     rules: object | None = None     # engine.trade_rules.TradeRules; None = no trade-management rules
+    calendar: list[dict] | None = None  # high-impact events for the currencies, -2 h to +72 h; None = unknown
 
 
 # ------------------------------------------------------------------ helpers
@@ -1246,9 +1250,433 @@ def _mtf_alignment(ctx: Context, direction: str, frames, params: dict | None = N
 
 
 BUILDERS["mtf_alignment"] = _mtf_alignment
+
+
+
+# ------------------------------------------- MTF trend pullback & breakdown
+PBD_DEFAULTS = {"setups": "both", "require_d1": True, "counter_trend": True, "zone_atr": 0.15,
+                "round_step_pips": 50.0, "trigger_within_bars": 4, "break_within_bars": 12, "max_stop_atr": 2.5,
+                "tp1_min_rr": 1.3, "tp2_min_rr": 2.5, "tp1_close": 0.5, "require_fib": False,
+                "skip_london_open": True, "asian_hours": "half_size", "news_minutes": 60, "cb_flat": True,
+                "friday_cutoff": True, "holiday": "half_size", "loss_streak": "half_size", "loss_streak_n": 2}
+CB_WORDS = ("rate decision", "rate statement", "monetary policy", "policy rate", "cash rate", "bank rate",
+            "fomc", "funds rate", "main refinancing", "interest rate", "overnight rate", "official bank rate")
+_TOKYO = ZoneInfo("Asia/Tokyo")
+_LONDON = ZoneInfo("Europe/London")
+_NY = ZoneInfo("America/New_York")
+_WAT = ZoneInfo("Africa/Lagos")
+
+
+def _utc_wat(t) -> str:
+    """'13:15 UTC (14:15 Lagos)': chart times are UTC, the user reads Lagos time."""
+    t = pd.Timestamp(t)
+    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+    return f"{t.strftime('%a %H:%M')} UTC ({t.tz_convert(_WAT).strftime('%H:%M')} Lagos)"
+
+
+def london_open_window(now: datetime) -> bool:
+    """The first 30 minutes of the London open (08:00-08:30 London time; 09:00-09:30 Lagos in winter)."""
+    lt = now.astimezone(_LONDON)
+    return lt.weekday() < 5 and lt.hour == 8 and lt.minute < 30
+
+
+def holiday_week(now: datetime) -> bool:
+    """Christmas and New Year: thin liquidity from 24 December to 1 January."""
+    d = now.astimezone(_WAT)
+    return (d.month == 12 and d.day >= 24) or (d.month == 1 and d.day == 1)
+
+
+def is_cb_decision(title: str) -> bool:
+    t = title.lower()
+    return any(w in t for w in CB_WORDS)
+
+
+def friday_flat_time(now: datetime) -> datetime:
+    """Friday 20:00 Lagos of the current week: no weekend holds."""
+    loc = now.astimezone(_WAT)
+    days = (4 - loc.weekday()) % 7
+    f = (loc + timedelta(days=days)).replace(hour=20, minute=0, second=0, microsecond=0)
+    if f <= loc:
+        f += timedelta(days=7)
+    return f.astimezone(timezone.utc)
+
+
+@dataclass
+class PbdZone:
+    bottom: float
+    top: float
+    sources: list[str]
+
+    @property
+    def mid(self) -> float:
+        return (self.top + self.bottom) / 2
+
+
+def _session_extremes(h1, now: datetime) -> list[tuple[float, str]]:
+    """Highs and lows of the last finished Tokyo, London and New York sessions (closed H1 candles)."""
+    out = []
+    for name, tz, start, end in (("Tokyo", _TOKYO, 9, 18), ("London", _LONDON, 8, 17), ("New York", _NY, 8, 17)):
+        loc = now.astimezone(tz)
+        for back in range(0, 4):
+            day = (loc - timedelta(days=back)).date()
+            if day.weekday() >= 5:
+                continue
+            s = datetime(day.year, day.month, day.day, start, tzinfo=tz)
+            e = datetime(day.year, day.month, day.day, end, tzinfo=tz)
+            if e > now:
+                continue
+            seg = h1[(h1.index >= pd.Timestamp(s)) & (h1.index < pd.Timestamp(e))]
+            if len(seg) >= 3:
+                out += [(float(seg["high"].max()), f"{name} session high"), (float(seg["low"].min()), f"{name} session low")]
+            break
+    return out
+
+
+def pbd_zones(ctx: Context, frames, p: dict) -> list[PbdZone]:
+    """Key zones (Section 3): broken levels, recent swing highs/lows, session highs/lows, round numbers,
+    plus every level the engine already detected. Levels closer than the zone width are merged into one zone,
+    which keeps all their reasons (the confluence)."""
+    atr = ctx.mtf.indicators.get("H1", {}).get("atr")
+    h1 = frames.get("H1")
+    if not atr or h1 is None or not len(h1):
+        return []
+    w = p["zone_atr"] * atr
+    raw: list[tuple[float, float, str]] = []           # (bottom, top, source)
+    for lv in ctx.levels:
+        if lv.top is not None and lv.bottom is not None:
+            raw.append((lv.bottom, lv.top, lv.source))
+        else:
+            raw.append((lv.price - w, lv.price + w, lv.source))
+    for tf in ("H1", "H4"):
+        st = ctx.mtf.structures.get(tf)
+        if st is None:
+            continue
+        for sw in [x for x in st.swings if x.kind == "high"][-4:] + [x for x in st.swings if x.kind == "low"][-4:]:
+            raw.append((sw.price - w, sw.price + w, f"{tf} swing {sw.kind} {sw.price:.5g}"))
+        for ev in [e for e in st.events if e.kind in ("BOS", "CHOCH")][-4:]:
+            was = "support" if ev.direction == "bearish" else "resistance"
+            now_is = "resistance" if ev.direction == "bearish" else "support"
+            raw.append((ev.level - w, ev.level + w, f"Broken {tf} {was} {ev.level:.5g} (now {now_is})"))
+    for px, src in _session_extremes(h1, ctx.now):
+        raw.append((px - w, px + w, f"{src} {px:.5g}"))
+    step = p["round_step_pips"] * ctx.inst.pip_size
+    if step > 0:
+        base = int(ctx.price / step) * step
+        for k in range(-3, 4):
+            px = round(base + k * step, 10)
+            raw.append((px - w, px + w, f"Round number {px:.5g}"))
+    raw.sort(key=lambda r: r[0])
+    zones: list[PbdZone] = []
+    for b, t, src in raw:
+        if zones and b <= zones[-1].top:
+            z = zones[-1]
+            z.top = max(z.top, t)
+            if src not in z.sources:
+                z.sources.append(src)
+        else:
+            zones.append(PbdZone(b, t, [src]))
+    # A merged chain must stay a zone, not a band: split anything wider than 4x the zone width.
+    return [z for z in zones if z.top - z.bottom <= max(8 * w, 0.75 * atr)]
+
+
+def _fib_618(ctx: Context, sign: int) -> float | None:
+    """61.8% retracement of the last H1 impulse leg in the trend direction."""
+    st = ctx.mtf.structures.get("H1")
+    if st is None:
+        return None
+    highs = [s for s in st.swings if s.kind == "high"]
+    lows = [s for s in st.swings if s.kind == "low"]
+    if not highs or not lows:
+        return None
+    if sign < 0:        # down leg: last swing high, then a lower swing low after it
+        hi = highs[-1]
+        lo = next((s for s in lows if s.idx > hi.idx), None) or lows[-1]
+        return lo.price + 0.618 * (hi.price - lo.price) if hi.price > lo.price else None
+    lo = lows[-1]
+    hi = next((s for s in highs if s.idx > lo.idx), None) or highs[-1]
+    return hi.price - 0.618 * (hi.price - lo.price) if hi.price > lo.price else None
+
+
+def _pbd_targets(zones: list[PbdZone], sign: int, entry: float, stop: float, skip: PbdZone, p: dict):
+    """TP1 at the next level at least tp1_min_rr away, TP2 at the next level at tp2_min_rr or more (a projection
+    to tp2_min_rr only when there is none). Targets sit at the near edge of the opposing zone."""
+    risk = abs(entry - stop)
+    cands = []
+    for z in zones:
+        if z is skip:
+            continue
+        front = z.top if sign < 0 else z.bottom
+        if (front - entry) * sign > 0:
+            cands.append(((front - entry) * sign / risk, front, z))
+    cands.sort(key=lambda c: c[0])
+    tp1 = next((c for c in cands if c[0] >= p["tp1_min_rr"]), None)
+    if tp1 is None:
+        return None
+    tp2 = next((c for c in cands if c[0] >= max(p["tp2_min_rr"], tp1[0] + 0.5)), None)
+    nearer = [c for c in cands if c[0] < tp1[0]]
+    t1 = (round(tp1[1], 10), f"{tp1[2].sources[0]} ({tp1[0]:.1f}R): closes {p['tp1_close']:.0%}, stop to break-even")
+    if tp2 is not None:
+        t2 = (round(tp2[1], 10), f"{tp2[2].sources[0]} ({tp2[0]:.1f}R): closes the rest")
+    else:
+        r = max(p["tp2_min_rr"], tp1[0] + 0.5)
+        t2 = (round(entry + sign * r * risk, 10), f"Projection {r:.1f}R (no level beyond TP1): closes the rest")
+    return t1, t2, nearer
+
+
+def _pbd_bias(ctx: Context, d: str, p: dict) -> str | None:
+    """Section 2. Returns 'trend', 'counter' or None. The H4 bias is the direction of the last H4 structure
+    break, which needs a candle close beyond the swing (a wick does not count). D1 is the structure trend:
+    agreeing = trend trade; opposite = the H4 flipped against it (counter-trend, if allowed); ranging = no daily
+    trend, so stand aside unless require_d1 is off."""
+    h4, d1 = ctx.mtf.structures.get("H4"), ctx.mtf.structures.get("D1")
+    if h4 is None:
+        return None
+    last = next((e for e in reversed(h4.events) if e.kind in ("BOS", "CHOCH")), None)
+    if last is None or last.direction != d:
+        return None
+    d1_trend = d1.trend if d1 is not None else "ranging"
+    if d1_trend == d:
+        return "trend"
+    if d1_trend == "ranging":
+        return None if p["require_d1"] else "trend"
+    return "counter" if p["counter_trend"] else None
+
+
+def _mtf_pullback_breakdown(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """MTF Trend Pullback & Breakdown (price action, no indicators). Bias from D1 + H4 structure; trade a 15m
+    rejection candle out of a key zone (pullback) or the retest of a level broken by a 1H close (breakdown).
+    Counter-trend only after an H4 structure break, at half size. Stands aside at the London open, around
+    high-impact news, late on Friday and before central-bank decisions."""
+    p = {**PBD_DEFAULTS, **(params or {})}
+    sign = 1 if direction == "BUY" else -1
+    d = "bullish" if sign > 0 else "bearish"
+    now = ctx.now
+    wat = now.astimezone(_WAT)
+    notes: list[str] = []
+    size = 1.0
+
+    # ---- Section 6 filters that stand aside for the whole scan
+    if wat.weekday() >= 5:
+        return None
+    if p["friday_cutoff"] and wat.weekday() == 4 and wat.hour >= 17:
+        return None                                       # no new entries after the London close on Friday
+    if p["skip_london_open"] and london_open_window(now):
+        return None
+    events = getattr(ctx, "calendar", None)
+    if events is None:
+        events = ctx.event_risk
+    for e in events or []:
+        try:
+            et = pd.Timestamp(e["time"]).to_pydatetime()
+        except (KeyError, ValueError, TypeError):
+            continue
+        before = p["news_minutes"] and et - timedelta(minutes=p["news_minutes"]) <= now < et
+        h1_after = pd.Timestamp(et).floor("1h").to_pydatetime() + timedelta(hours=1)
+        reacting = p["news_minutes"] and et <= now < h1_after     # trade the reaction only after a 1H close
+        if before or reacting:
+            return None
+    holiday = holiday_week(now)
+    if holiday and p["holiday"] == "skip":
+        return None
+    if holiday and p["holiday"] == "half_size":
+        size, notes = 0.5, notes + ["Holiday week (thin liquidity): half size."]
+    lab = ctx.session_label
+    asian = not any(s in lab for s in ("London", "New York")) and not ctx.inst.trades_24_7
+    if asian and p["asian_hours"] == "skip":
+        return None
+
+    mode = _pbd_bias(ctx, d, p)
+    if mode is None:
+        return None
+    if mode == "counter":
+        size = 0.5
+        notes.append("Counter-trend: H4 broke structure against the daily trend, so half size and a 1H close trigger.")
+    h1 = frames.get("H1")
+    atr = ctx.mtf.indicators.get("H1", {}).get("atr")
+    if h1 is None or len(h1) < 30 or not atr:
+        return None
+    zones = pbd_zones(ctx, frames, p)
+    if not zones:
+        return None
+    h4 = ctx.mtf.structures["H4"]
+    d1 = ctx.mtf.structures.get("D1")
+    swing_kind = "high" if sign < 0 else "low"
+    h4_swing = next((sw for sw in reversed(h4.swings) if sw.kind == swing_kind), None)
+    bias_line = (f"Bias {d}: D1 structure {d1.trend if d1 else 'n/a'}, last H4 structure break {d} (on a close)"
+                 + (f"; invalidated by an H4 close {'above' if sign < 0 else 'below'} {h4_swing.price:.5g}"
+                    if h4_swing else ""))
+
+    cands: list[Setup] = []
+    # ---- A) Pullback: a rejection candle out of a key zone (15m; 1H when counter-trend).
+    if p["setups"] in ("both", "pullback"):
+        tf = "H1" if mode == "counter" else "M15"
+        df = frames.get(tf)
+        if df is not None and len(df) > p["trigger_within_bars"] + 2:
+            hi, lo, cl = (df[c].to_numpy() for c in ("high", "low", "close"))
+            n = len(df)
+            fib = _fib_618(ctx, sign)
+            found = None
+            for i in range(n - 1, max(n - 1 - p["trigger_within_bars"], 1), -1):
+                t_i = df.index[i].to_pydatetime()
+                if p["skip_london_open"] and london_open_window(t_i):
+                    continue
+                hits = []
+                for z in zones:
+                    if sign < 0:   # rally into resistance: wick into the zone, close back below it
+                        ok = hi[i] >= z.bottom and cl[i] < z.bottom and cl[i - 1] <= z.top
+                    else:          # dip into support: wick into the zone, close back above it
+                        ok = lo[i] <= z.top and cl[i] > z.top and cl[i - 1] >= z.bottom
+                    if ok:
+                        hits.append(z)
+                if hits:
+                    found = (i, max(hits, key=lambda z: (len(z.sources), -abs(z.mid - cl[i]))))
+                    break
+            if found:
+                i, z = found
+                fib_ok = fib is not None and z.bottom - 0.1 * atr <= fib <= z.top + 0.1 * atr
+                if not (p["require_fib"] and not fib_ok):
+                    edge = z.bottom if sign < 0 else z.top
+                    ez = (min(cl[i], edge), max(cl[i], edge))
+                    mid_px = (ez[0] + ez[1]) / 2
+                    wick = hi[i] if sign < 0 else lo[i]
+                    far = max(z.top, wick) if sign < 0 else min(z.bottom, wick)
+                    stop = far - sign * _buffer(ctx, tf)
+                    at_market = (ctx.price - mid_px) * sign <= 0 and (ctx.price - stop) * sign > 0
+                    entry = ctx.price if at_market else mid_px
+                    lines = [bias_line,
+                             f"Zone {z.bottom:.5g}-{z.top:.5g}: {'; '.join(z.sources[:4])}"
+                             + (f"; 61.8% retracement {fib:.5g}" if fib_ok else ""),
+                             f"{tf} rejection candle {_utc_wat(df.index[i])}: wick to {wick:.5g} into the zone, "
+                             f"closed back {'below' if sign < 0 else 'above'} it at {cl[i]:.5g}",
+                             f"Entry zone {ez[0]:.5g}-{ez[1]:.5g}; entry and R:R from its middle {mid_px:.5g}"]
+                    s = _pbd_finish(ctx, frames, zones, z, direction, "pullback", tf, entry, ez, stop, at_market,
+                                    lines + notes, p, size, atr,
+                                    confirmation=f"Confirmed: {tf} candle wicked into the zone and closed back outside it.",
+                                    invalidation=f"{tf} close {'above' if sign < 0 else 'below'} {far:.5g} "
+                                                 f"(beyond the zone and the rejection wick).",
+                                    expiry_h=2)
+                    if s is not None:
+                        cands.append(s)
+
+    # ---- B) Breakdown: a 1H close beyond a level, then enter on the retest from the other side.
+    if p["setups"] in ("both", "breakdown") and not (asian and p["asian_hours"] == "half_size"):
+        hi, lo, cl = (h1[c].to_numpy() for c in ("high", "low", "close"))
+        n = len(h1)
+        best = None
+        for z in zones:
+            for j in range(n - 1, max(n - 1 - p["break_within_bars"], 1), -1):
+                broke = (cl[j] < z.bottom and cl[j - 1] >= z.bottom) if sign < 0 else \
+                    (cl[j] > z.top and cl[j - 1] <= z.top)
+                if not broke:
+                    continue
+                after = cl[j + 1:]
+                reclaimed = (after >= z.top).any() if sign < 0 else (after <= z.bottom).any()
+                if not reclaimed and (best is None or (j, len(z.sources)) > (best[0], len(best[1].sources))):
+                    best = (j, z)
+                break
+        if best is not None:
+            j, z = best
+            inside = z.bottom <= ctx.price <= z.top
+            beyond_far = ctx.price > z.top if sign < 0 else ctx.price < z.bottom
+            if not beyond_far:
+                ez = (z.bottom, z.top)
+                mid_px = z.mid
+                far = max(z.top, hi[j]) if sign < 0 else min(z.bottom, lo[j])
+                stop = far - sign * _buffer(ctx, "H1")
+                entry = ctx.price if inside else mid_px
+                # Never chase: if price ran to TP1 after the break without a retest, skip.
+                since = h1.iloc[j + 1:]
+                retested = bool(len(since)) and ((since["high"].max() >= z.bottom) if sign < 0
+                                                 else (since["low"].min() <= z.top))
+                ext = (since["low"].min() if sign < 0 else since["high"].max()) if len(since) else None
+                lines = [bias_line,
+                         f"Level {z.bottom:.5g}-{z.top:.5g} ({'; '.join(z.sources[:4])}) broken by the H1 close "
+                         f"{_utc_wat(h1.index[j])} at {cl[j]:.5g}, not reclaimed since",
+                         "Retest " + ("in progress: price is back at the level" if inside
+                                      else "pending: limit order at the middle of the level"),
+                         f"Entry zone {ez[0]:.5g}-{ez[1]:.5g}; entry and R:R from its middle {mid_px:.5g}"]
+                s = _pbd_finish(ctx, frames, zones, z, direction, "breakdown", "H1", entry, ez, stop, inside,
+                                lines + notes, p, size, atr,
+                                confirmation="Confirmed: H1 closed beyond the level; the entry is the retest, never "
+                                             "the breakout candle.",
+                                invalidation=f"H1 close back {'above' if sign < 0 else 'below'} "
+                                             f"{(z.top if sign < 0 else z.bottom):.5g} (level reclaimed) or price "
+                                             f"beyond {far:.5g}.",
+                                expiry_h=6)
+                if s is not None and ext is not None and not retested and (ext - s.targets[0]) * sign >= 0:
+                    s = None                                    # went straight to target without a retest
+                if s is not None:
+                    cands.append(s)
+
+    if not cands:
+        return None
+    if asian and p["asian_hours"] == "half_size":
+        for s in cands:
+            s.size_mult = min(s.size_mult, 0.5)
+            s.technical.append("Thin Asian hours: only fading a clear range edge, at half size.")
+    best_s = max(cands, key=lambda s: s.rr[0] if s.rr else 0)
+    return best_s
+
+
+def _pbd_finish(ctx: Context, frames, zones, z: PbdZone, direction: str, kind: str, tf: str, entry: float,
+                ez: tuple[float, float], stop: float, at_market: bool, lines: list[str], p: dict, size: float,
+                atr: float, confirmation: str, invalidation: str, expiry_h: float) -> Setup | None:
+    sign = 1 if direction == "BUY" else -1
+    risk = (entry - stop) * sign
+    if risk <= 0 or risk > p["max_stop_atr"] * atr:
+        return None
+    mid_px = (ez[0] + ez[1]) / 2
+    tps = _pbd_targets(zones, sign, mid_px, stop, z, p)
+    if tps is None:
+        return None
+    (tp1, src1), (tp2, src2), nearer = tps
+    if (tp1 - entry) * sign <= 0:
+        return None
+    if nearer:
+        lines.append(f"Nearer level before TP1 ({nearer[0][2].sources[0]}): expect a reaction there.")
+    lines.append(f"Size: {'half' if size < 1 else 'full'} (risk 1-2% of the account; "
+                 f"{'half size' if p['loss_streak'] == 'half_size' else 'stop for the day'} after "
+                 f"{p['loss_streak_n']} losses in a row today)" if p["loss_streak"] != "off" else
+                 f"Size: {'half' if size < 1 else 'full'} (risk 1-2% of the account)")
+    label = "MTF trend pullback" if kind == "pullback" else "MTF breakdown retest"
+    s = Setup(
+        ctx.inst.symbol, direction, label, "market" if at_market else "limit", "actionable",
+        entry, ez, stop, [tp1, tp2, tp2], [src1, src2, "Same as TP2"], tf, ctx.price,
+        technical=lines, confirmation=confirmation, invalidation=invalidation,
+        expiry=ctx.now + timedelta(hours=expiry_h),
+    )
+    s.min_rr = p["tp1_min_rr"]
+    s.tp_weights = [p["tp1_close"], 0.0, round(1 - p["tp1_close"], 4)]
+    s.size_mult = size
+    if p["loss_streak"] != "off":
+        s.loss_streak = {"after": p["loss_streak_n"], "action": p["loss_streak"]}
+    s.rr = [risk_mod.rr(mid_px, stop, t) for t in s.targets]
+    # Be flat by Friday 20:00 Lagos and before a central-bank decision for either currency.
+    flat, why = None, None
+    if p["friday_cutoff"]:
+        flat, why = friday_flat_time(ctx.now), "Friday 20:00 Lagos: no weekend holds."
+    for e in (getattr(ctx, "calendar", None) or []):
+        if not (p["cb_flat"] and is_cb_decision(e.get("title", ""))):
+            continue
+        try:
+            et = pd.Timestamp(e["time"]).to_pydatetime() - timedelta(hours=1)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if et > ctx.now and (flat is None or et < flat):
+            flat, why = et, f"Flat before the {e.get('currency', '')} {e['title']} ({_utc_wat(e['time'])})."
+    if flat is not None:
+        if flat - ctx.now < timedelta(hours=1):
+            return None                                   # not enough time before we must be flat
+        s.close_by, s.close_reason = flat, why
+        if s.expiry > flat:
+            s.expiry = flat
+    return s
+
+
+BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment"}
+                 "mtf_alignment", "mtf_pullback_breakdown"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

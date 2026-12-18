@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -212,6 +213,8 @@ class Scanner:
                       session_score=st.row.get("session_score", 0.5),
                       strength_diff=st.row.get("strength_diff"),
                       event_risk=self.calendar.risk_for(inst, now) if self.calendar.fetched_at else None,
+                      calendar=(self.calendar.risk_for(inst, now, before_min=72 * 60, after_min=120)
+                                if self.calendar.fetched_at else None),
                       cfg=cfg, simulated=st.simulated, news=news_ctx, rules=getattr(self, "_rules", None))
         setups = generate(ctx, st.frames, strategies)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
@@ -373,7 +376,9 @@ class Scanner:
                 if not corr["ok"]:
                     s.warnings.append(corr["message"])
                 try:
-                    plan = risk_mod.position_plan(st.inst, s.entry, s.stop, s.targets, cfg, prices)
+                    plan_cfg = cfg if s.size_mult == 1 else dataclasses.replace(
+                        cfg, risk_per_trade_pct=cfg.risk_per_trade_pct * s.size_mult)
+                    plan = risk_mod.position_plan(st.inst, s.entry, s.stop, s.targets, plan_cfg, prices)
                 except ValueError as exc:
                     s.warnings.append(f"Position sizing unavailable: {exc}")
                     plan = None

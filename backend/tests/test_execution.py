@@ -562,3 +562,25 @@ def test_all_strategies_keeps_the_saved_choice_and_follows_a_rename(sf):
     e.rename_strategy("custom:Old", "custom:New")
     cfg = e.settings()
     assert cfg.strategies == ["custom:New"] and cfg.pair_strategies == {"XAUUSD": ["custom:New", "apa"]}
+
+
+def test_half_size_signals_and_the_loss_streak_rule(sf):
+    tr = trader()
+    e = make(sf, tr, risk_pct=1.0, max_open_trades=5, max_trades_per_day=10, daily_loss_pct=50)
+    rule = {"size_mult": 0.5, "loss_streak": {"after": 2, "action": "half_size"}}
+    run(e.execute(add_signal(sf, payload=rule), NOW))
+    assert tr.fake.calls[-1][1]["risk_money"] == 25.0                  # half of 1% of 5000
+    with sf() as db:                                                   # two losses in a row earlier today
+        for i, pr in enumerate((-50.0, -50.0)):
+            db.add(AutoTrade(signal_id=900 + i, client_id=f"x{i}", created_at=NOW - timedelta(hours=3),
+                             symbol="USDJPY", direction="BUY", kind="market", account="demo", entry=1, stop=0.9,
+                             current_stop=0.9, tp=1.2, risk_money=50, status="closed", profit=pr,
+                             closed_at=NOW - timedelta(hours=2 - i)))
+        db.commit()
+    run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g", payload={"loss_streak": rule["loss_streak"]}), NOW))
+    assert tr.fake.calls[-1][1]["risk_money"] == 25.0                  # full size halved after the streak
+    stop = {"loss_streak": {"after": 2, "action": "stop"}}
+    r = run(e.execute(add_signal(sf, symbol="AUDUSD", dedupe_key="a", payload=stop), NOW))
+    assert r["status"] == "skipped" and "2 losses in a row" in r["reason"]
+    run(e.execute(add_signal(sf, symbol="NZDUSD", dedupe_key="n"), NOW))
+    assert tr.fake.calls[-1][1]["risk_money"] == 50.0                  # other strategies keep their size
