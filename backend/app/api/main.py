@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import desc, select
 
 import asyncio
@@ -946,6 +946,9 @@ class BacktestRequest(BaseModel):
     folds: int = 4
     builtins: list[str] | None = None      # None = the strategies enabled now
     custom_ids: list[int] | None = None
+    capital: float | None = Field(None, gt=0)          # starting balance (USD); None = account balance in settings
+    lot_size: float | None = Field(None, gt=0)         # fixed lots per trade; None = risk % of balance
+    risk_per_trade_pct: float | None = Field(None, gt=0, le=100)  # used when lot_size is None; None = settings
 
 
 async def _run_backtest(run_id: int, cfg: bt.BTConfig):
@@ -1019,8 +1022,10 @@ async def start_backtest(req: BacktestRequest):
     end = req.end if req.end.tzinfo else req.end.replace(tzinfo=timezone.utc)
     cfg = bt.BTConfig(symbols=[s.upper() for s in req.symbols], start=start, end=end,
                       publish_min_score=req.publish_min_score, step_hours=req.step_hours, folds=req.folds,
-                      risk=risk_config(rt.settings), strategies=_backtest_strategies(req).to_config(),
-                      rules=trade_rules.load(rt.sf).model_dump())
+                      risk=risk_config(rt.settings, {"risk_per_trade_pct": req.risk_per_trade_pct}
+                                       if req.risk_per_trade_pct else None),
+                      strategies=_backtest_strategies(req).to_config(),
+                      rules=trade_rules.load(rt.sf).model_dump(), capital=req.capital, lot_size=req.lot_size)
     with rt.sf() as db:
         run = BacktestRun(config=req.model_dump(mode="json"))
         db.add(run)
@@ -1037,7 +1042,8 @@ def list_backtests():
     with rt.sf() as db:
         rows = db.scalars(select(BacktestRun).order_by(desc(BacktestRun.created_at)).limit(50)).all()
         return [{"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "status": r.status,
-                 "config": r.config, "published": (r.summary or {}).get("published"), "error": r.error,
+                 "config": r.config, "published": (r.summary or {}).get("published"),
+                 "account": (r.summary or {}).get("account"), "error": r.error,
                  "simulated": r.simulated, "progress": _progress(db, r)} for r in rows]
 
 

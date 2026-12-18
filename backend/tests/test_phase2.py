@@ -87,6 +87,59 @@ def test_backtest_runs_end_to_end_on_simulated_history():
         assert t["time"] >= start.isoformat()
 
 
+def _acct_trade(sym, time, closed, entry, stop, net_r, published=True):
+    t = bt.BTTrade(sym, time, "BUY", "x", "M15", "London", 80, "A", {}, "trending", entry, stop,
+                   [entry + 1, entry + 2, entry + 3], [1, 2, 3], triggered=True, net_r=net_r, published=published)
+    t.filled, t.closed = time, closed
+    return t
+
+
+def test_account_fixed_lots_turns_r_into_money():
+    # EURUSD: 1 lot = 100,000 units, 20-pip stop = $200 per lot. 0.5 lots -> $100 per R.
+    trades = [_acct_trade("EURUSD", "2026-11-02T08:00", "2026-11-02T12:00", 1.1000, 1.0980, 2.0),
+              _acct_trade("EURUSD", "2026-11-03T08:00", "2026-11-03T12:00", 1.1000, 1.0980, -1.0),
+              _acct_trade("EURUSD", "2026-11-04T08:00", "2026-11-04T12:00", 1.1000, 1.0980, 5.0, published=False)]
+    acc = bt.simulate_account(trades, 10_000, 0.5, 1.0)
+    assert [t.pnl for t in trades[:2]] == [200.0, -100.0]
+    assert trades[2].pnl is None                       # unpublished trades are not traded on the account
+    assert acc["final_balance"] == 10_100 and acc["net_profit"] == 100 and acc["return_pct"] == 1.0
+    assert acc["max_drawdown"] == 100 and trades[1].balance == 10_100
+
+
+def test_account_risk_percent_compounds_on_closed_balance():
+    # XAUUSD: 1 lot = 100 oz, $10 stop = $1,000 per lot. 1% of $10,000 = $100 -> 0.1 lot.
+    trades = [_acct_trade("XAUUSD", "2026-11-02T08:00", "2026-11-02T12:00", 2000, 1990, 3.0),
+              _acct_trade("XAUUSD", "2026-11-02T10:00", "2026-11-02T14:00", 2000, 1990, 1.0),  # opens before #1 closes
+              _acct_trade("XAUUSD", "2026-11-03T08:00", "2026-11-03T12:00", 2000, 1990, 1.0)]
+    acc = bt.simulate_account(trades, 10_000, None, 1.0)
+    assert [t.lots for t in trades] == [0.1, 0.1, 0.1]  # 3rd: balance 10,400 -> 0.104 lots, rounded down
+    assert acc["final_balance"] == 10_500
+    assert acc["risk_per_trade_pct"] == 1.0 and acc["lot_size"] is None
+
+
+def test_account_stops_when_fixed_lots_blow_the_account():
+    trades = [_acct_trade("XAUUSD", f"2026-11-0{i}T08:00", f"2026-11-0{i}T12:00", 2000, 1990, -1.0) for i in range(2, 6)]
+    acc = bt.simulate_account(trades, 1_500, 1.0, 1.0)   # $1,000 lost per trade
+    assert acc["blown"] is True and acc["trades"] == 2 and acc["final_balance"] == -500
+
+
+def test_backtest_report_has_account_with_chosen_capital_and_lots():
+    sim = SimulatedProvider()
+
+    async def loader(inst, tf, s, e):
+        cs = await sim.history(inst, tf, s, e)
+        return cs.df, "simulated", True
+
+    start = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    cfg = bt.BTConfig(symbols=["BTCUSD"], start=start, end=start + timedelta(days=3), step_hours=2,
+                      capital=25_000, lot_size=0.2)
+    rep = asyncio.run(bt.run(None, None, cfg, history_loader=loader))
+    assert rep["config"]["capital"] == 25_000 and rep["config"]["lot_size"] == 0.2
+    assert rep["account"]["starting_capital"] == 25_000 and rep["account"]["sizing"] == "0.2 lots per trade"
+    for t in rep["trades"]:
+        assert (t["lots"] == 0.2) == (t["published"] and t["triggered"])
+
+
 # ------------------------------------------------------------------ news
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
 <item><title>Bank rate increased to 4% - Monetary Policy Summary</title><link>https://x/1</link>
