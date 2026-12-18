@@ -116,7 +116,7 @@ BUILTIN = {
         ],
         "entry": "The close of the M15 CHOCH candle (market, or a limit back at it).",
         "stop": "Beyond the M15 swing the CHOCH turned from, plus a buffer.",
-        "targets": "One take-profit for the whole position: 30 pips (set your own on a copy) or the first "
+        "targets": "One take-profit for the whole position: 30 pips (change it in Settings) or the first "
                    "major opposing level on H1 or above that is at least 1.5R away (swing clusters, order "
                    "blocks/FVGs, previous day/week high/low, equal highs/lows), whichever is nearer. Nearer "
                    "levels are skipped. Placed slightly in front of a level. This strategy's minimum R:R is "
@@ -168,15 +168,15 @@ BUILTIN = {
             "beyond the first, one of them at or beyond the swept level, and a close through the neckline "
             "(the swing between them) on one of the last 6 candles.",
             "With the trend: H4 market structure is bullish for buys, bearish for sells (choose H1, D1 or "
-            "off on a copy).",
+            "off in Settings).",
             "A next opposing level on H1 or higher (H1/H4/D1/W1 swing clusters and order blocks, equal "
             "highs/lows, previous day/week high/low) to aim at.",
         ],
-        "entry": "Your choice (on a copy): on the close of the neckline-break candle (default), or on a "
+        "entry": "Your choice (in Settings): on the close of the neckline-break candle (default), or on a "
                  "retracement to the neckline (limit order). At market if price is already at or better.",
         "stop": "Beyond the sweep extreme (the lower of the two bottoms / higher of the two tops) plus a buffer.",
         "targets": "One take-profit for the whole position at 80% of the distance from entry to the next "
-                   "H1-or-higher opposing level. This strategy's minimum R:R is 1:1.5 (set your own on a copy).",
+                   "H1-or-higher opposing level. This strategy's minimum R:R is 1:1.5 (change it in Settings).",
         "confirmation": "Already confirmed by the closed neckline-break candle (status actionable).",
         "invalidation": "Price beyond the sweep extreme.",
         "expiry": "2 hours.",
@@ -190,7 +190,7 @@ BUILTIN = {
                    "moves the stop to break-even halfway to the target. Time stop after 24 candles.",
         "requires": [
             "Settings (v5 'per-pair table', the default): each pair loads its own shock size and pullback depth "
-            "from the table in the script, for example EURUSD 1.75x / 0.75, GBPJPY 1.5x / 0.15, XAUUSD 1.0x / "
+            "from the table (every row can be edited in Settings), for example EURUSD 1.75x / 0.75, GBPJPY 1.5x / 0.15, XAUUSD 1.0x / "
             "0.1, NAS100 2.0x / 0.65. CHFJPY also has an alternative preset (1.75x / 0.5), used when you tick "
             "'use alternative preset'. Pairs not in the table use the manual numbers. Other modes: manual, or "
             "the v4.1 preset per asset class.",
@@ -215,7 +215,8 @@ BUILTIN = {
         "targets": "Per-pair table: the whole position closes at 2.5R. GBPUSD, AUDCAD and JP225 close 50% at 1R "
                    "and GBPAUD 50% at 2.25R first (stop to break-even), the rest at 2.5R. Manual mode: 50% at TP1, "
                    "the rest at TP2. The account's minimum R:R does not apply. Auto-trading places one "
-                   "take-profit, so there it uses the target chosen in the auto-trading settings.",
+                   "take-profit: the one chosen in the auto-trading settings, or this strategy's own (final target, "
+                   "break-even trigger and time stop) if you tick 'Auto-trading follows this strategy's exits' in Settings.",
         "confirmation": "Already confirmed by the closed rejection candle (status actionable).",
         "invalidation": "Price beyond the stop (the shock candle's far end plus buffer).",
         "expiry": "1 hour to enter; an open trade is closed after 24 candles (the time stop).",
@@ -303,7 +304,7 @@ BUILTIN = {
     },
     "mtf_alignment": {
         "name": "Timeframe alignment",
-        "timeframe": "H4 bias, H1 pullback, M15 entry (swing W1/D1/H4 or scalp H1/M15/M5 on a copy)",
+        "timeframe": "H4 bias, H1 pullback, M15 entry (swing W1/D1/H4 or scalp H1/M15/M5 in Settings)",
         "summary": "Top-down multi-timeframe confluence: the higher timeframe sets the direction, the middle "
                    "timeframe pulls back to value, and the lower timeframe times the entry. Trade only when all "
                    "three agree; buy dips in an uptrend, sell rallies in a downtrend, never chase.",
@@ -367,7 +368,8 @@ BUILTIN = {
                 "2.5x H1 ATR.",
         "targets": "The next support/resistance zones: TP1 at the first one at least 1.3R away (closes 50% and moves the "
                    "stop to break-even), TP2 at the next one at 2.5R or more (a 2.5R projection only if there is none). "
-                   "This strategy's minimum R:R is 1:1.3. Auto-trading places one take-profit, chosen in its settings.",
+                   "This strategy's minimum R:R is 1:1.3. Auto-trading places one take-profit, chosen in its settings, or "
+                   "TP2 with break-even at TP1 if you tick 'Auto-trading follows this strategy's exits' in Settings.",
         "confirmation": "Already confirmed by the closed rejection candle (pullback) or the 1H breakout close "
                         "(breakdown; the order waits at the retest).",
         "invalidation": "A close beyond the stop's zone or swing; an H4 close beyond the last H4 swing flips the bias.",
@@ -613,6 +615,21 @@ class SessionSweepWMParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class NsrPairRow(BaseModel):
+    shock: float = Field(ge=0.25, le=6, description="shock candle range (x ATR of the candle before)")
+    retr: float = Field(ge=0.05, le=1.0, description="pullback depth into the shock candle")
+    tp1: float | None = Field(None, ge=0.25, le=20, description="TP1 override (R): 50% closes there; empty = full exit at the table TP")
+    alt_shock: float | None = Field(None, ge=0.25, le=6, description="alternative preset: shock size")
+    alt_retr: float | None = Field(None, ge=0.05, le=1.0, description="alternative preset: pullback depth")
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _alt_pair(self):
+        if (self.alt_shock is None) != (self.alt_retr is None):
+            raise ValueError("an alternative preset needs both its shock size and its pullback depth")
+        return self
+
+
 class NewsShockParams(BaseModel):
     settings_mode: Literal["per_pair", "manual", "asset_class"] = Field(
         "per_pair", description="per_pair: each pair's settings from the v5 table (pairs not in it use the manual "
@@ -640,7 +657,23 @@ class NewsShockParams(BaseModel):
     strength_min: float = Field(10.0, ge=0, le=100, description="currency-strength gap that counts as a reading")
     backtest_from: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
                                description="YYYY-MM-DD: ignore shocks before this date (empty = no limit)")
+    pair_table: dict[str, NsrPairRow] = Field(
+        default_factory=dict, description="your edits to the per-pair table: a row here replaces the script's row "
+                                          "for that pair, or adds a pair the script does not list")
     model_config = {"extra": "forbid"}
+
+    @field_validator("pair_table", mode="before")
+    @classmethod
+    def _pair_keys(cls, v):
+        if not isinstance(v, dict):
+            return v
+        out = {}
+        for k, row in v.items():
+            key = str(k).strip().upper()
+            if not key.isalnum() or not 2 <= len(key) <= 12:
+                raise ValueError(f"pair table: {k!r} is not an instrument name")
+            out[key] = row
+        return out
 
     @model_validator(mode="before")
     @classmethod
@@ -778,6 +811,8 @@ class CustomStrategy(BaseModel):
     targets: Targets = Field(default_factory=Targets)
     offsets: Offsets = Field(default_factory=Offsets)
     expiry_hours: int = Field(12, ge=1, le=120)
+    follow_exits: bool = Field(False, description="Auto-trading uses this strategy's own take-profit, break-even "
+                                                  "and time stop instead of the auto-trading settings.")
     model_config = {"extra": "forbid", "populate_by_name": True}
 
     @field_validator("symbols")
@@ -1085,16 +1120,20 @@ def _finish(strat: CustomStrategy, ctx, s):
     return s
 
 
-def duplicate_builtin(key: str, name: str) -> dict:
-    """A custom-strategy definition that behaves exactly like the built-in, ready to edit."""
+def duplicate_builtin(key: str, name: str, settings: dict | None = None) -> dict:
+    """A custom-strategy definition that behaves exactly like the built-in, ready to edit.
+
+    settings: your edits to the built-in ({"params": ..., "follow_exits": ...}); the copy starts from them."""
+    settings = settings or {}
     return CustomStrategy.model_validate({
         "name": name, "description": f"Copy of the built-in '{BUILTIN[key]['name']}'. {BUILTIN[key]['summary']}",
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
         "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
                                              "mtf_alignment", "mtf_pullback_breakdown") else "H1",
-        "base": key, "base_params": BASE_PARAMS[key]().model_dump(), "conditions": [],
+        "base": key, "base_params": settings.get("params") or BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
+        "follow_exits": bool(settings.get("follow_exits")),
     }).model_dump(by_alias=True)
 
 
@@ -1104,6 +1143,8 @@ class StrategySet:
     builtins: list[str] = field(default_factory=lambda: [k for k in BUILTIN if k not in DEFAULT_OFF])
     custom: list[CustomStrategy] = field(default_factory=list)
     best_sessions: dict[str, list[str]] = field(default_factory=dict)   # your edits; others use the default
+    builtin_params: dict[str, dict] = field(default_factory=dict)     # your edits to built-ins' settings
+    follow_exits: list[str] = field(default_factory=list)             # built-ins whose own exits auto-trading uses
 
     def best_for(self, inst) -> list[str]:
         from . import sessions
@@ -1111,14 +1152,16 @@ class StrategySet:
 
     def to_config(self) -> dict:
         return {"builtins": list(self.builtins), "custom": [c.model_dump(by_alias=True) for c in self.custom],
-                "best_sessions": dict(self.best_sessions)}
+                "best_sessions": dict(self.best_sessions), "builtin_params": dict(self.builtin_params),
+                "follow_exits": list(self.follow_exits)}
 
     @classmethod
     def from_config(cls, cfg: dict | None) -> "StrategySet":
         if not cfg:
             return cls()
         return cls(list(cfg.get("builtins", [])), [CustomStrategy.model_validate(c) for c in cfg.get("custom", [])],
-                   dict(cfg.get("best_sessions", {})))
+                   dict(cfg.get("best_sessions", {})), dict(cfg.get("builtin_params", {})),
+                   list(cfg.get("follow_exits", [])))
 
     @property
     def needs_neutral_bias(self) -> bool:
@@ -1140,7 +1183,35 @@ def load_active(session_factory) -> StrategySet:
             custom.append(CustomStrategy.model_validate(r.definition))
         except Exception:  # an invalid stored definition is skipped, never half-applied
             continue
-    return StrategySet([k for k in BUILTIN if builtin_enabled(k, toggles)], custom, best)
+    edits = load_builtin_settings(session_factory)
+    return StrategySet([k for k in BUILTIN if builtin_enabled(k, toggles)], custom, best,
+                       {k: v["params"] for k, v in edits.items()},
+                       [k for k, v in edits.items() if v["follow_exits"]])
+
+
+def builtin_settings(key: str, row=None) -> dict:
+    """A built-in's settings: your edits over its defaults. row: the stored BuiltinSettings, if any.
+    A stored edit that no longer validates (e.g. after a code change) falls back to the defaults."""
+    defaults = BASE_PARAMS[key]().model_dump()
+    if row is None:
+        return {"params": defaults, "follow_exits": False, "edited": False}
+    try:
+        params = BASE_PARAMS[key].model_validate({**defaults, **(row.params or {})}).model_dump()
+    except Exception:
+        params = defaults
+    return {"params": params, "follow_exits": bool(row.follow_exits),
+            "edited": params != defaults or bool(row.follow_exits)}
+
+
+def load_builtin_settings(session_factory) -> dict[str, dict]:
+    """Your edited built-ins only: {key: {"params", "follow_exits", "edited"}}."""
+    from sqlalchemy import select
+    from ..db.models import BuiltinSettings
+    with session_factory() as db:
+        rows = db.scalars(select(BuiltinSettings)).all()
+        out = {r.key: builtin_settings(r.key, r) for r in rows if r.key in BASE_PARAMS}
+        db.commit()
+    return {k: v for k, v in out.items() if v["edited"]}
 
 
 def load_best_sessions(session_factory) -> dict[str, list[str]]:

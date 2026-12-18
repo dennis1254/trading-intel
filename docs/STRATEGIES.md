@@ -10,6 +10,23 @@ them on; new built-ins always start off). Their code is in `backend/app/engine/s
 `backend/app/engine/strategies.py` (`BUILTIN`); a test fails if a built-in has no description.
 Each can be switched off on the Strategies page.
 
+### Editing a built-in's settings
+Click **Settings** on a built-in to change its numbers in place (no copy needed). Your edits are stored
+in the `builtin_settings` table, apply from the next hourly scan, and are used by new backtests of that
+built-in. **Reset to defaults** removes them. **Duplicate** still makes a separate copy, and the copy
+starts from your edited settings. For News Shock Retest every row of the per-pair table (shock size,
+pullback depth, TP1 override and the alternative preset) can be edited, and pairs can be added.
+
+Every strategy (built-in or your own) also has **Auto-trading follows this strategy's exits**. Off (the
+default), auto-trading uses the take-profit and break-even from its own settings. On, for that
+strategy's signals only, auto-trading uses:
+- the take-profit where the strategy closes the last of the position (TP3 for strategies that close in
+  thirds, the single target for full-exit strategies such as the News Shock per-pair table),
+- break-even at the strategy's own trigger (News Shock: halfway to the target by default), or when TP1 is
+  reached if the strategy closes part of the position there,
+- the strategy's time stop (News Shock: 24 candles after entry).
+MT5 gets one take-profit, so partial closes at TP1 are not placed; the stop moves to break-even there instead.
+
 ## Your own strategies
 Build one with the form on the Strategies page or paste JSON (the JSON tab). They are stored in the
 `custom_strategies` table and read fresh by every hourly scan and by backtests.
@@ -124,7 +141,7 @@ the offset never makes the strategy reject its own trades.
 
 Any strategy of your own (copies included) can use
 `"targets": {"type": "pips_or_level", "pips": 30, "min_rr": 1.5}`,
-and the built-in **H4 trend + M15 CHOCH (quick TP)** uses it with 30 pips (change `tp_pips` on a copy).
+and the built-in **H4 trend + M15 CHOCH (quick TP)** uses it with 30 pips (change `tp_pips` in the strategy's Settings).
 
 - One take-profit for the whole position, at whichever price is reached first: `pips` pips from the
   entry, or the first major opposing level on H1 or above that is at least `min_rr` R away (nearer
@@ -221,14 +238,14 @@ is an adaptation and has to earn its place in your own backtests.
 - **Stop:** beyond the pullback's extreme plus a buffer, at least 1x H1 ATR away.
 - **Targets:** next real levels with the normal minimum R:R.
 
-Every number above can be changed on a copy.
+Every number above can be changed in the strategy's Settings.
 
 ### Session sweep + W/M reversal
 
 Built-in, off by default. Your rules, with these readings of the parts that need a definition:
 
 - **Trend:** only reversals in the direction of the H4 trend (H4 market structure bullish for buys,
-  bearish for sells). Choose H1, D1 or off on a copy.
+  bearish for sells). Choose H1, D1 or off in the strategy's Settings.
 - **Previous session:** the most recent trading session that has finished (Sydney, Asian, London or
   New York, times from the Sessions page, DST-aware). Weekends are skipped, so on Monday morning it
   is Friday's New York session. Its low (high) is taken from the M15 candles inside that window.
@@ -240,13 +257,13 @@ Built-in, off by default. Your rules, with these readings of the parts that need
   than 0.5x ATR beyond the first, one of them through the swept level, and a close through the
   neckline (the highest high between the two lows) on one of the last 6 candles.
 - **Entry:** on the close of the breakout candle (default), or on a retracement to the neckline (a
-  limit order). Choose with the "entry" setting on a copy. Expires after 2 hours.
+  limit order). Choose with the "entry" setting in the strategy's Settings. Expires after 2 hours.
 - **Stop:** beyond the lowest point of the sweep and the W (highest of the M) plus the usual buffer.
 - **Take-profit:** one target at 80% of the way from entry to the next H1-or-higher level (H1, H4,
   D1 or W1 levels, previous day or week high/low). No trade if there is no such level ahead.
 - **Minimum R:R:** 1:1.5, because 80% of the way to the next level is often short of 1:2.
 
-Every number above can be changed on a copy (pattern timeframes, range width, TP fraction,
+Every number above can be changed in the strategy's Settings (pattern timeframes, range width, TP fraction,
 minimum R:R, and so on). One extra switch, off by default: "If the next H1+ level is too close, aim
 for the one after". With it on, levels too close for the minimum R:R are skipped instead of the trade.
 
@@ -266,7 +283,7 @@ tested here because no FX history is reachable from the test machine.
 ### News Shock Retest v5.0
 
 Built-in, off by default. A port of the TradingView indicator "News Shock Retest v5.0", running on
-closed H1 candles. All of its inputs are settings on a copy.
+closed H1 candles. All of its inputs are settings in the strategy's Settings.
 
 - **Settings mode** (new in v5):
   - **Per-pair table** (default): each pair loads its own shock size and pullback depth from the
@@ -309,15 +326,15 @@ closed H1 candles. All of its inputs are settings on a copy.
   - Backtests have no historical news or strength data, so the filter has no effect there.
 - **Costs:** the app's own cost model is used (spread, slippage and commission per instrument),
   not the indicator's flat 0.05x ATR.
-- **Auto-trading:** places a single take-profit, so it cannot split 50/50. It uses the target set in
-  the auto-trading settings (TP2 by default), and the break-even rule from the auto-trading settings
-  rather than the strategy's own trigger.
+- **Auto-trading:** places a single take-profit, so it cannot split 50/50. By default it uses the
+  target and break-even rule from the auto-trading settings. Tick "Auto-trading follows this strategy's
+  exits" in the strategy's Settings to use the strategy's own target, break-even trigger and time stop.
 
 ### A.P.A (Advanced Price Action)
 
 Built-in, off by default. A.P.A is the three-step method taught in retail "Advanced Price Action"
 courses: **A**nalysis, **P**oint of interest, **A**ction. The method is a framework, not one fixed
-rule set, so the app pins it down to these rules. Every number below is a setting on a copy.
+rule set, so the app pins it down to these rules. Every number below is a setting in the strategy's Settings.
 
 - **Analysis:** trade only with the higher-timeframe bias. Buy only in the discount half of the H4
   dealing range (from the last H4 swing low to the last H4 swing high), and sell only in the premium
@@ -358,7 +375,7 @@ candles (4 hours), and then an M15 CHOCH prints within the last 8 candles (2 hou
 M15 FVG or order block left by that move, the stop goes beyond the tap, and the setup expires after
 3 hours. Backtests do not need M5 data for it.
 
-All three A.P.A strategies have the same settings on a copy. The POI timeframe can be M15, H1, H4 or D1,
+All three A.P.A strategies have the same settings in the strategy's Settings. The POI timeframe can be M15, H1, H4 or D1,
 and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.
 
 ### Timeframe alignment
@@ -388,9 +405,9 @@ need the overall bias.
    (swing levels, H4 order blocks, previous day/week high/low) at the minimum R:R or more. If there is
    none, the usual targets are used.
 5. **News:** if high-impact news for the instrument is due within 2 hours, it stands aside (no
-   alert at all). Turn `news_blackout` off on a copy to fall back to the usual "wait for the release".
+   alert at all). Turn `news_blackout` off in the strategy's Settings to fall back to the usual "wait for the release".
 
-Settings on a copy: `preset`, `htf_ema`, `require_ema`, `require_pullback` (off = "HTF bias + LTF
+Settings in the strategy's Settings: `preset`, `htf_ema`, `require_ema`, `require_pullback` (off = "HTF bias + LTF
 trigger" only, for when waiting for perfect alignment misses trades), `pullback_within_bars`,
 `min_pullback_atr`, `value_ema`, `value_atr`, `trigger` (`either`, `choch`, `engulfing`),
 `trigger_within_bars` (empty = the past hour), `max_extension_atr`, `targets` (`htf_levels` or

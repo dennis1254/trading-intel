@@ -4,11 +4,47 @@ import { useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { post, send } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
-import { StrategyEditor } from "@/components/StrategyEditor";
+import { BaseParamsForm, FollowExits, StrategyEditor } from "@/components/StrategyEditor";
 import { BestSessions } from "@/components/BestSessions";
 
 function Rule({ label, children }: { label: string; children: React.ReactNode }) {
   return <div><span className="text-zinc-500">{label}: </span>{children}</div>;
+}
+
+function BuiltinSettings({ b, nsrTable, onDone }: { b: any; nsrTable: any; onDone: () => void }) {
+  const [params, setParams] = useState<any>(() => structuredClone(b.params));
+  const [follow, setFollow] = useState<boolean>(!!b.follow_exits);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(f: () => Promise<any>) {
+    setBusy(true); setErr(null);
+    try { await f(); onDone(); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
+  }
+  return (
+    <div className="space-y-3 rounded border border-sky-900 p-3 text-sm">
+      <p className="text-xs text-zinc-400">Changes apply to this built-in from the next hourly scan and to new backtests. Your strategies made with Duplicate are not changed.</p>
+      <BaseParamsForm base={b.key} params={params} defaults={b.default_params} nsrTable={nsrTable} set={setParams} />
+      <FollowExits on={follow} set={setFollow} />
+      {err && <Banner tone="red">{err}</Banner>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="primary" disabled={busy} onClick={() => run(() => send("PUT", `/api/strategies/builtin/${b.key}/settings`, { params, follow_exits: follow }))}>Save settings</button>
+        <button type="button" className="secondary" disabled={busy} onClick={() => { setParams(structuredClone(b.default_params)); setFollow(false); }}>Back to defaults (unsaved)</button>
+        {b.edited && <button type="button" className="secondary" disabled={busy} onClick={() => { if (confirm(`Reset ${b.name} to its default settings?`)) run(() => send("DELETE", `/api/strategies/builtin/${b.key}/settings`)); }}>Reset to defaults</button>}
+        <button type="button" className="secondary" onClick={onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function changes(b: any): string[] {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(b.params ?? {})) {
+    if (JSON.stringify(v) === JSON.stringify(b.default_params?.[k])) continue;
+    if (k === "pair_table") out.push(`per-pair table: ${Object.keys(v as any).join(", ")} edited`);
+    else out.push(`${k.replaceAll("_", " ")} ${Array.isArray(v) ? v.join("/") : v === "" ? "(empty)" : String(v)}`);
+  }
+  if (b.follow_exits) out.push("auto-trading follows this strategy's exits");
+  return out;
 }
 
 function describe(c: any): string {
@@ -31,6 +67,7 @@ export default function Strategies() {
   const { data, loading, error, reload } = useApi<any>("/api/strategies", 60_000);
   const token = useToken();
   const [editing, setEditing] = useState<{ def: any; id?: number; enabled?: boolean } | null>(null);
+  const [tuning, setTuning] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   async function act(f: () => Promise<any>) {
@@ -48,7 +85,7 @@ export default function Strategies() {
           <Card title="Your strategies" right={!editing && <button className="primary" onClick={() => setEditing({ def: data.example })}>New strategy</button>}>
             {editing && (
               <div className="mb-4 rounded border border-sky-900 p-3">
-                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} enabled={editing.enabled ?? true} builtins={data.builtin} onDone={() => { setEditing(null); reload(); }} />
+                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} enabled={editing.enabled ?? true} builtins={data.builtin} nsrTable={data.nsr_table} onDone={() => { setEditing(null); reload(); }} />
               </div>
             )}
             {!data.custom.length && !editing && <p className="text-sm text-zinc-500">No strategies of your own yet. Click New strategy: it opens with an example you can change.</p>}
@@ -95,15 +132,20 @@ export default function Strategies() {
           <Card title="Built-in strategies">
             <div className="grid gap-3 lg:grid-cols-3">
               {data.builtin.map((b: any) => (
-                <div key={b.key} className="space-y-2 rounded border border-zinc-800 p-3 text-sm">
+                <div key={b.key} className={`space-y-2 rounded border border-zinc-800 p-3 text-sm ${tuning === b.key ? "lg:col-span-3" : ""}`}>
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{b.name}</span>{b.enabled ? <Pill tone="green">on</Pill> : <Pill>off</Pill>}
+                    {b.edited && <Pill tone="amber">edited</Pill>}
                     <span className="ml-auto flex gap-2">
+                      <button className="secondary !py-0.5" title="Change this built-in's settings in place"
+                        onClick={() => setTuning(tuning === b.key ? null : b.key)}>Settings</button>
                       <button className="secondary !py-0.5" title="Save an editable copy under Your strategies (it starts switched off)"
                         onClick={() => act(async () => { const c = await post(`/api/strategies/duplicate/${b.key}`, {}); setEditing({ def: c.definition, id: c.id, enabled: c.enabled }); })}>Duplicate</button>
                       <button className="secondary !py-0.5" onClick={() => act(() => send("PUT", `/api/strategies/builtin/${b.key}`, { enabled: !b.enabled }))}>{b.enabled ? "Turn off" : "Turn on"}</button>
                     </span>
                   </div>
+                  {tuning === b.key && <BuiltinSettings b={b} nsrTable={data.nsr_table} onDone={() => { setTuning(null); reload(); }} />}
+                  {b.edited && tuning !== b.key && <p className="text-amber-300">Your settings: {changes(b).join(", ")}</p>}
                   <p className="text-zinc-400">{b.summary}</p>
                   <Rule label="Timeframe">{b.timeframe}</Rule>
                   <div><span className="text-zinc-500">Requires:</span><ul className="list-disc pl-5">{b.requires.map((r: string) => <li key={r}>{r}</li>)}</ul></div>

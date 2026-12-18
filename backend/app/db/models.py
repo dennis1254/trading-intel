@@ -206,6 +206,16 @@ class StrategyToggle(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class BuiltinSettings(Base):
+    """Your edits to a built-in strategy's settings (absent = the built-in's defaults)."""
+    __tablename__ = "builtin_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Auto-trading uses this strategy's own take-profit, break-even and time stop instead of its own settings.
+    follow_exits: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class BestSessionOverride(Base):
     """Your choice of the sessions an instrument trades best in (absent = platform default)."""
     __tablename__ = "best_session_overrides"

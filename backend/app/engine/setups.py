@@ -76,6 +76,7 @@ class Setup:
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
+    follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
     strategy: str = ""              # which strategy made it: built-in key or "custom:<name>" (auto-trading filters on it)
 
     @property
@@ -809,15 +810,17 @@ def nsr_settings(inst, params: dict | None) -> tuple[dict, str]:
         return p, f"asset class preset ({cls})"
     if mode == "per_pair":
         key = nsr_key(inst.symbol)
-        row = NSR_TABLE.get(key)
+        edits = p.get("pair_table") or {}
+        row = edits.get(key) or NSR_TABLE.get(key)
         if row is None:
             return p, f"{key} is not in the per-pair table, so your manual settings"
-        alt = p["use_alt"] and "alt_shock" in row
+        alt = p["use_alt"] and row.get("alt_shock") is not None
         p["shock_mult"] = row["alt_shock"] if alt else row["shock"]
         p["retr"] = row["alt_retr"] if alt else row["retr"]
         p["tp2_r"] = p["table_tp_r"]
-        p["tp1_r"] = row.get("tp1", p["table_tp_r"])
-        return p, f"per-pair table {key}" + (" (alternative preset)" if alt else "")
+        p["tp1_r"] = row["tp1"] if row.get("tp1") is not None else p["table_tp_r"]
+        return p, (f"per-pair table {key}" + (" (your edited row)" if key in edits else "")
+                   + (" (alternative preset)" if alt else ""))
     return p, "your manual settings"
 
 
@@ -1768,15 +1771,17 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
         else:
             dirs = []
         for direction in dirs:
-            s = BUILDERS[key](ctx, direction, frames)
+            s = BUILDERS[key](ctx, direction, frames, active.builtin_params.get(key))
             if s is not None:
                 s.strategy = key
+                s.follow_exits = key in active.follow_exits
                 out.append(s)
     for cs in active.custom:
         for direction in strat_mod.directions(cs, ctx.mtf.bias):
             s = strat_mod.build(cs, ctx, direction, frames, active.best_for(ctx.inst))
             if s is not None:
                 s.strategy = strat_mod.CUSTOM_PREFIX + cs.name
+                s.follow_exits = cs.follow_exits
                 out.append(s)
     return out
 

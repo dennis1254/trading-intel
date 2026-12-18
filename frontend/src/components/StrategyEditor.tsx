@@ -120,6 +120,125 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     holiday: "Christmas / New Year weeks", loss_streak: "After losses in a row today (auto-trading)", loss_streak_n: "Losses in a row" },
 };
 
+/** The settings form of a built-in strategy (used for a built-in itself and for copies of it). */
+export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
+  { base: string; params: Def; defaults?: Def; set: (p: Def) => void; nsrTable?: Record<string, Def> }) {
+  return (
+    <div className="flex flex-wrap gap-4">
+                  {Object.keys(params).filter((k) => k !== "pair_table").map((k) => (
+                    <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[base]?.[k] ?? k}
+                      {Array.isArray(params[k]) ? (
+                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
+                          <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
+                            onChange={(e) => set({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
+                        ))}</span>
+                      ) : k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
+                        on={(x) => set({ ...params, [k]: x })} />
+                        : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
+                          onChange={(e) => set({ ...params, [k]: e.target.checked })} />
+                        : k === "settings_mode" ? <Sel v={params[k]} opts={["per_pair", "manual", "asset_class"]}
+                          labels={{ per_pair: "per-pair table (v5)", manual: "manual (the numbers below)", asset_class: "asset class preset (v4.1)" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "backtest_from" ? <input type="date" className="w-36" value={params[k] ?? ""}
+                          onChange={(e) => set({ ...params, [k]: e.target.value })} />
+                        : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
+                          labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "poi_tf" ? <Sel v={params[k]} opts={["M15", "H1", "H4", "D1"]}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "entry_tf" ? <Sel v={params[k]} opts={["M15", "M5"]}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "stop_at" ? <Sel v={params[k]} opts={["tap", "poi"]}
+                          labels={{ tap: "the tap extreme", poi: "the far side of the zone" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
+                          labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "preset" ? <Sel v={params[k]} opts={["intraday", "swing", "scalp"]}
+                          labels={{ intraday: "intraday: H4 → H1 → M15", swing: "swing: W1 → D1 → H4", scalp: "scalp: H1 → M15 → M5" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "trigger" ? <Sel v={params[k]} opts={["either", "choch", "engulfing"]}
+                          labels={{ either: "CHOCH or engulfing candle", choch: "CHOCH only", engulfing: "engulfing candle only" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "targets" && base === "mtf_alignment" ? <Sel v={params[k]} opts={["htf_levels", "all_levels"]}
+                          labels={{ htf_levels: "the next higher-timeframe levels", all_levels: "all levels (standard)" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "setups" ? <Sel v={params[k]} opts={["both", "pullback", "breakdown"]}
+                          labels={{ both: "pullback and breakdown", pullback: "pullback (15m rejection) only", breakdown: "breakdown retest only" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "asian_hours" ? <Sel v={params[k]} opts={["half_size", "skip", "allow"]}
+                          labels={{ half_size: "fade range edges at half size", skip: "stand aside", allow: "trade normally" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "holiday" ? <Sel v={params[k]} opts={["half_size", "skip", "off"]}
+                          labels={{ half_size: "half size", skip: "stand aside", off: "no change" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "loss_streak" ? <Sel v={params[k]} opts={["half_size", "stop", "off"]}
+                          labels={{ half_size: "half size", stop: "stop for the day", off: "no change" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "trigger_within_bars" && base === "mtf_alignment" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
+                          onChange={(e) => set({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
+                        : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
+                        on={(x) => set({ ...params, [k]: x })} />
+                        : <Num v={params[k]} step={Number.isInteger(defaults?.[k]) ? "1" : "0.1"} on={(x) => set({ ...params, [k]: x })} />}
+                    </label>
+                  ))}
+      {base === "news_shock_retest" && <PairTable rows={params.pair_table ?? {}} table={nsrTable ?? {}} set={(t) => set({ ...params, pair_table: t })} />}
+    </div>
+  );
+}
+
+/** News Shock Retest's per-pair table: the script's rows, with your edits on top. */
+function PairTable({ rows, table, set }: { rows: Record<string, Def>; table: Record<string, Def>; set: (t: Record<string, Def>) => void }) {
+  const [add, setAdd] = useState("");
+  const keys = Array.from(new Set([...Object.keys(table), ...Object.keys(rows)]));
+  const row = (k: string): Def => ({ tp1: null, alt_shock: null, alt_retr: null, ...(table[k] ?? {}), ...(rows[k] ?? {}) });
+  const put = (k: string, f: string, raw: string) => {
+    const r = row(k);
+    const v = raw === "" ? null : Number(raw);
+    set({ ...rows, [k]: { shock: r.shock, retr: r.retr, tp1: r.tp1, alt_shock: r.alt_shock, alt_retr: r.alt_retr, [f]: v } });
+  };
+  const reset = (k: string) => { const n = { ...rows }; delete n[k]; set(n); };
+  const cell = (k: string, f: string, ph = "") => (
+    <td><input type="number" step="0.05" className="w-20" placeholder={ph} value={row(k)[f] ?? ""} onChange={(e) => put(k, f, e.target.value)} /></td>
+  );
+  return (
+    <div className="w-full space-y-1">
+      <div className="font-medium">Per-pair table (used in &quot;per-pair table&quot; mode)</div>
+      <p className="text-xs text-zinc-500">Shock: candle range in ATRs. Pullback: depth into the shock candle (0.5 = half). TP1: R where 50% closes (empty = the whole position at the table TP). Alternative preset: used when &quot;use the alternative preset&quot; is ticked. Edited rows are marked; Reset puts back the script&apos;s row.</p>
+      <div className="max-h-96 overflow-auto">
+        <table className="text-sm">
+          <thead className="sticky top-0 bg-zinc-950"><tr className="text-left text-zinc-500"><th>Pair</th><th>Shock (× ATR)</th><th>Pullback</th><th>TP1 (R)</th><th>Alt shock</th><th>Alt pullback</th><th></th></tr></thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k}>
+                <td className="pr-2">{k}{rows[k] && <span className="ml-1 text-amber-400">edited</span>}</td>
+                {cell(k, "shock")}{cell(k, "retr")}{cell(k, "tp1", "none")}{cell(k, "alt_shock", "none")}{cell(k, "alt_retr", "none")}
+                <td>{rows[k] && <button type="button" className="secondary !px-2 !py-0.5" onClick={() => reset(k)}>{table[k] ? "Reset" : "Remove"}</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex items-center gap-2">
+        <input placeholder="Add a pair, e.g. EURGBP" className="w-48" value={add} onChange={(e) => setAdd(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))} />
+        <button type="button" className="secondary" disabled={add.length < 2 || keys.includes(add)}
+          onClick={() => { set({ ...rows, [add]: { shock: 1.5, retr: 0.5, tp1: null, alt_shock: null, alt_retr: null } }); setAdd(""); }}>Add pair</button>
+      </div>
+    </div>
+  );
+}
+
+/** Shared by built-ins and your own strategies. */
+export function FollowExits({ on, set }: { on: boolean; set: (x: boolean) => void }) {
+  return (
+    <label className="flex items-start gap-2" title="MT5 gets one take-profit: the target where this strategy closes the last of the position. The stop moves to break-even at the strategy's own trigger (or at TP1 if part closes there), and the strategy's time stop closes the trade.">
+      <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+      <span>Auto-trading follows this strategy&apos;s exits
+        <span className="block text-xs text-zinc-500">On: its own take-profit, break-even trigger and time stop. Off: the take-profit and break-even from the auto-trading settings.</span></span>
+    </label>
+  );
+}
+
 function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
   const v: Def = { entry_pips: 0, stop_pips: 0, tp_pips: 0, ...(o ?? {}) };
   const f = (k: string, label: string, help: string) => (
@@ -140,8 +259,8 @@ function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
   );
 }
 
-export function StrategyEditor({ initial, id, enabled = true, builtins = [], onDone }:
-  { initial: Def; id?: number; enabled?: boolean; builtins?: Def[]; onDone: () => void }) {
+export function StrategyEditor({ initial, id, enabled = true, builtins = [], nsrTable, onDone }:
+  { initial: Def; id?: number; enabled?: boolean; builtins?: Def[]; nsrTable?: Record<string, Def>; onDone: () => void }) {
   const [d, setD] = useState<Def>(() => structuredClone(initial));
   const [mode, setMode] = useState<"form" | "json">("form");
   const [json, setJson] = useState("");
@@ -208,70 +327,16 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
 
           {d.base && (() => {
             const b = builtins.find((x) => x.key === d.base);
-            const params = { ...(b?.params ?? {}), ...(d.base_params ?? {}) };
+            const params = { ...(b?.default_params ?? b?.params ?? {}), ...(d.base_params ?? {}) };
             return (
               <div className="space-y-2 rounded border border-sky-900 p-2">
                 <div className="font-medium">Based on the built-in: {b?.name ?? d.base}</div>
                 <p className="text-xs text-zinc-400">Entry, stop-loss and confirmation follow the built-in&apos;s rules with the settings below. Change them, add extra conditions, or use the pip offsets.</p>
+
+                <BaseParamsForm base={d.base} params={params} defaults={b?.default_params ?? b?.params} nsrTable={nsrTable}
+                  set={u("base_params")} />
                 <div className="flex flex-wrap gap-4">
-                  {Object.keys(params).map((k) => (
-                    <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[d.base]?.[k] ?? k}
-                      {Array.isArray(params[k]) ? (
-                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
-                          <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
-                            onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
-                        ))}</span>
-                      ) : k === "zone" ? <Sel v={params[k]} opts={["any", "order_block", "fvg"]} labels={{ any: "order block or FVG", order_block: "order block", fvg: "FVG" }}
-                        on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
-                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
-                        : k === "settings_mode" ? <Sel v={params[k]} opts={["per_pair", "manual", "asset_class"]}
-                          labels={{ per_pair: "per-pair table (v5)", manual: "manual (the numbers below)", asset_class: "asset class preset (v4.1)" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "backtest_from" ? <input type="date" className="w-36" value={params[k] ?? ""}
-                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.value })} />
-                        : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
-                          labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "poi_tf" ? <Sel v={params[k]} opts={["M15", "H1", "H4", "D1"]}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "entry_tf" ? <Sel v={params[k]} opts={["M15", "M5"]}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "stop_at" ? <Sel v={params[k]} opts={["tap", "poi"]}
-                          labels={{ tap: "the tap extreme", poi: "the far side of the zone" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
-                          labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "preset" ? <Sel v={params[k]} opts={["intraday", "swing", "scalp"]}
-                          labels={{ intraday: "intraday: H4 → H1 → M15", swing: "swing: W1 → D1 → H4", scalp: "scalp: H1 → M15 → M5" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "trigger" ? <Sel v={params[k]} opts={["either", "choch", "engulfing"]}
-                          labels={{ either: "CHOCH or engulfing candle", choch: "CHOCH only", engulfing: "engulfing candle only" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "targets" && d.base === "mtf_alignment" ? <Sel v={params[k]} opts={["htf_levels", "all_levels"]}
-                          labels={{ htf_levels: "the next higher-timeframe levels", all_levels: "all levels (standard)" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "setups" ? <Sel v={params[k]} opts={["both", "pullback", "breakdown"]}
-                          labels={{ both: "pullback and breakdown", pullback: "pullback (15m rejection) only", breakdown: "breakdown retest only" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "asian_hours" ? <Sel v={params[k]} opts={["half_size", "skip", "allow"]}
-                          labels={{ half_size: "fade range edges at half size", skip: "stand aside", allow: "trade normally" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "holiday" ? <Sel v={params[k]} opts={["half_size", "skip", "off"]}
-                          labels={{ half_size: "half size", skip: "stand aside", off: "no change" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "loss_streak" ? <Sel v={params[k]} opts={["half_size", "stop", "off"]}
-                          labels={{ half_size: "half size", stop: "stop for the day", off: "no change" }}
-                          on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : k === "trigger_within_bars" && d.base === "mtf_alignment" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
-                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
-                        : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}
-                        on={(x) => u("base_params")({ ...params, [k]: x })} />
-                        : <Num v={params[k]} step={Number.isInteger(b?.params?.[k]) ? "1" : "0.1"} on={(x) => u("base_params")({ ...params, [k]: x })} />}
-                    </label>
-                  ))}
-                  {b?.params && <button type="button" className="secondary self-end" onClick={() => u("base_params")(b.params)}>Reset to built-in</button>}
+                  {b?.params && <button type="button" className="secondary self-end" onClick={() => u("base_params")(b.default_params ?? b.params)}>Reset to built-in</button>}
                 </div>
               </div>
             );
@@ -325,6 +390,7 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
             </div>
           </div>
           <Offsets o={d.offsets} set={u("offsets")} />
+          <FollowExits on={!!d.follow_exits} set={u("follow_exits")} />
         </>
       )}
       {err && <Banner tone="red">{err}</Banner>}
