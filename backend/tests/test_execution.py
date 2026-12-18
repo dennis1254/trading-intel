@@ -584,3 +584,33 @@ def test_half_size_signals_and_the_loss_streak_rule(sf):
     assert r["status"] == "skipped" and "2 losses in a row" in r["reason"]
     run(e.execute(add_signal(sf, symbol="NZDUSD", dedupe_key="n"), NOW))
     assert tr.fake.calls[-1][1]["risk_money"] == 50.0                  # other strategies keep their size
+
+
+def test_follow_the_strategys_own_exits(sf):
+    """A strategy with "auto-trading follows this strategy's exits": its TP, break-even trigger and time stop
+    replace the auto-trading settings for that trade."""
+    tr = trader()
+    e = make(sf, tr, exit_on_choch=False, take_profit="tp1", breakeven_at_r=0)
+    cb = NOW + timedelta(hours=2)
+    sid = add_signal(sf, tp1=1.1050, tp2=1.1050, tp3=1.1050,
+                     payload={"follow_exits": True, "tp_weights": [1.0, 0.0, 0.0], "be_r": 0.5,
+                              "close_by": cb.isoformat(), "close_reason": "Time stop: 24 H1 candles after entry."})
+    assert run(e.execute(sid, NOW))["status"] == "open"
+    assert tr.fake.calls[0][1]["tp"] == 1.105
+    tr.fake.positions[0]["price_current"] = 1.1012          # +0.55R from the 1.1001 fill (risk 21 pips)
+    assert run(e.manage(NOW + timedelta(minutes=5)))[0]["event"] == "breakeven"   # setting is off, strategy's 0.5R wins
+    ev = run(e.manage(cb + timedelta(minutes=1)))
+    assert ev[0]["event"] == "closed" and tr.fake.calls[-1][0] == "close"
+    with sf() as db:
+        assert db.query(AutoTrade).one().close_reason == "Time stop: 24 H1 candles after entry."
+
+
+def test_without_follow_the_auto_trading_settings_apply(sf):
+    tr = trader()
+    e = make(sf, tr, exit_on_choch=False, take_profit="tp1", breakeven_at_r=0)
+    sid = add_signal(sf, payload={"tp_weights": [1.0, 0.0, 0.0], "be_r": 0.5,
+                                  "close_by": (NOW + timedelta(hours=1)).isoformat()})
+    run(e.execute(sid, NOW))
+    assert tr.fake.calls[0][1]["tp"] == 1.104
+    tr.fake.positions[0]["price_current"] = 1.1030
+    assert run(e.manage(NOW + timedelta(hours=2))) == []

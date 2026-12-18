@@ -273,6 +273,25 @@ class BridgeTrader:
             await self.client.aclose()
 
 
+def strategy_exits(payload: dict, entry: float, stop: float, tps: list[float]) -> dict:
+    """A strategy's own exits, for a signal whose strategy has "auto-trading follows this strategy's exits" on.
+
+    MT5 gets one take-profit, so it goes where the last of the position closes (the last target with a share,
+    TP3 when the strategy closes in thirds). The stop moves to break-even at the strategy's own trigger (be_r), or
+    when TP1 is reached if the strategy closes part of the position there. The strategy's time stop applies too."""
+    w = list(payload.get("tp_weights") or [1 / 3, 1 / 3, 1 / 3])
+    last = max((i for i, x in enumerate(w) if x and x > 0), default=2)
+    be = payload.get("be_r")
+    risk = abs(entry - stop)
+    if be is None and last > 0 and w[0] and risk and tps[last] != tps[0]:
+        be = round(abs(tps[0] - entry) / risk, 4)       # part closes at TP1, then the stop goes to break-even
+    cb = payload.get("close_by")
+    if isinstance(cb, str):
+        cb = datetime.fromisoformat(cb)
+    return {"tp": f"tp{last + 1}", "be_r": be, "close_by": _utc(cb),
+            "close_reason": payload.get("close_reason") or "strategy time stop"}
+
+
 def _utc(d: datetime | None) -> datetime | None:
     return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
 
@@ -282,6 +301,7 @@ class Executor:
         self.sf, self.trader, self.md, self.notifier = sf, trader, md, notifier
         self.tz = ZoneInfo(tz)
         self._checked: dict[int, int] = {}
+        self._plans: dict[int, dict | None] = {}      # trade id -> strategy_exits() or None (auto-trading settings)
         self._why: str | None = None          # reason given to closes found during a kill   # trade id -> last exit_tf candle checked for a CHOCH
 
     # ------------------------------------------------------------ state & audit
@@ -354,6 +374,8 @@ class Executor:
             data["strategy"] = strategy_key(sig.setup_type, pl)
             data["size_mult"] = float(pl.get("size_mult") or 1.0)
             data["loss_streak"] = pl.get("loss_streak")
+            data["plan"] = (strategy_exits(pl, sig.entry, sig.stop, [sig.tp1, sig.tp2, sig.tp3])
+                            if pl.get("follow_exits") else None)
             day = self._day_start(now)
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
@@ -422,7 +444,7 @@ class Executor:
         sign = 1 if d["direction"] == "BUY" else -1
         risk_dist = abs(d["entry"] - d["stop"])
         # TP1 was moved in front of an H4/D1/W1 block (trade rules): aim there, not beyond the block.
-        tp = d["tp1"] if d.get("tp_capped") else d[cfg.take_profit]
+        tp = d["tp1"] if d.get("tp_capped") else d[d["plan"]["tp"] if d.get("plan") else cfg.take_profit]
         kind = "limit" if d["order_type"] == "limit" else "market"
         inst = INSTRUMENTS.get(sym)
         if kind == "market" and self.md is not None and inst is not None:
@@ -569,9 +591,23 @@ class Executor:
             return {"trade_id": tid, "event": "expired"}
         return None
 
+    def _plan(self, tid: int, signal_id: int | None) -> dict | None:
+        """The strategy's own exits for this trade, if its strategy has auto-trading follow them."""
+        if tid not in self._plans:
+            plan = None
+            if signal_id:
+                with self.sf() as db:
+                    sig = db.get(Signal, signal_id)
+                    if sig is not None and (sig.payload or {}).get("follow_exits"):
+                        plan = strategy_exits(sig.payload, sig.entry, sig.stop, [sig.tp1, sig.tp2, sig.tp3])
+                    db.commit()
+            self._plans[tid] = plan
+        return self._plans[tid]
+
     async def _manage_open(self, tid, s, pos, cfg: ExecSettings, now):
         if pos is None:
             return await self._record_close(tid, s, now)
+        plan = self._plan(tid, s["signal_id"])
         sign = 1 if s["direction"] == "BUY" else -1
         risk = abs(s["entry"] - s["stop"])
         price = pos["price_current"]
@@ -587,6 +623,13 @@ class Executor:
                 self.audit("exit_eod", reason, symbol=s["symbol"], trade_id=tid, price=price)
                 await self._notify(f"🕔 Auto-trade {s['symbol']} {reason}.")
                 return await self._record_close(tid, s, now, reason=reason)
+        # 0b) the strategy's own time stop (when auto-trading follows the strategy's exits)
+        if plan and plan["close_by"] is not None and now >= plan["close_by"]:
+            reason = plan["close_reason"]
+            await self.trader.close(pos["ticket"])
+            self.audit("exit_time", reason, symbol=s["symbol"], trade_id=tid, price=price)
+            await self._notify(f"⏱ Auto-trade {s['symbol']} closed: {reason}")
+            return await self._record_close(tid, s, now, reason=reason)
         # 1) change of direction
         tf_s = {"M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
         bucket = int(now.timestamp()) // tf_s     # check once per newly closed candle
@@ -598,10 +641,11 @@ class Executor:
                 self.audit("exit_choch", reason, symbol=s["symbol"], trade_id=tid, price=price)
                 await self._notify(f"↩️ Auto-trade {s['symbol']} closed early: {reason}")
                 return await self._record_close(tid, s, now, reason=reason)
-        # 2) breakeven
-        if cfg.breakeven_at_r > 0 and not s["breakeven_at"] and risk > 0:
+        # 2) breakeven: at the strategy's own trigger when auto-trading follows its exits, else the setting
+        be_at = (plan["be_r"] or 0) if plan else cfg.breakeven_at_r
+        if be_at > 0 and not s["breakeven_at"] and risk > 0:
             r_now = (price - s["entry"]) * sign / risk
-            if r_now >= cfg.breakeven_at_r:
+            if r_now >= be_at:
                 inst = INSTRUMENTS.get(s["symbol"])
                 pip = inst.pip_size if inst else 0.0
                 spread = 0.0
@@ -636,6 +680,7 @@ class Executor:
         return None
 
     async def _record_close(self, tid, s, now, reason: str | None = None):
+        self._plans.pop(tid, None)
         res = await self.trader.closed(s["position_ticket"]) if s["position_ticket"] else {"closed": False}
         exit_px = res.get("exit_price")
         reason = reason or self._why

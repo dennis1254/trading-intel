@@ -14,7 +14,7 @@ from sqlalchemy import desc, select
 import asyncio
 import logging
 
-from ..db.models import BacktestRun, BestSessionOverride, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
 from ..engine import risk as risk_mod
@@ -795,10 +795,16 @@ def list_strategies():
         toggles = {t.key: t.enabled for t in db.scalars(select(StrategyToggle)).all()}
         rows = db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()
         custom = [_custom_out(r) for r in rows]
-    return {"builtin": [{"key": k, "enabled": strat.builtin_enabled(k, toggles), "params": strat.BASE_PARAMS[k]().model_dump(), **v}
-                        for k, v in strat.BUILTIN.items()],
-            "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
-            "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS)}
+        stored = {r.key: r for r in db.scalars(select(BuiltinSettings)).all()}
+        builtin = []
+        for k, v in strat.BUILTIN.items():
+            cur = strat.builtin_settings(k, stored.get(k))
+            builtin.append({"key": k, "enabled": strat.builtin_enabled(k, toggles), "params": cur["params"],
+                            "default_params": strat.BASE_PARAMS[k]().model_dump(), "follow_exits": cur["follow_exits"],
+                            "edited": cur["edited"], **v})
+    from ..engine.setups import NSR_TABLE
+    return {"builtin": builtin, "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
+            "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS), "nsr_table": NSR_TABLE}
 
 
 class StrategyIn(BaseModel):
@@ -840,7 +846,8 @@ def duplicate_builtin(key: str):
         while name in names:
             n += 1
             name = f"{base} ({n})"
-        r = CustomStrategyRow(name=name, definition=strat.duplicate_builtin(key, name), enabled=False)
+        cur = strat.builtin_settings(key, db.get(BuiltinSettings, key))
+        r = CustomStrategyRow(name=name, definition=strat.duplicate_builtin(key, name, cur), enabled=False)
         db.add(r)
         db.commit()
         return _custom_out(r)
@@ -899,6 +906,44 @@ def toggle_builtin(key: str, body: EnabledIn):
     return {"key": key, "enabled": body.enabled}
 
 
+class BuiltinSettingsIn(BaseModel):
+    params: dict = {}
+    follow_exits: bool = False
+
+
+@app.put("/api/strategies/builtin/{key}/settings", dependencies=[Depends(require_token)])
+def put_builtin_settings(key: str, body: BuiltinSettingsIn):
+    """Edit a built-in strategy's settings in place. Applies from the next scan (and to new backtests)."""
+    if key not in strat.BUILTIN:
+        raise HTTPException(404)
+    try:
+        params = strat.BASE_PARAMS[key].model_validate(body.params).model_dump()
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc'])) or 'settings'}: {e['msg']}" for e in exc.errors()))
+    with rt.sf() as db:
+        r = db.get(BuiltinSettings, key) or BuiltinSettings(key=key)
+        r.params, r.follow_exits = params, body.follow_exits
+        db.merge(r)
+        db.commit()
+        r = db.get(BuiltinSettings, key)
+        out = strat.builtin_settings(key, r)
+        db.commit()
+    return {"key": key, **out}
+
+
+@app.delete("/api/strategies/builtin/{key}/settings", dependencies=[Depends(require_token)])
+def reset_builtin_settings(key: str):
+    """Back to the built-in's own defaults."""
+    if key not in strat.BUILTIN:
+        raise HTTPException(404)
+    with rt.sf() as db:
+        r = db.get(BuiltinSettings, key)
+        if r is not None:
+            db.delete(r)
+        db.commit()
+    return {"key": key, **strat.builtin_settings(key)}
+
+
 @app.get("/api/sessions/best")
 def best_sessions():
     edits = strat.load_best_sessions(rt.sf)
@@ -951,7 +996,11 @@ def _backtest_strategies(req) -> strat.StrategySet:
             custom.append(_validate_strategy(r.definition))
     if not (req.builtins or custom):
         raise HTTPException(422, "choose at least one strategy")
-    return strat.StrategySet(list(req.builtins or []), custom, strat.load_best_sessions(rt.sf))
+    edits = strat.load_builtin_settings(rt.sf)
+    chosen = set(req.builtins or [])
+    return strat.StrategySet(list(req.builtins or []), custom, strat.load_best_sessions(rt.sf),
+                             {k: v["params"] for k, v in edits.items() if k in chosen},
+                             [k for k, v in edits.items() if k in chosen and v["follow_exits"]])
 
 
 # ------------------------------------------------------------------ backtests
