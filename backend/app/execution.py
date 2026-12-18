@@ -11,6 +11,8 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      ticked session or a custom trading window; and never inside a blackout (recurring weekly
      window or one-off date period). Times are in the executor's time zone (WAT by default).
      These rules only stop new orders; open trades keep being managed.
+  4b. Strategy: when auto-trading is limited to chosen strategies (globally or for this pair), the
+     signal's strategy must be one of them.
   5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry, or if the R:R from the current price is below the setup's minimum.
@@ -32,6 +34,7 @@ from sqlalchemy import select
 
 from .analysis import structure
 from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
+from .engine.strategies import strategy_key
 from .instruments import INSTRUMENTS
 
 log = logging.getLogger(__name__)
@@ -136,6 +139,13 @@ class ExecSettings(BaseModel):
     # The list is kept when all_symbols is switched back on, so the choice is not lost.
     all_symbols: bool = True
     symbols: list[str] = Field(default_factory=list)
+    # Which strategies' signals may be auto-traded. all_strategies on = any strategy switched on for signals;
+    # off = only those in `strategies` (built-in key or "custom:<name>"). Kept when switched back on.
+    all_strategies: bool = True
+    strategies: list[str] = Field(default_factory=list)
+    # Per-pair choice that replaces the one above for that pair, e.g. {"XAUUSD": ["apa", "custom:Gold scalp"]}.
+    # An empty list means no strategy is auto-traded on that pair.
+    pair_strategies: dict[str, list[str]] = Field(default_factory=dict)
     # When to trade. session_filter on = only inside a ticked market session or one of trade_windows.
     # Blackouts (weekly windows and one-off periods) always block new orders, filter on or off.
     session_filter: bool = False
@@ -153,6 +163,13 @@ class ExecSettings(BaseModel):
             if s in CORE_SYMBOLS and s not in seen:   # MT5 instruments only; unknown names are dropped
                 seen.append(s)
         self.symbols = seen
+        self.strategies = _strategy_keys(self.strategies)
+        pairs = {}
+        for sym, keys in self.pair_strategies.items():
+            sym = str(sym).upper()
+            if sym in CORE_SYMBOLS:
+                pairs[sym] = _strategy_keys(keys)
+        self.pair_strategies = dict(sorted(pairs.items()))
 
     @field_validator("sessions")
     @classmethod
@@ -184,6 +201,35 @@ class ExecSettings(BaseModel):
 
     def symbol_allowed(self, symbol: str) -> bool:
         return self.all_symbols or symbol.upper() in self.symbols
+
+    def strategy_block(self, symbol: str, key: str | None) -> str | None:
+        """Why a signal from strategy `key` on `symbol` may not be auto-traded, or None when it may."""
+        from .engine.strategies import strategy_label
+        symbol = symbol.upper()
+        if symbol in self.pair_strategies:
+            allowed, where = self.pair_strategies[symbol], f"your strategy choice for {symbol}"
+        elif self.all_strategies:
+            return None
+        else:
+            allowed, where = self.strategies, "the strategies chosen for auto-trading"
+        if not allowed:
+            return f"no strategy is chosen for auto-trading in {where}"
+        if key is None:
+            return f"cannot tell which strategy made this signal, and auto-trading is limited to {where}"
+        if key not in allowed:
+            return f"{strategy_label(key)} is not in {where}"
+        return None
+
+
+def _strategy_keys(keys) -> list[str]:
+    """Known built-in keys and custom:<name> ids, de-duplicated, order kept; anything else is dropped."""
+    from .engine.strategies import BUILTIN, CUSTOM_PREFIX
+    out = []
+    for k in keys or []:
+        k = str(k).strip()
+        if (k in BUILTIN or (k.startswith(CUSTOM_PREFIX) and len(k) > len(CUSTOM_PREFIX))) and k not in out:
+            out.append(k)
+    return out
 
 
 class BridgeError(Exception):
@@ -305,6 +351,7 @@ class Executor:
             data["tp_capped"] = pl.get("tp_capped")
             data["confirmed"] = pl.get("status") == "actionable"
             data["min_rr"] = pl.get("min_rr_required", pl.get("min_rr"))
+            data["strategy"] = strategy_key(sig.setup_type, pl)
             day = self._day_start(now)
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
@@ -323,6 +370,9 @@ class Executor:
             return skip("exchange futures signals are alerts only: auto-trading runs through your MT5 broker", symbol=sym)
         if not cfg.symbol_allowed(sym):
             return skip(f"{sym} is not on the list of pairs eligible for auto-trading", symbol=sym)
+        why = cfg.strategy_block(sym, data["strategy"])
+        if why:
+            return skip(why, symbol=sym)
         blocked = cfg.time_block(now, self.tz)
         if blocked:
             return skip(blocked, symbol=sym)
@@ -649,6 +699,15 @@ class Executor:
             db.commit()
         self.audit("live_armed" if arm else "live_disarmed",
                    "live (real-money) execution armed" if arm else "live execution disarmed")
+
+    def rename_strategy(self, old: str, new: str) -> None:
+        """A custom strategy was renamed: carry it over in the auto-trading strategy choice."""
+        cfg = self.settings()
+        sub = lambda keys: [new if k == old else k for k in keys]   # noqa: E731
+        changes = {"strategies": sub(cfg.strategies),
+                   "pair_strategies": {p: sub(ks) for p, ks in cfg.pair_strategies.items()}}
+        if changes["strategies"] != cfg.strategies or changes["pair_strategies"] != cfg.pair_strategies:
+            self.update_settings(changes)
 
     def update_settings(self, changes: dict) -> ExecSettings:
         cur = self.settings().model_dump()

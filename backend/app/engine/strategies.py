@@ -335,6 +335,31 @@ DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
     return toggles.get(key, key not in DEFAULT_OFF)
 
+
+# A strategy's stable id: the built-in key, or "custom:" + the custom strategy's name.
+CUSTOM_PREFIX = "custom:"
+# setup_type -> built-in key, for signals published before setups carried their strategy.
+_SETUP_TYPE_KEYS = {"News shock retest": "news_shock_retest", "Trend pullback to demand": "zone_pullback",
+                    "Trend pullback to supply": "zone_pullback"}
+
+
+def strategy_key(setup_type: str | None, payload: dict | None = None) -> str | None:
+    """Which strategy a signal came from (built-in key or custom:<name>); None if it cannot be told."""
+    if payload and payload.get("strategy"):
+        return payload["strategy"]
+    st = setup_type or ""
+    if st.startswith("Custom: "):
+        return CUSTOM_PREFIX + st[len("Custom: "):]
+    if st in _SETUP_TYPE_KEYS:
+        return _SETUP_TYPE_KEYS[st]
+    return next((k for k, v in BUILTIN.items() if v["name"] == st), None)
+
+
+def strategy_label(key: str) -> str:
+    if key.startswith(CUSTOM_PREFIX):
+        return "Custom: " + key[len(CUSTOM_PREFIX):]
+    return BUILTIN[key]["name"] if key in BUILTIN else key
+
 ENGINE_RULES = {
     "bias": "Bias is a weighted vote of MN1 (0.5), W1 (1), D1 (2) and H4 (1.5): 70% market structure, "
             "30% EMA stack. Bullish at +0.35 or more, bearish at -0.35 or less, otherwise neutral "

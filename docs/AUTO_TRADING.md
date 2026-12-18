@@ -29,6 +29,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Check | Default |
 |---|---|
 | Pair is eligible for auto-trading (Settings: *Trade every pair* or *Trade only the pairs ticked below*) | every pair |
+| Signal's strategy is allowed (Settings: *Strategies used for auto-trading* and *Per-pair strategies*) | every strategy that is switched on |
 | Inside your trading hours: a ticked session or custom window (only when *Trade only in the sessions or hours below* is on) | any time the market is open |
 | Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least | 75 |
@@ -43,6 +44,21 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Market entry: TP1 R:R from the fill price (ask/bid) still at least the setup's minimum | always |
 | Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
 | Take-profit placed on the order | TP2 |
+
+### Strategies, per pair
+
+Under Settings, **Strategies used for auto-trading**:
+
+- *Every strategy that is switched on* trades signals from any strategy enabled on the Strategies page.
+- *Only the strategies ticked below* trades signals from the ticked strategies only (built-in or
+  custom). Strategies switched off on the Strategies page are shown as "(off)": they publish no
+  signals, so ticking them has no effect until you switch them on.
+- **Per-pair strategies**: add a pair and tick the strategies for it. That choice replaces the one
+  above for that pair, e.g. XAUUSD only on A.P.A while every other pair uses the global list. A pair
+  added with nothing ticked is not auto-traded.
+
+Signals from other strategies still appear in the app and on Telegram; a blocked one is logged in
+the audit log with the reason. Renaming a custom strategy carries it over in these choices.
 
 ### Trading hours and no-trade times
 

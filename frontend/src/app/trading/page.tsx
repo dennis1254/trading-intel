@@ -61,6 +61,76 @@ function PairPicker({ d, setD, cats }: { d: S; setD: (d: S) => void; cats: Recor
   );
 }
 
+type StratOpt = { key: string; name: string; custom: boolean; enabled: boolean };
+
+// Tick boxes for a list of strategies; switched-off strategies are greyed (they publish no signals).
+function StrategyChecks({ opts, value, onChange }: { opts: StratOpt[]; value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1">
+      {opts.map((o) => (
+        <label key={o.key} className={`flex items-center gap-1 text-xs ${o.enabled ? "" : "text-zinc-500"}`}
+          title={o.enabled ? "" : "Switched off on the Strategies page, so it publishes no signals to trade"}>
+          <input type="checkbox" checked={value.includes(o.key)} onChange={(e) => onChange(flip(value, [o.key], e.target.checked))} />
+          {o.name}{!o.enabled && " (off)"}</label>
+      ))}
+    </div>
+  );
+}
+
+// Which strategies auto-trading may use: one choice for every pair, plus optional per-pair choices that replace it.
+function StrategyPicker({ d, setD, opts, cats }: { d: S; setD: (d: S) => void; opts: StratOpt[]; cats: Record<string, string[]> }) {
+  const chosen: string[] = d.strategies ?? [];
+  const pairs: Record<string, string[]> = d.pair_strategies ?? {};
+  const [add, setAdd] = useState("");
+  const setPair = (sym: string, keys: string[] | null) => {
+    const next = { ...pairs };
+    if (keys === null) delete next[sym]; else next[sym] = keys;
+    setD({ ...d, pair_strategies: next });
+  };
+  const known = new Set(opts.map((o) => o.key));
+  const free = Object.values(cats).flat().filter((x) => !(x in pairs));
+  return (
+    <div className="space-y-2">
+      <div className="font-medium">Strategies used for auto-trading</div>
+      <div className="flex flex-wrap gap-4">
+        <label className="flex items-center gap-2"><input type="radio" checked={d.all_strategies !== false} onChange={() => setD({ ...d, all_strategies: true })} />Every strategy that is switched on</label>
+        <label className="flex items-center gap-2"><input type="radio" checked={d.all_strategies === false} onChange={() => setD({ ...d, all_strategies: false })} />Only the strategies ticked below</label>
+      </div>
+      {d.all_strategies === false && (
+        <div className="rounded border border-zinc-800 p-3">
+          <StrategyChecks opts={opts} value={chosen} onChange={(v) => setD({ ...d, strategies: v })} />
+          {!chosen.length && <p className="mt-2 text-xs text-amber-300">No strategy is ticked, so only pairs with their own choice below are auto-traded.</p>}
+        </div>
+      )}
+      <div className="rounded border border-zinc-800 p-3 space-y-3">
+        <div className="text-zinc-300">Per-pair strategies <span className="text-xs text-zinc-500">(replace the choice above for that pair)</span></div>
+        {!Object.keys(pairs).length && <p className="text-xs text-zinc-500">None. Every pair uses the choice above.</p>}
+        {Object.entries(pairs).map(([sym, keys]) => (
+          <div key={sym} className="space-y-1">
+            <div className="flex items-center gap-3">
+              <span className="font-medium">{sym}</span>
+              <span className="text-xs text-zinc-500">{keys.length ? `${keys.length} strateg${keys.length === 1 ? "y" : "ies"}` : "none ticked = this pair is not auto-traded"}</span>
+              <button className="secondary !px-2 !py-0.5 text-xs" onClick={() => setPair(sym, null)}>Remove</button>
+            </div>
+            <StrategyChecks opts={opts} value={keys} onChange={(v) => setPair(sym, v)} />
+            {keys.filter((k) => !known.has(k)).map((k) => <p key={k} className="text-xs text-amber-300">{k} no longer exists.</p>)}
+          </div>
+        ))}
+        <div className="flex items-center gap-2">
+          <select value={add} onChange={(e) => setAdd(e.target.value)}>
+            <option value="">Choose a pair…</option>
+            {Object.entries(cats).map(([cat, syms]) => (
+              <optgroup key={cat} label={CAT_LABEL[cat] ?? cat}>{syms.filter((x) => free.includes(x)).map((x) => <option key={x}>{x}</option>)}</optgroup>
+            ))}
+          </select>
+          <button className="secondary text-xs" disabled={!add} onClick={() => { setPair(add, d.all_strategies === false ? [...chosen] : []); setAdd(""); }}>Add strategies for this pair</button>
+        </div>
+      </div>
+      <p className="text-xs text-zinc-500">Only strategies switched on in Strategies publish signals. Signals from strategies not chosen here still appear in the app and on Telegram; they are just not traded.</p>
+    </div>
+  );
+}
+
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 type Win = { start: string; end: string; days: number[]; label: string };
 type Period = { start: string; end: string; label: string };
@@ -155,7 +225,7 @@ function TradingHours({ d, setD, hours }: { d: S; setD: (d: S) => void; hours: a
   );
 }
 
-function Settings({ s, cats, hours, onSaved, disabled }: { s: S; cats: Record<string, string[]>; hours: any; onSaved: () => void; disabled: boolean }) {
+function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cats: Record<string, string[]>; strategies: StratOpt[]; hours: any; onSaved: () => void; disabled: boolean }) {
   const [d, setD] = useState<S>(s);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
@@ -178,6 +248,7 @@ function Settings({ s, cats, hours, onSaved, disabled }: { s: S; cats: Record<st
           Exit on a confirmed change of direction</label>
       </div>
       <PairPicker d={d} setD={setD} cats={cats} />
+      <StrategyPicker d={d} setD={setD} opts={strategies} cats={cats} />
       <TradingHours d={d} setD={setD} hours={hours} />
       {err && <Banner tone="red">{err}</Banner>}
       <div className="flex items-center gap-3">
@@ -216,7 +287,8 @@ export default function Trading() {
           {live && !st.live_armed && <Banner tone="red">This MT5 login is a real-money account. Orders are blocked until you arm live trading below.</Banner>}
 
           <div className="grid gap-4 md:grid-cols-4">
-            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)}
+            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)
+              + (s.all_strategies === false ? ` · ${s.strategies.length} strateg${s.strategies.length === 1 ? "y" : "ies"}` : "")}
               tone={st.killed ? "text-rose-400" : s.enabled ? "text-emerald-400" : "text-zinc-400"} />
             <Stat label="Account" value={acc ? `${acc.demo ? "Demo" : "LIVE"} · ${acc.server}` : "not connected"} tone={live ? "text-rose-400" : undefined} />
             <Stat label="Balance / equity" value={acc ? `${acc.balance.toFixed(2)} / ${acc.equity.toFixed(2)} ${acc.currency}` : "—"} />
@@ -268,7 +340,7 @@ export default function Trading() {
             )}
           </Card>
 
-          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
+          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} strategies={data.strategy_options ?? []} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
 
           <TradeHistory />
 
