@@ -72,6 +72,7 @@ class Setup:
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
+    strategy: str = ""              # which strategy made it: built-in key or "custom:<name>" (auto-trading filters on it)
 
     @property
     def dedupe_key(self) -> str:
@@ -1264,11 +1265,13 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
         for direction in dirs:
             s = BUILDERS[key](ctx, direction, frames)
             if s is not None:
+                s.strategy = key
                 out.append(s)
     for cs in active.custom:
         for direction in strat_mod.directions(cs, ctx.mtf.bias):
             s = strat_mod.build(cs, ctx, direction, frames, active.best_for(ctx.inst))
             if s is not None:
+                s.strategy = strat_mod.CUSTOM_PREFIX + cs.name
                 out.append(s)
     return out
 

@@ -520,7 +520,21 @@ async def exec_status():
         bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
-            "symbol_options": _exec_symbol_options(), "trading_hours": _exec_trading_hours(cfg, ex)}
+            "symbol_options": _exec_symbol_options(), "strategy_options": _exec_strategy_options(),
+            "trading_hours": _exec_trading_hours(cfg, ex)}
+
+
+def _exec_strategy_options() -> list[dict]:
+    """Every strategy auto-trading can be limited to; `enabled` = switched on for signals on the Strategies page."""
+    with rt.sf() as db:
+        toggles = {t.key: t.enabled for t in db.scalars(select(StrategyToggle)).all()}
+        customs = db.scalars(select(CustomStrategyRow).order_by(CustomStrategyRow.name)).all()
+        out = [{"key": k, "name": v["name"], "custom": False, "enabled": strat.builtin_enabled(k, toggles)}
+               for k, v in strat.BUILTIN.items()]
+        out += [{"key": strat.CUSTOM_PREFIX + r.name, "name": f"Custom: {r.name}", "custom": True, "enabled": r.enabled}
+                for r in customs]
+        db.commit()
+    return out
 
 
 def _exec_trading_hours(cfg, ex) -> dict:
@@ -842,9 +856,13 @@ def update_strategy(sid: int, body: StrategyIn):
         clash = db.scalar(select(CustomStrategyRow.id).where(CustomStrategyRow.name == cs.name, CustomStrategyRow.id != sid))
         if clash:
             raise HTTPException(409, f"A strategy named '{cs.name}' already exists.")
+        old = r.name
         r.name, r.definition, r.enabled = cs.name, cs.model_dump(by_alias=True), body.enabled
         db.commit()
-        return _custom_out(r)
+        out = _custom_out(r)
+    if old != cs.name:   # keep the auto-trading strategy choice pointing at the renamed strategy
+        rt.executor.rename_strategy(strat.CUSTOM_PREFIX + old, strat.CUSTOM_PREFIX + cs.name)
+    return out
 
 
 @app.put("/api/strategies/custom/{sid}/enabled", dependencies=[Depends(require_token)])

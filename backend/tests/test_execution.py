@@ -518,3 +518,47 @@ def test_daily_loss_pct_allows_up_to_100(sf):
     e.update_settings({"daily_loss_pct": 40})
     with pytest.raises(Exception):
         e.update_settings({"daily_loss_pct": 101})
+
+
+# ------------------------------------------------------------------ strategies used for auto-trading
+def test_only_chosen_strategies_are_auto_traded(sf):
+    e = make(sf, all_strategies=False, strategies=["sweep_mss", "nope", "custom:Gold scalp", "sweep_mss"])
+    assert e.settings().strategies == ["sweep_mss", "custom:Gold scalp"]   # unknown dropped, de-duplicated
+    r = run(e.execute(add_signal(sf, setup_type="Breakout and retest", payload={"strategy": "breakout_retest"}), NOW))
+    assert r["status"] == "skipped" and "Breakout and retest is not in the strategies chosen" in r["reason"]
+    sid = add_signal(sf, symbol="GBPUSD", dedupe_key="g", setup_type="Custom: Gold scalp")   # older signal: no key
+    assert run(e.execute(sid, NOW))["status"] == "open"
+
+
+def test_pair_strategies_replace_the_global_choice(sf):
+    e = make(sf, all_strategies=False, strategies=["sweep_mss"], max_open_trades=5,
+             pair_strategies={"xauusd": ["apa"], "NOTAPAIR": ["apa"], "GBPUSD": []})
+    assert e.settings().pair_strategies == {"GBPUSD": [], "XAUUSD": ["apa"]}
+    apa = {"setup_type": "A.P.A (Advanced Price Action)", "payload": {"strategy": "apa"}}
+    sweep = {"setup_type": "Liquidity sweep + market structure shift", "payload": {"strategy": "sweep_mss"}}
+    # EURUSD has no pair choice, so the global list applies
+    assert "not in the strategies chosen" in run(e.execute(add_signal(sf, dedupe_key="a", **apa), NOW))["reason"]
+    assert run(e.execute(add_signal(sf, dedupe_key="b", **sweep), NOW))["status"] == "open"
+    # XAUUSD: only A.P.A, whatever the global list says
+    r = run(e.execute(add_signal(sf, symbol="XAUUSD", dedupe_key="c", **sweep), NOW))
+    assert "not in your strategy choice for XAUUSD" in r["reason"]
+    assert run(e.execute(add_signal(sf, symbol="XAUUSD", dedupe_key="d", **apa), NOW))["status"] == "open"
+    # GBPUSD: an empty choice trades nothing
+    r = run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="e", **sweep), NOW))
+    assert "no strategy is chosen for auto-trading in your strategy choice for GBPUSD" in r["reason"]
+
+
+def test_pair_choice_applies_even_when_every_strategy_is_allowed(sf):
+    e = make(sf, pair_strategies={"EURUSD": ["zone_pullback"]})
+    r = run(e.execute(add_signal(sf, setup_type="Breakout and retest"), NOW))
+    assert r["status"] == "skipped" and "Breakout and retest is not in your strategy choice for EURUSD" in r["reason"]
+    assert run(e.execute(add_signal(sf, dedupe_key="z", setup_type="Trend pullback to demand"), NOW))["status"] == "open"
+
+
+def test_all_strategies_keeps_the_saved_choice_and_follows_a_rename(sf):
+    e = make(sf, all_strategies=False, strategies=["custom:Old"], pair_strategies={"XAUUSD": ["custom:Old", "apa"]})
+    e.update_settings({"all_strategies": True})
+    assert e.settings().strategies == ["custom:Old"]
+    e.rename_strategy("custom:Old", "custom:New")
+    cfg = e.settings()
+    assert cfg.strategies == ["custom:New"] and cfg.pair_strategies == {"XAUUSD": ["custom:New", "apa"]}

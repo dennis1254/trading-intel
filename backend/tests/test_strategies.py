@@ -822,3 +822,15 @@ def test_mtf_alignment_is_a_switched_off_builtin_with_presets():
     assert backtest.needs_m5({"custom": [scalp]}) and not backtest.needs_m5({"custom": [d]})
     with pytest.raises(ValidationError):
         strat.CustomStrategy.model_validate({**d, "base_params": {"preset": "monthly"}})
+
+
+def test_strategy_key_from_payload_or_setup_type():
+    from app.engine.strategies import strategy_key, strategy_label
+    assert strategy_key("anything", {"strategy": "apa"}) == "apa"
+    assert strategy_key("Custom: Gold scalp") == "custom:Gold scalp"
+    assert strategy_key("Trend pullback to supply") == "zone_pullback"
+    assert strategy_key("News shock retest") == "news_shock_retest"
+    assert strategy_key("Timeframe alignment") == "mtf_alignment"
+    assert strategy_key("Something else") is None
+    assert strategy_label("custom:Gold scalp") == "Custom: Gold scalp"
+    assert strategy_label("sweep_mss") == "Liquidity sweep + market structure shift"
