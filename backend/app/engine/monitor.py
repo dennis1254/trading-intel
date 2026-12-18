@@ -6,7 +6,8 @@ invalidation and expiry, plus maximum favourable/adverse excursion in R.
 
 Hypothetical outcome convention (documented in docs/ARCHITECTURE.md):
   * one third of the position closes at each TP;
-  * after TP1 the stop on the remainder moves to break-even;
+  * after TP1 the stop on the remainder moves to break-even (or earlier, once price reaches +be_r R,
+    when the strategy sets be_r in the payload);
   * if a candle touches both stop and target, the stop is assumed first (conservative);
   * a triggered trade still open after 5 days is closed at the last close ("time exit");
   * with the end-of-day rule on, a currency trade is closed at the open of the first candle at or
@@ -41,7 +42,9 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
     out: list[tuple[str, float | None, str]] = []
     buy = sig.direction == "BUY"
     targets = [sig.tp1, sig.tp2, sig.tp3]
-    stop_now = sig.entry if sig.max_tp_hit >= 1 else sig.stop
+    be_r = (sig.payload or {}).get("be_r")
+    be_moved = sig.max_tp_hit >= 1 or (be_r is not None and sig.status == "triggered" and sig.mfe >= be_r)
+    stop_now = sig.entry if be_moved else sig.stop
 
     weights = (sig.payload or {}).get("tp_weights") or [1 / 3, 1 / 3, 1 / 3]
 
@@ -105,7 +108,8 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             sig.mae = round(min(sig.mae, _r(sig, adv)), 3)
             if (adv <= stop_now) if buy else (adv >= stop_now):
                 sig.status = "stopped"
-                reason = ("Stopped at break-even after TP1." if sig.max_tp_hit else "Stop-loss hit.")
+                reason = ("Stopped at break-even after TP1." if sig.max_tp_hit else
+                          "Stopped at break-even." if stop_now == sig.entry else "Stop-loss hit.")
                 close("stopped", stop_now, reason, ts)
                 break
             for i in range(sig.max_tp_hit, 3):
@@ -115,6 +119,8 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
                     stop_now = sig.entry
                 else:
                     break
+            if be_r is not None and sig.mfe >= be_r:
+                stop_now = sig.entry          # break-even trigger: applies from the next candle (stop checked first)
             if sig.max_tp_hit == 3:
                 sig.status = "tp3"
                 close("tp3", sig.tp3, "All targets reached.", ts)

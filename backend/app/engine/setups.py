@@ -72,6 +72,7 @@ class Setup:
     close_by: datetime | None = None  # close before the end of the trading day (trade rules)
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
+    be_r: float | None = None       # move the stop to entry once price reaches +be_r R, even before TP1
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
@@ -748,17 +749,76 @@ def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None 
 BUILDERS["session_sweep_wm"] = _session_sweep_wm
 
 
-# ------------------------------------------------------------ News Shock Retest v4.1 (port of the Pine script)
-NSR_PRESETS = {   # Auto preset per asset class, as in the indicator
+# ------------------------------------------------------------ News Shock Retest v5.0 (port of the Pine script)
+NSR_PRESETS = {   # "Asset class auto" mode: the v4.1 preset per asset class
     "FX": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.5, hold_bars=24),
     "GOLD": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.0, hold_bars=24),
     "OIL": dict(shock_mult=2.25, retr=0.5, tp1_r=1.0, tp2_r=2.0, hold_bars=24),
     "CRYPTO": dict(shock_mult=2.5, retr=0.5, tp1_r=1.0, tp2_r=2.5, hold_bars=36),
     "INDEX": dict(shock_mult=2.25, retr=0.4, tp1_r=1.0, tp2_r=2.0, hold_bars=16),
 }
-NSR_DEFAULTS = {"timeframe": "H1", "auto_preset": False, "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
+# "Per-pair table" mode, copied from the v5 script: shock (x ATR), pullback depth, and optionally an
+# alternative preset (alt_shock / alt_retr) and a TP1 override (tp1: 50% off there, the rest at the table TP).
+# The script's per-pair "market reaction weight" scales TradingView's DXY / yields / VIX feeds, which the app
+# does not have, so it is not used here.
+NSR_TABLE = {
+    "EURCHF": dict(shock=1.25, retr=0.6), "EURAUD": dict(shock=1.5, retr=0.2), "NZDUSD": dict(shock=1.0, retr=0.4),
+    "USDCHF": dict(shock=1.0, retr=0.1), "EURJPY": dict(shock=1.5, retr=0.15),
+    "GBPAUD": dict(shock=1.25, retr=0.3, tp1=2.25), "GBPCHF": dict(shock=2.0, retr=0.45),
+    "AUDNZD": dict(shock=1.75, retr=0.25), "EURNZD": dict(shock=1.25, retr=1.0), "AUDJPY": dict(shock=0.75, retr=0.15),
+    "NZDCHF": dict(shock=1.5, retr=0.85), "GBPUSD": dict(shock=1.5, retr=0.8, tp1=1.0),
+    "CHFJPY": dict(shock=1.25, retr=0.45, alt_shock=1.75, alt_retr=0.5), "AUDUSD": dict(shock=2.25, retr=0.25),
+    "NZDCAD": dict(shock=0.75, retr=1.0), "AUDCAD": dict(shock=0.5, retr=0.6, tp1=1.0),
+    "EURUSD": dict(shock=1.75, retr=0.75), "USDCAD": dict(shock=1.0, retr=0.3), "GBPCAD": dict(shock=1.75, retr=0.45),
+    "GBPNZD": dict(shock=1.25, retr=0.6), "NZDJPY": dict(shock=1.5, retr=0.25), "USDJPY": dict(shock=1.25, retr=0.9),
+    "GBPJPY": dict(shock=1.5, retr=0.15), "XAUUSD": dict(shock=1.0, retr=0.1), "DE30": dict(shock=1.25, retr=0.35),
+    "NAS100": dict(shock=2.0, retr=0.65), "SPX500": dict(shock=2.0, retr=0.45), "USOIL": dict(shock=1.75, retr=0.35),
+    "JP225": dict(shock=1.0, retr=0.25, tp1=1.0),
+}
+NSR_DEFAULTS = {"timeframe": "H1", "settings_mode": "per_pair", "use_alt": False, "table_tp_r": 2.5,
+                "breakeven": True, "be_at": 0.5, "allow_long": True, "allow_short": True,
+                "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
                 "hold_bars": 24, "atr_len": 14, "body_min": 0.5, "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8,
-                "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0}
+                "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0,
+                "backtest_from": ""}
+
+
+def nsr_key(symbol: str) -> str:
+    """The script's f_key: whatever name the broker uses -> the key in the per-pair table."""
+    t = symbol.upper()
+    for key, prefixes in (("XAUUSD", ("XAUUSD", "GOLD")),
+                          ("DE30", ("DE30", "DE40", "GER30", "GER40", "DAX", "GERMANY", "DEU40", "GRXEUR")),
+                          ("NAS100", ("NAS100", "US100", "USTEC", "NDX", "NASDAQ")),
+                          ("SPX500", ("SPX", "US500", "SP500")),
+                          ("USOIL", ("USOIL", "WTI", "XTIUSD", "CL1")),
+                          ("JP225", ("JP225", "JPN225", "NIKKEI", "NI225", "NIK225", "N225"))):
+        if t.startswith(prefixes):
+            return key
+    return t[:6] if len(t) >= 6 else t
+
+
+def nsr_settings(inst, params: dict | None) -> tuple[dict, str]:
+    """Merge the defaults, your params and the chosen mode's preset. Returns (settings, description)."""
+    p = {**NSR_DEFAULTS, **(params or {})}
+    if p.pop("auto_preset", False) and "settings_mode" not in (params or {}):
+        p["settings_mode"] = "asset_class"       # saved v4.1 copies
+    mode = p["settings_mode"]
+    if mode == "asset_class":
+        cls = nsr_class(inst)
+        p.update(NSR_PRESETS[cls])
+        return p, f"asset class preset ({cls})"
+    if mode == "per_pair":
+        key = nsr_key(inst.symbol)
+        row = NSR_TABLE.get(key)
+        if row is None:
+            return p, f"{key} is not in the per-pair table, so your manual settings"
+        alt = p["use_alt"] and "alt_shock" in row
+        p["shock_mult"] = row["alt_shock"] if alt else row["shock"]
+        p["retr"] = row["alt_retr"] if alt else row["retr"]
+        p["tp2_r"] = p["table_tp_r"]
+        p["tp1_r"] = row.get("tp1", p["table_tp_r"])
+        return p, f"per-pair table {key}" + (" (alternative preset)" if alt else "")
+    return p, "your manual settings"
 
 
 def nsr_class(inst) -> str:
@@ -849,48 +909,65 @@ def nsr_bias(ctx: Context, direction: str, p: dict) -> tuple[bool, str]:
 
 
 def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
-    """News Shock Retest v4.1: a big shock candle arms a setup; enter on the pullback to the middle of it
-    with a rejection close; 50% off at TP1 then break-even, the rest at TP2, time stop after N candles."""
-    p = {**NSR_DEFAULTS, **(params or {})}
-    cls = nsr_class(ctx.inst)
-    if p["auto_preset"]:
-        p.update(NSR_PRESETS[cls])
+    """News Shock Retest v5.0: a big shock candle arms a setup; enter on the pullback into it with a rejection
+    close. Settings come from the per-pair table (default), the asset-class preset or your own numbers. With
+    TP1 below TP2, 50% closes at TP1 and the stop goes to break-even; with TP1 = TP2 the whole position closes
+    there. Optionally the stop goes to break-even part-way to TP2. Time stop after N candles."""
+    p, src = nsr_settings(ctx.inst, params)
+    sign = 1 if direction == "BUY" else -1
+    if not (p["allow_long"] if sign > 0 else p["allow_short"]):
+        return None
+    start = None
+    if p["backtest_from"]:
+        start = datetime.fromisoformat(p["backtest_from"]).replace(tzinfo=timezone.utc)
+        if ctx.now < start:
+            return None
     df = frames.get(p["timeframe"])
     if df is None or len(df) < p["atr_len"] + 10:
         return None
     hit = nsr_replay(df, p)
-    sign = 1 if direction == "BUY" else -1
     if hit is None or hit["dir"] != sign:
         return None
+    st = hit["shock_time"]
+    st = st.to_pydatetime() if hasattr(st, "to_pydatetime") else st
+    if start is not None and st < start:
+        return None                           # the script only arms on shocks after "backtest from"
     ok, why = nsr_bias(ctx, direction, p)
     if not ok:
         return None
     entry, stop = hit["entry"], hit["stop"]
     risk = abs(entry - stop)
     tp1, tp2 = entry + sign * risk * p["tp1_r"], entry + sign * risk * p["tp2_r"]
+    full = p["tp1_r"] >= p["tp2_r"]
+    be_r = round(p["tp2_r"] * p["be_at"], 4) if p["breakeven"] else None
+    if be_r is not None and not full and be_r >= p["tp1_r"]:
+        be_r = None                           # TP1 already moves the stop to break-even first
     tf_min = {"M15": 15, "M30": 30, "H1": 60, "H4": 240}[p["timeframe"]]
     hold_until = ctx.now + timedelta(minutes=tf_min * p["hold_bars"])
-    st = hit["shock_time"]
-    st = st.to_pydatetime() if hasattr(st, "to_pydatetime") else st
+    if full:
+        tps, srcs, weights = [tp2, tp2, tp2], [f"{p['tp2_r']:g}R: closes the whole position",
+                                               "Same as TP1 (single target)", "Same as TP1 (single target)"], [1.0, 0.0, 0.0]
+    else:
+        tps, srcs, weights = [tp1, tp2, tp2], [f"{p['tp1_r']:g}R: closes 50%, stop to break-even",
+                                               f"{p['tp2_r']:g}R: closes the rest", "Same as TP2"], [0.5, 0.0, 0.5]
     s = Setup(
         ctx.inst.symbol, direction, "News shock retest", "market", "actionable",
-        entry, (entry, entry), stop, [tp1, tp2, tp2],
-        [f"{p['tp1_r']:g}R: closes 50%, stop to break-even", f"{p['tp2_r']:g}R: closes the rest",
-         "Same as TP2"], p["timeframe"], ctx.price,
+        entry, (entry, entry), stop, tps, srcs, p["timeframe"], ctx.price,
         technical=[f"Shock candle {st.astimezone(timezone.utc).strftime('%d %b %H:%M')} UTC: range "
                    f"{hit['shock_x']:g}x ATR (needs {p['shock_mult']:g}x), {'bullish' if sign > 0 else 'bearish'}",
                    f"Pullback level {hit['level']:.5g} ({p['retr']:.0%} of the candle), touched and rejected "
                    f"{hit['bars_since']} candle(s) later",
                    f"Stop beyond the shock candle {'low' if sign > 0 else 'high'} + {p['sl_buf']:g}x ATR",
-                   f"Settings: {'auto preset ' + cls if p['auto_preset'] else 'your settings'}; time stop "
-                   f"{p['hold_bars']} {p['timeframe']} candles", why],
+                   f"Settings: {src}; time stop {p['hold_bars']} {p['timeframe']} candles"
+                   + (f"; stop to break-even at +{be_r:g}R" if be_r is not None else ""), why],
         confirmation=f"Confirmed: {p['timeframe']} candle wicked into {hit['level']:.5g} and closed back "
                      f"{'above' if sign > 0 else 'below'} it.",
         invalidation=f"Price {'below' if sign > 0 else 'above'} {stop:.5g} (shock candle extreme plus buffer).",
         expiry=ctx.now + timedelta(hours=1),
     )
-    s.min_rr = p["tp1_r"]      # the indicator's own TP1; the account minimum does not apply
-    s.tp_weights = [0.5, 0.0, 0.5]
+    s.min_rr = min(p["tp1_r"], p["tp2_r"])   # the indicator's own TP1; the account minimum does not apply
+    s.tp_weights = weights
+    s.be_r = be_r
     s.close_by = hold_until
     s.close_reason = f"Time stop: {p['hold_bars']} {p['timeframe']} candles after entry."
     return s

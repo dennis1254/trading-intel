@@ -86,14 +86,17 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
     swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
     skip_near_levels: "If the next H1+ level is too close, aim for the one after", trend_tf: "Only with the trend on" },
-  news_shock_retest: { auto_preset: "Auto preset per asset class (ignores the numbers below)",
-    shock_mult: "Shock candle: range (× ATR)", retr: "Pullback depth (0.5 = half of the shock candle)",
-    tp1_r: "TP1 (R, closes 50%, stop to break-even)", tp2_r: "TP2 (R, closes the rest)", hold_bars: "Time stop (candles)",
+  news_shock_retest: { settings_mode: "Settings mode",
+    use_alt: "Use the alternative preset (pairs that have one, e.g. CHFJPY)", table_tp_r: "Per-pair table: TP (R, full exit)",
+    breakeven: "Breakeven: stop to entry part-way to TP2", be_at: "Breakeven trigger (fraction of the way to TP2)",
+    allow_long: "Allow longs", allow_short: "Allow shorts",
+    shock_mult: "Manual: shock candle range (× ATR)", retr: "Manual: pullback depth (0.5 = half of the shock candle)",
+    tp1_r: "Manual: TP1 (R, closes 50%, stop to break-even)", tp2_r: "Manual: TP2 (R, closes the rest)", hold_bars: "Time stop (candles)",
     atr_len: "ATR length", body_min: "Shock candle: min body / range", ignore_gaps: "Ignore gap candles as shocks",
     gap_max: "Gap size that counts as a gap (× ATR)", arm_bars: "Candles the setup stays armed",
     sl_buf: "Stop buffer beyond the shock candle (× ATR)", min_risk: "Skip if stop closer than (× ATR)",
     max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
-    strength_min: "Currency-strength gap that counts" },
+    strength_min: "Currency-strength gap that counts", backtest_from: "Backtest from (YYYY-MM-DD, empty = all)" },
   apa: APA_LABEL, apa_ltf: APA_LABEL, apa_mtf: APA_LABEL,
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
@@ -222,6 +225,11 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], onD
                         on={(x) => u("base_params")({ ...params, [k]: x })} />
                         : typeof params[k] === "boolean" ? <input type="checkbox" className="self-start" checked={params[k]}
                           onChange={(e) => u("base_params")({ ...params, [k]: e.target.checked })} />
+                        : k === "settings_mode" ? <Sel v={params[k]} opts={["per_pair", "manual", "asset_class"]}
+                          labels={{ per_pair: "per-pair table (v5)", manual: "manual (the numbers below)", asset_class: "asset class preset (v4.1)" }}
+                          on={(x) => u("base_params")({ ...params, [k]: x })} />
+                        : k === "backtest_from" ? <input type="date" className="w-36" value={params[k] ?? ""}
+                          onChange={(e) => u("base_params")({ ...params, [k]: e.target.value })} />
                         : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
                           labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
                           on={(x) => u("base_params")({ ...params, [k]: x })} />

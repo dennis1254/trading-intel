@@ -510,7 +510,10 @@ def test_session_sweep_skip_near_levels():
     assert abs(far.targets[0] - 101.6) < 1e-6                    # that one is too close for 1:1.5, so the next
 
 
-# ------------------------------------------------- News Shock Retest v4.1
+# ------------------------------------------------- News Shock Retest (v4.1 rules = v5 manual mode)
+MAN = {"settings_mode": "manual"}
+
+
 def _nsr_frame(after: list[tuple[float, float, float, float]]):
     """60 quiet H1 candles (range 1.0), a bullish shock candle 100 -> 104 (range 4.2, body 4), then `after`."""
     import pandas as pd
@@ -540,7 +543,7 @@ def test_news_shock_retest_entry_stop_targets():
     # two drifting candles, then one wicks into the 50% level (102.0) and closes back above it
     df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (103.4, 103.6, 102.6, 102.8), (102.8, 103.0, 101.8, 102.6)])
     ctx = _nsr_ctx(df)
-    s = setups._news_shock_retest(ctx, "BUY", {"H1": df})
+    s = setups._news_shock_retest(ctx, "BUY", {"H1": df}, MAN)
     assert s is not None and s.order_type == "market" and s.entry == 102.6
     atr = setups._rma_atr(df, 14)[-1]
     assert abs(s.stop - (99.9 - 0.1 * atr)) < 1e-9
@@ -548,34 +551,34 @@ def test_news_shock_retest_entry_stop_targets():
     assert abs(s.targets[0] - (s.entry + r)) < 1e-9 and abs(s.targets[1] - (s.entry + 2.5 * r)) < 1e-9
     assert s.tp_weights == [0.5, 0.0, 0.5] and s.min_rr == 1.0
     assert s.close_by == ctx.now + pd_hour() * 24 and "Time stop" in s.close_reason
-    assert setups._news_shock_retest(ctx, "SELL", {"H1": df}) is None
+    assert setups._news_shock_retest(ctx, "SELL", {"H1": df}, MAN) is None
 
 
 def test_news_shock_retest_cancel_expiry_and_risk_limits():
     from app.engine import setups
     touch = (102.8, 103.0, 101.8, 102.6)
     # a close below the shock low cancels it
-    assert setups._news_shock_retest(_nsr_ctx(df := _nsr_frame([(104, 104, 99, 99.5), touch])), "BUY", {"H1": df}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df := _nsr_frame([(104, 104, 99, 99.5), touch])), "BUY", {"H1": df}, MAN) is None
     # more than 8 candles later: expired
     wait = [(103.5, 103.8, 103.2, 103.5)] * 8
     df = _nsr_frame(wait + [touch])
-    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, MAN) is None
     df = _nsr_frame(wait[:7] + [touch])
-    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is not None
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, MAN) is not None
     # stop more than max_risk x ATR away: skipped
-    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {"max_risk": 0.5}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {**MAN, "max_risk": 0.5}) is None
 
 
 def test_news_shock_retest_fundamental_filter():
     from app.engine import setups
     df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (102.8, 103.0, 101.8, 102.6)])
     against = {"verdict": "opposes", "net": -2}
-    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}) is None
-    assert setups._news_shock_retest(_nsr_ctx(df, strength=-30), "BUY", {"H1": df}) is None
-    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}) is not None          # no reading: allowed
-    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {"bias_filter": "must_agree"}) is None
-    assert setups._news_shock_retest(_nsr_ctx(df, strength=25), "BUY", {"H1": df}, {"bias_filter": "must_agree"})
-    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}, {"bias_filter": "off"})
+    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}, MAN) is None
+    assert setups._news_shock_retest(_nsr_ctx(df, strength=-30), "BUY", {"H1": df}, MAN) is None
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, MAN) is not None          # no reading: allowed
+    assert setups._news_shock_retest(_nsr_ctx(df), "BUY", {"H1": df}, {**MAN, "bias_filter": "must_agree"}) is None
+    assert setups._news_shock_retest(_nsr_ctx(df, strength=25), "BUY", {"H1": df}, {**MAN, "bias_filter": "must_agree"})
+    assert setups._news_shock_retest(_nsr_ctx(df, news=against), "BUY", {"H1": df}, {**MAN, "bias_filter": "off"})
 
 
 def test_news_shock_retest_half_at_tp1_then_breakeven():
@@ -601,9 +604,77 @@ def test_news_shock_retest_builtin_off_presets():
     from app.instruments import INSTRUMENTS
     d = strat.duplicate_builtin("news_shock_retest", "NSR copy")
     assert d["base_params"]["shock_mult"] == 2.0 and d["base_params"]["bias_filter"] == "not_against"
+    assert d["base_params"]["settings_mode"] == "per_pair" and d["base_params"]["breakeven"] is True
     assert "news_shock_retest" in strat.DEFAULT_OFF
     assert [setups.nsr_class(INSTRUMENTS[k]) for k in ("EURUSD", "XAUUSD", "XAGUSD", "BTCUSD")] == \
         ["FX", "GOLD", "INDEX", "CRYPTO"]
+
+
+def test_news_shock_retest_v5_per_pair_table():
+    from app.engine import setups
+    from app.instruments import INSTRUMENTS
+    eur, _ = setups.nsr_settings(INSTRUMENTS["EURUSD"], None)
+    assert (eur["shock_mult"], eur["retr"], eur["tp1_r"], eur["tp2_r"]) == (1.75, 0.75, 2.5, 2.5)
+    gbp, _ = setups.nsr_settings(INSTRUMENTS["GBPUSD"], {"table_tp_r": 3.0})
+    assert (gbp["tp1_r"], gbp["tp2_r"]) == (1.0, 3.0)                 # TP1 override, table TP for the rest
+    chf, why = setups.nsr_settings(INSTRUMENTS["CHFJPY"], {"use_alt": True})
+    assert (chf["shock_mult"], chf["retr"]) == (1.75, 0.5) and "alternative" in why
+    eur_alt, _ = setups.nsr_settings(INSTRUMENTS["EURUSD"], {"use_alt": True})
+    assert eur_alt["shock_mult"] == 1.75                               # no alt for EURUSD: main preset
+    assert setups.nsr_key("GER40") == "DE30" and setups.nsr_key("JPN225") == "JP225"
+    assert setups.nsr_settings(INSTRUMENTS["GER40"], None)[0]["retr"] == 0.35
+    other, why = setups.nsr_settings(INSTRUMENTS["BTCUSD"], {"shock_mult": 3.0})
+    assert other["shock_mult"] == 3.0 and "not in the per-pair table" in why
+    auto, _ = setups.nsr_settings(INSTRUMENTS["BTCUSD"], {"settings_mode": "asset_class"})
+    assert auto["shock_mult"] == 2.5 and auto["hold_bars"] == 36
+
+
+def test_news_shock_retest_v5_full_exit_breakeven_and_toggles():
+    from app.engine import setups
+    df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (103.4, 103.6, 102.6, 102.8), (102.8, 103.0, 101.8, 102.6)])
+    ctx = _nsr_ctx(df)
+    # table-style full exit: TP1 = TP2 closes everything there; break-even at half way (1.25R)
+    s = setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, "tp1_r": 2.5, "tp2_r": 2.5})
+    r = s.entry - s.stop
+    assert s.targets == [s.entry + 2.5 * r] * 3 and s.tp_weights == [1.0, 0.0, 0.0] and s.be_r == 1.25
+    # 50/50 with TP1 before the break-even point: TP1 moves the stop, no separate trigger
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, MAN).be_r is None
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, "tp1_r": 2.5, "breakeven": False}).be_r is None
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, "allow_long": False}) is None
+    # backtest from: shocks before the date are ignored
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, "backtest_from": "2026-12-04"}) is None
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, "backtest_from": "2026-12-01"}) is not None
+
+
+def test_news_shock_retest_breakeven_trigger_in_simulation():
+    import pandas as pd
+    from datetime import datetime, timezone
+    from app.engine.backtest import BTTrade, simulate_trade
+    t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    idx = pd.date_range(t, periods=4, freq="15min", tz="UTC")
+
+    def run(rows, be_r=1.25):
+        tr = BTTrade("EURUSD", t.isoformat(), "BUY", "News shock retest", "H1", "London", 80, "", {}, "", 100.0, 99.0,
+                     [102.5, 102.5, 102.5], [2.5, 2.5, 2.5])
+        m15 = pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx[:len(rows)])
+        simulate_trade(tr, "market", m15, t, t + pd.Timedelta(hours=1), None,
+                       {"tp_weights": [1.0, 0.0, 0.0], "be_r": be_r})
+        return tr.gross_r
+    up_back = [(100, 101.3, 99.9, 101), (101, 101, 98.9, 99)]
+    assert run(up_back) == 0.0                     # reached 1.25R, then back through entry: break-even
+    assert run(up_back, None) == -1.0              # without the trigger: full stop
+    assert run([(100, 101.3, 98.9, 99)]) == -1.0   # same candle: stop is checked first
+    assert run([(100, 101.3, 99.9, 101), (101, 102.6, 100.5, 102.5)]) == 2.5
+
+
+def test_news_shock_v41_copies_keep_their_behaviour():
+    p = strat.NewsShockParams.model_validate({"auto_preset": True, "shock_mult": 2.0})
+    assert p.settings_mode == "asset_class"
+    assert strat.NewsShockParams.model_validate({"auto_preset": False}).settings_mode == "manual"
+    assert strat.NewsShockParams().settings_mode == "per_pair"
+    import pytest
+    with pytest.raises(Exception):
+        strat.NewsShockParams(backtest_from="2026-13-40")
 
 
 def test_session_sweep_only_with_the_trend():
