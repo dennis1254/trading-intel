@@ -30,6 +30,8 @@ export async function post<T = any>(path: string, body?: unknown): Promise<T> {
 export const fmt = (x: number | null | undefined, d = 5) =>
   x === null || x === undefined || Number.isNaN(x) ? "-" : Number(x).toPrecision(d);
 
+export const money = (x: number | null | undefined) =>
+  x == null || Number.isNaN(x) ? "-" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export const pct = (x: number | null | undefined, d = 1) =>
   x === null || x === undefined ? "-" : `${(x * 100).toFixed(d)}%`;
 

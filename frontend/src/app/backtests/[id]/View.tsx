@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useState } from "react";
 import { useApi } from "@/lib/useApi";
-import { dirClass, fmt, pct } from "@/lib/api";
+import { dirClass, fmt, money, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
 import { RunProgress } from "@/components/RunProgress";
@@ -17,6 +17,8 @@ export function BacktestDetailView({ id }: { id: string }) {
   const pub = trades.filter((t) => t.published);
   const p = s?.published ?? {};
   const wf = s?.walk_forward;
+  const acc = s?.account;
+  const sized = pub.filter((t) => t.pnl != null).sort((a, b) => (a.closed ?? "9999").localeCompare(b.closed ?? "9999"));
   const [open, setOpen] = useState<string | null>(null);
 
   return (
@@ -42,6 +44,22 @@ export function BacktestDetailView({ id }: { id: string }) {
             <Stat label="Total R" value={p.total_r ?? "-"} /><Stat label="Max DD (R)" value={p.max_drawdown_r ?? "-"} />
             <Stat label="Avg cost (R)" value={p.avg_cost_r ?? "-"} />
           </div>
+          {acc && (
+            <Card title={`Account: ${money(acc.starting_capital)} starting capital, ${acc.sizing}`}>
+              {acc.blown && <Banner tone="red">The account was wiped out: the balance reached zero and no more trades were taken.</Banner>}
+              <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                <Stat label="Final balance" value={money(acc.final_balance)} />
+                <Stat label="Net profit" value={money(acc.net_profit)} tone={acc.net_profit > 0 ? "text-emerald-400" : acc.net_profit < 0 ? "text-rose-400" : ""} />
+                <Stat label="Return" value={acc.return_pct != null ? `${acc.return_pct}%` : "-"} tone={acc.return_pct > 0 ? "text-emerald-400" : acc.return_pct < 0 ? "text-rose-400" : ""} />
+                <Stat label="Max drawdown" value={`${money(acc.max_drawdown)} (${acc.max_drawdown_pct}%)`} />
+                <Stat label="Largest win" value={money(acc.largest_win)} /><Stat label="Largest loss" value={money(acc.largest_loss)} />
+                <Stat label="Avg lots" value={acc.avg_lots ?? "-"} />
+              </div>
+              {acc.skipped_too_small > 0 && <p className="mt-2 text-xs text-zinc-500">{acc.skipped_too_small} trade(s) skipped: the stop was too wide for the risk % at the minimum 0.01 lot.</p>}
+              <div className="mt-3"><EquityCurve values={sized.map((t) => t.pnl)} /></div>
+              <p className="mt-1 text-xs text-zinc-500">Profit and loss in USD after costs, in the order trades closed. Published setups only.</p>
+            </Card>
+          )}
           <Card title="Equity curve (published setups, R after costs)"><EquityCurve values={pub.map((t) => t.net_r)} /></Card>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card title="All candidates vs published"><MetricsTable groups={{ "All candidates": s.all_candidates, Published: s.published }} /></Card>
@@ -70,15 +88,16 @@ export function BacktestDetailView({ id }: { id: string }) {
             <p className="mt-2 text-xs text-zinc-500">Data: {Object.entries(s.data ?? {}).map(([k, v]: any) => `${k} via ${(v.providers ?? []).join("/")}`).join("; ")}</p>
           </Card>
           <Card title={`Filled trades (${trades.length})`}>
-            <Table head={["Time", "Instrument", "Dir", "Setup", "Score", "Published", "Entry", "SL", "Gross R", "Cost R", "Net R", "Exit"]}>
+            <Table head={["Time", "Instrument", "Dir", "Setup", "Score", "Published", "Entry", "SL", "Gross R", "Cost R", "Net R", "Lots", "P&L", "Exit"]}>
               {trades.slice(-300).reverse().map((t) => {
                 const k = `${t.symbol}-${t.time}`;
                 return (<Fragment key={k}>
                 <tr className="cursor-pointer" title="Click for the M15 chart" onClick={() => setOpen(open === k ? null : k)}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
                   <td>{t.setup_type}</td><td>{t.score}</td><td>{t.published ? "yes" : ""}</td>
                   <td className="font-mono">{fmt(t.entry)}</td><td className="font-mono">{fmt(t.stop)}</td>
-                  <td>{t.gross_r}</td><td>{t.cost_r}</td><td className={t.net_r > 0 ? "text-emerald-400" : "text-rose-400"}>{t.net_r}</td><td>{t.reason}</td></tr>
-                {open === k && <tr><td colSpan={12} className="!whitespace-normal bg-zinc-900/60"><TradeChart runId={id} trade={t} /></td></tr>}
+                  <td>{t.gross_r}</td><td>{t.cost_r}</td><td className={t.net_r > 0 ? "text-emerald-400" : "text-rose-400"}>{t.net_r}</td>
+                  <td>{t.lots ?? ""}</td><td className={t.pnl > 0 ? "text-emerald-400" : t.pnl < 0 ? "text-rose-400" : ""}>{t.pnl != null ? money(t.pnl) : ""}</td><td>{t.reason}</td></tr>
+                {open === k && <tr><td colSpan={14} className="!whitespace-normal bg-zinc-900/60"><TradeChart runId={id} trade={t} /></td></tr>}
                 </Fragment>);
               })}
             </Table>

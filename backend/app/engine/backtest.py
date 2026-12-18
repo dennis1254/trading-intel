@@ -75,6 +75,8 @@ class BTConfig:
     cost_overrides: dict = field(default_factory=dict)  # symbol -> (spread_pips, slip_pips, commission)
     strategies: dict | None = None     # StrategySet.to_config(); None = built-in strategies only
     rules: dict | None = None          # TradeRules.model_dump(); None = no trade-management rules
+    capital: float | None = None       # starting balance in USD; None = the account balance in settings
+    lot_size: float | None = None      # fixed lots per trade; None = size each trade by risk.risk_per_trade_pct
 
 
 @dataclass
@@ -104,6 +106,9 @@ class BTTrade:
     reason: str = ""
     published: bool = False
     filled: str | None = None
+    lots: float | None = None          # position size the account simulation used (published trades only)
+    pnl: float | None = None           # profit or loss in USD after costs
+    balance: float | None = None       # account balance after this trade closed
 
 
 def chart_key(run_id, symbol: str, time: str) -> str:
@@ -371,6 +376,95 @@ def metrics(trades: list[BTTrade]) -> dict:
     }
 
 
+# Rough USD value of one unit of each quote currency. Historical cross rates are not loaded, so profit in
+# a non-USD quote currency is converted at these fixed rates (disclosed in the report's limitations).
+USD_PER_UNIT = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "EUR": 1.08, "GBP": 1.27, "JPY": 0.0067, "CHF": 1.12,
+                "CAD": 0.73, "AUD": 0.65, "NZD": 0.59, "ZAR": 0.055, "MXN": 0.055, "TRY": 0.029, "NOK": 0.093,
+                "SEK": 0.095, "SGD": 0.74, "HKD": 0.128, "PLN": 0.25, "HUF": 0.0027, "CNH": 0.138,
+                "THB": 0.029, "INR": 0.012, "ILS": 0.27}
+LOT_STEP = 0.01
+
+
+def usd_per_price_unit(inst: Instrument, price: float) -> float:
+    """USD gained or lost per 1.0 move in price, per lot."""
+    if inst.quote in ("USD", "USDT", "USDC"):
+        rate = 1.0
+    elif inst.base == "USD" and price:
+        rate = 1.0 / price                    # e.g. USDJPY: profit in JPY, converted at the trade's own price
+    else:
+        rate = USD_PER_UNIT.get(inst.quote, 1.0)
+    return inst.contract_size * rate
+
+
+def simulate_account(trades: list[BTTrade], capital: float, lot_size: float | None, risk_pct: float) -> dict:
+    """Turn the published trades' R results into money on an account that starts at `capital` (USD).
+
+    Fixed lots (lot_size set) or, when lot_size is None, lots = balance * risk_pct / stop risk, rounded down
+    to 0.01 like the live position sizer. A trade is sized on the balance when it fills (only trades already
+    closed count) and its P&L is booked when it closes. Costs are already in net_r. Fills the trades'
+    lots / pnl / balance fields."""
+    from ..instruments import get as get_inst
+    done = sorted((t for t in trades if t.published and t.triggered), key=lambda t: t.filled or t.time)
+    pending: list[tuple[str, float]] = []      # (close time, pnl) of open positions
+    bal, peak, max_dd, max_dd_pct = capital, capital, 0.0, 0.0
+    curve, skipped, blown = [], 0, False
+
+    def book(until: str | None) -> None:
+        nonlocal bal, peak, max_dd, max_dd_pct
+        pending.sort()
+        while pending and (until is None or pending[0][0] <= until):
+            _, pnl = pending.pop(0)
+            bal += pnl
+            peak = max(peak, bal)
+            max_dd = max(max_dd, peak - bal)
+            max_dd_pct = max(max_dd_pct, (peak - bal) / peak * 100 if peak > 0 else 0)
+
+    for t in done:
+        opened = t.filled or t.time
+        book(opened)
+        if bal <= 0:
+            blown = True
+            break
+        try:
+            per_unit = usd_per_price_unit(get_inst(t.symbol), t.entry)
+        except KeyError:
+            per_unit = 1.0
+        risk_per_lot = abs(t.entry - t.stop) * per_unit
+        if lot_size is not None:
+            lots = lot_size
+        else:
+            raw = bal * risk_pct / 100 / risk_per_lot if risk_per_lot else 0
+            lots = int(raw / LOT_STEP + 1e-6) * LOT_STEP
+        if lots <= 0:
+            skipped += 1
+            continue
+        pnl = round(t.net_r * risk_per_lot * lots, 2)
+        t.lots, t.pnl = round(lots, 2), pnl
+        pending.append((t.closed or "9999", pnl))
+        curve.append(t)
+    # Book the rest in close order, recording each trade's balance after it closes.
+    pending.clear()
+    bal, peak, max_dd, max_dd_pct = capital, capital, 0.0, 0.0
+    for t in sorted(curve, key=lambda t: t.closed or "9999"):
+        pending.append((t.closed or "9999", t.pnl))
+        book(None)
+        t.balance = round(bal, 2)
+    pnls = [t.pnl for t in curve]
+    wins = [p for p in pnls if p > 0]
+    losses = [p for p in pnls if p < 0]
+    return {
+        "starting_capital": round(capital, 2), "currency": "USD",
+        "sizing": f"{lot_size} lots per trade" if lot_size is not None else f"{risk_pct}% of balance per trade",
+        "lot_size": lot_size, "risk_per_trade_pct": None if lot_size is not None else risk_pct,
+        "trades": len(curve), "skipped_too_small": skipped, "blown": blown or bal <= 0,
+        "final_balance": round(bal, 2), "net_profit": round(bal - capital, 2),
+        "return_pct": round((bal - capital) / capital * 100, 2) if capital else None,
+        "max_drawdown": round(max_dd, 2), "max_drawdown_pct": round(max_dd_pct, 2),
+        "largest_win": round(max(wins), 2) if wins else None, "largest_loss": round(min(losses), 2) if losses else None,
+        "avg_lots": round(sum(t.lots for t in curve) / len(curve), 2) if curve else None,
+    }
+
+
 def breakdown(trades: list[BTTrade], key) -> dict:
     groups: dict[str, list[BTTrade]] = {}
     for t in trades:
@@ -418,11 +512,14 @@ def _strategy_names(conf: dict | None) -> list[str]:
 
 def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
     pub = [t for t in trades if t.published]
+    capital = cfg.capital if cfg.capital is not None else cfg.risk.account_balance
+    account = simulate_account(trades, capital, cfg.lot_size, cfg.risk.risk_per_trade_pct)
     return {
         "config": {"symbols": cfg.symbols, "start": cfg.start.isoformat(), "end": cfg.end.isoformat(),
                    "publish_min_score": cfg.publish_min_score, "record_min_score": cfg.record_min_score,
                    "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours,
-                   "strategies": _strategy_names(cfg.strategies), "trade_rules": cfg.rules},
+                   "strategies": _strategy_names(cfg.strategies), "trade_rules": cfg.rules,
+                   "capital": capital, "lot_size": cfg.lot_size, "risk_per_trade_pct": cfg.risk.risk_per_trade_pct},
         "data": data_info,
         "limitations": [
             "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",
@@ -430,7 +527,10 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
             "No historical news archive: news alignment scored neutral (1.5 of 3 points).",
             "Costs are deducted in R using typical retail spreads/commissions, not tick-level fills.",
             "Crypto universe is today's listed coins (survivorship bias possible).",
+            "Account P&L converts non-USD quote currencies at fixed approximate rates, books each trade when it "
+            "closes, and does not model margin, leverage limits or swap.",
         ],
+        "account": account,
         "published": metrics(pub),
         "all_candidates": metrics(trades),
         "by_score_band": breakdown(trades, score_band),
