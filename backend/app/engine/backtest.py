@@ -303,7 +303,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         after = m15.loc[t:]
         after = after[after.index >= t]
         simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by,
-                       {"tp_weights": s.tp_weights, "close_reason": s.close_reason})
+                       {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r})
         end_ts = pd.Timestamp(tr.closed) if tr.closed else pd.Timestamp(cfg.end)
         cand_busy = end_ts
         if published:

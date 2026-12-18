@@ -182,31 +182,39 @@ BUILTIN = {
         "expiry": "2 hours.",
     },
     "news_shock_retest": {
-        "name": "News Shock Retest v4.1",
+        "name": "News Shock Retest v5.0",
         "timeframe": "H1",
         "summary": "Port of your TradingView indicator. A news-sized shock candle arms a setup; enter when price "
-                   "pulls back to the middle of that candle and closes back out of it. Half off at 1R with the "
-                   "stop moved to break-even, the rest at 2.5R, time stop after 24 candles.",
+                   "pulls back into that candle and closes back out of it. Each pair uses its own tuned shock size "
+                   "and pullback depth from the v5 table, exits in full at 2.5R (or 50% at a per-pair TP1), and "
+                   "moves the stop to break-even halfway to the target. Time stop after 24 candles.",
         "requires": [
-            "Shock candle (closed H1): range at least 2x ATR(14) of the candle before, body at least 50% of "
-            "the range, and not a gap candle (open more than 1x ATR from the previous close). Green arms a "
-            "buy, red arms a sell.",
+            "Settings (v5 'per-pair table', the default): each pair loads its own shock size and pullback depth "
+            "from the table in the script, for example EURUSD 1.75x / 0.75, GBPJPY 1.5x / 0.15, XAUUSD 1.0x / "
+            "0.1, NAS100 2.0x / 0.65. CHFJPY also has an alternative preset (1.75x / 0.5), used when you tick "
+            "'use alternative preset'. Pairs not in the table use the manual numbers. Other modes: manual, or "
+            "the v4.1 preset per asset class.",
+            "Shock candle (closed H1): range at least the pair's shock size x ATR(14) of the candle before, body "
+            "at least 50% of the range, and not a gap candle (open more than 1x ATR from the previous close). "
+            "Green arms a buy, red arms a sell. Longs and shorts can each be switched off.",
             "The setup stays armed for 8 candles. It is cancelled if a candle closes beyond the other end of "
             "the shock candle (below its low for buys, above its high for sells).",
-            "Entry candle: wicks into the pullback level (50% of the shock candle) and closes back on the "
-            "trade's side of it. The stop has to be between 0.5x and 3x ATR away, or the trade is skipped.",
+            "Entry candle: wicks into the pullback level and closes back on the trade's side of it. The stop "
+            "has to be between 0.5x and 3x ATR away, or the trade is skipped.",
             "Fundamental filter (the indicator's 'shock must agree'): TradingView's economic data and the "
             "DXY / US10Y / VIX feeds are not available here, so it uses the app's own official-news verdict "
-            "for the instrument and, for currencies, the currency-strength difference. Default: skip the "
-            "trade if either disagrees. Options: off, or require agreement.",
-            "Auto preset per asset class (optional, off by default), as in the indicator: FX 2.0x / 0.5 / "
-            "1R-2.5R / 24 bars; gold 2.0x / 0.5 / 1R-2R / 24; oil 2.25x / 0.5 / 1R-2R / 24; crypto "
-            "2.5x / 0.5 / 1R-2.5R / 36; indices and others 2.25x / 0.4 / 1R-2R / 16.",
+            "for the instrument and, for currencies, the currency-strength difference (the table's per-pair "
+            "reaction weight does not apply). Default: skip the trade if either disagrees. Options: off, or "
+            "require agreement.",
+            "Backtest from (optional): ignore shocks before a date, to test on data the settings were not "
+            "tuned on.",
         ],
         "entry": "At market on the close of the rejection candle.",
-        "stop": "Beyond the shock candle (its low for buys, high for sells) plus 0.1x ATR.",
-        "targets": "TP1 at 1R closes 50% and moves the stop to break-even; TP2 at 2.5R closes the rest. The "
-                   "account's minimum R:R does not apply (TP1 is 1R by design). Auto-trading places one "
+        "stop": "Beyond the shock candle (its low for buys, high for sells) plus 0.1x ATR. Moved to entry once "
+                "price is halfway to TP2 (break-even trigger, adjustable or off).",
+        "targets": "Per-pair table: the whole position closes at 2.5R. GBPUSD, AUDCAD and JP225 close 50% at 1R "
+                   "and GBPAUD 50% at 2.25R first (stop to break-even), the rest at 2.5R. Manual mode: 50% at TP1, "
+                   "the rest at TP2. The account's minimum R:R does not apply. Auto-trading places one "
                    "take-profit, so there it uses the target chosen in the auto-trading settings.",
         "confirmation": "Already confirmed by the closed rejection candle (status actionable).",
         "invalidation": "Price beyond the stop (the shock candle's far end plus buffer).",
@@ -606,11 +614,19 @@ class SessionSweepWMParams(BaseModel):
 
 
 class NewsShockParams(BaseModel):
-    auto_preset: bool = Field(False, description="use the indicator's per-asset-class preset instead of the numbers below")
-    shock_mult: float = Field(2.0, ge=1, le=6, description="shock candle range (x ATR of the candle before)")
-    retr: float = Field(0.5, ge=0.1, le=0.9, description="pullback depth into the shock candle")
-    tp1_r: float = Field(1.0, ge=0.25, le=10, description="TP1 (R), closes 50% and moves the stop to break-even")
-    tp2_r: float = Field(2.5, ge=0.25, le=20, description="TP2 (R), closes the rest")
+    settings_mode: Literal["per_pair", "manual", "asset_class"] = Field(
+        "per_pair", description="per_pair: each pair's settings from the v5 table (pairs not in it use the manual "
+                                "numbers); manual: the numbers below; asset_class: the v4.1 preset per asset class")
+    use_alt: bool = Field(False, description="use the alternative preset where the pair has one (e.g. CHFJPY)")
+    table_tp_r: float = Field(2.5, ge=0.25, le=20, description="per-pair table: TP (R), full exit unless the pair has a TP1 override")
+    breakeven: bool = Field(True, description="move the stop to entry part-way to TP2")
+    be_at: float = Field(0.5, ge=0.05, le=0.95, description="break-even trigger (fraction of the way to TP2)")
+    allow_long: bool = True
+    allow_short: bool = True
+    shock_mult: float = Field(2.0, ge=0.25, le=6, description="manual: shock candle range (x ATR of the candle before)")
+    retr: float = Field(0.5, ge=0.05, le=1.0, description="manual: pullback depth into the shock candle")
+    tp1_r: float = Field(1.0, ge=0.25, le=10, description="manual: TP1 (R), closes 50% and moves the stop to break-even")
+    tp2_r: float = Field(2.5, ge=0.25, le=20, description="manual: TP2 (R), closes the rest")
     hold_bars: int = Field(24, ge=1, le=500, description="time stop (candles)")
     atr_len: int = Field(14, ge=2, le=100)
     body_min: float = Field(0.5, ge=0.1, le=1.0, description="shock candle body / range")
@@ -622,12 +638,27 @@ class NewsShockParams(BaseModel):
     max_risk: float = Field(3.0, ge=0.1, le=20, description="skip if the stop is farther than this (x ATR)")
     bias_filter: Literal["not_against", "must_agree", "off"] = "not_against"
     strength_min: float = Field(10.0, ge=0, le=100, description="currency-strength gap that counts as a reading")
+    backtest_from: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
+                               description="YYYY-MM-DD: ignore shocks before this date (empty = no limit)")
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_v41(cls, data):
+        # Copies saved under v4.1 have auto_preset and no settings_mode: keep them behaving as before.
+        if isinstance(data, dict) and "auto_preset" in data:
+            data = dict(data)
+            auto = data.pop("auto_preset")
+            data.setdefault("settings_mode", "asset_class" if auto else "manual")
+        return data
 
     @model_validator(mode="after")
     def _tp_order(self):
         if self.tp2_r < self.tp1_r:
             raise ValueError("TP2 must be at or beyond TP1")
+        if self.backtest_from:
+            from datetime import date
+            date.fromisoformat(self.backtest_from)
         return self
 
 

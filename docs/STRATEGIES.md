@@ -263,37 +263,55 @@ As written it almost never trades on crypto: the W/M shows up often (179 times o
 H1 level is usually so close that 80% of the way there is well under 1:1.5. Forex has not been
 tested here because no FX history is reachable from the test machine.
 
-### News Shock Retest v4.1
+### News Shock Retest v5.0
 
-Built-in, off by default. A port of the TradingView indicator "News Shock Retest v4.1", running on
+Built-in, off by default. A port of the TradingView indicator "News Shock Retest v5.0", running on
 closed H1 candles. All of its inputs are settings on a copy.
 
-- **Shock candle:** range at least 2x ATR(14) of the previous candle, body at least 50% of the range,
-  and not a gap candle (open more than 1x ATR away from the previous close). A green shock arms a buy
-  and a red one arms a sell.
+- **Settings mode** (new in v5):
+  - **Per-pair table** (default): each pair loads its own shock size and pullback depth from the
+    table in the script (28 pairs and indices). Pairs not in the table use the manual numbers. The
+    app's GER40 and JPN225 map to the table's DE30 and JP225.
+  - **Alternative preset:** CHFJPY has a second preset (1.75x / 0.5) used when "use alternative
+    preset" is ticked. Other pairs ignore the tick.
+  - **Manual:** the numbers on the copy.
+  - **Asset class preset:** the v4.1 presets for FX, gold, oil, crypto and indices. Copies saved
+    before v5 with "auto preset" on keep using it; the others become manual, so they behave as before.
+- **Shock candle:** range at least the shock size x ATR(14) of the previous candle, body at least 50%
+  of the range, and not a gap candle (open more than 1x ATR away from the previous close). A green
+  shock arms a buy and a red one arms a sell. Longs and shorts can each be switched off.
 - **Armed for 8 candles.** The setup is cancelled by a close beyond the far end of the shock candle.
-- **Entry:** a candle that wicks into the pullback level (50% of the shock candle) and closes back
-  on the trade's side. The entry is at market on that close. The trade is skipped if the stop would
-  be closer than 0.5x ATR or farther than 3x ATR.
+- **Entry:** a candle that wicks into the pullback level and closes back on the trade's side. The
+  entry is at market on that close. The trade is skipped if the stop would be closer than 0.5x ATR or
+  farther than 3x ATR.
 - **Stop:** beyond the shock candle plus 0.1x ATR.
 - **Exits:**
-  - TP1 at 1R closes 50% and moves the stop to break-even. TP2 at 2.5R closes the rest.
+  - Per-pair table: the whole position closes at the table TP (2.5R). Pairs with a TP1 override
+    (GBPUSD, AUDCAD and JP225 at 1R, GBPAUD at 2.25R) close 50% there, move the stop to break-even,
+    and close the rest at 2.5R.
+  - Manual and asset class modes: TP1 closes 50% and moves the stop to break-even, TP2 closes the rest.
+  - Break-even trigger (new in v5, on by default): the stop moves to entry once price has gone half
+    of the way to TP2 (1.25R at 2.5R), even before TP1. It is checked after the stop on each candle,
+    so it applies from the next candle, as in the script. When TP1 comes first it already does this.
   - A time stop closes the trade after 24 candles. For currencies, the day-end rule closes it
     earlier if that comes first.
   - The account's minimum R:R does not apply.
-- **Auto preset per asset class:** off by default. When on, it uses the indicator's presets for FX,
-  gold, oil, crypto and indices. Silver counts as "other", as it does in the indicator.
+- **Backtest from** (new in v5): shocks before this date are ignored, to test on data the table was
+  not tuned on.
 - **Fundamental filter:** TradingView's economic data (`request.economic`) and the DXY, US10Y and
   VIX feeds are not available in the app. The filter uses what the app has instead: the
   official-news verdict for the instrument and, for currencies, the currency-strength gap.
   - The default skips a trade when either one disagrees.
   - "Must agree" needs at least one of them to agree.
   - "Off" disables the filter.
+  - The per-pair "market reaction weight" in the v5 table scales those missing feeds, so it is not
+    used.
   - Backtests have no historical news or strength data, so the filter has no effect there.
 - **Costs:** the app's own cost model is used (spread, slippage and commission per instrument),
   not the indicator's flat 0.05x ATR.
 - **Auto-trading:** places a single take-profit, so it cannot split 50/50. It uses the target set in
-  the auto-trading settings (TP2 by default).
+  the auto-trading settings (TP2 by default), and the break-even rule from the auto-trading settings
+  rather than the strategy's own trigger.
 
 ### A.P.A (Advanced Price Action)
 
