@@ -96,7 +96,9 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     gap_max: "Gap size that counts as a gap (× ATR)", arm_bars: "Candles the setup stays armed",
     sl_buf: "Stop buffer beyond the shock candle (× ATR)", min_risk: "Skip if stop closer than (× ATR)",
     max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
-    strength_min: "Currency-strength gap that counts", backtest_from: "Backtest from (YYYY-MM-DD, empty = all)" },
+    strength_min: "Currency-strength gap that counts", use_reaction: "Use the market reaction (DXY / US10Y / VIX from MT5)",
+    react_w: "Market reaction weight (manual / asset-class modes)", z_len: "Reaction lookback (candles)",
+    align_min: "Reaction score that counts as agreeing", backtest_from: "Backtest from (YYYY-MM-DD, empty = all)" },
   apa: APA_LABEL, apa_ltf: APA_LABEL, apa_mtf: APA_LABEL,
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",
@@ -141,8 +143,8 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "backtest_from" ? <input type="date" className="w-36" value={params[k] ?? ""}
                           onChange={(e) => set({ ...params, [k]: e.target.value })} />
-                        : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "off"]}
-                          labels={{ not_against: "skip if it disagrees", must_agree: "must agree", off: "off" }}
+                        : k === "bias_filter" ? <Sel v={params[k]} opts={["not_against", "must_agree", "reaction", "off"]}
+                          labels={{ not_against: "skip if it disagrees", must_agree: "must agree", reaction: "market reaction must agree (v5 rule)", off: "off" }}
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "poi_tf" ? <Sel v={params[k]} opts={["M15", "H1", "H4", "D1"]}
                           on={(x) => set({ ...params, [k]: x })} />
@@ -191,11 +193,11 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
 function PairTable({ rows, table, set }: { rows: Record<string, Def>; table: Record<string, Def>; set: (t: Record<string, Def>) => void }) {
   const [add, setAdd] = useState("");
   const keys = Array.from(new Set([...Object.keys(table), ...Object.keys(rows)]));
-  const row = (k: string): Def => ({ tp1: null, alt_shock: null, alt_retr: null, ...(table[k] ?? {}), ...(rows[k] ?? {}) });
+  const row = (k: string): Def => ({ tp1: null, alt_shock: null, alt_retr: null, w: null, ...(table[k] ?? {}), ...(rows[k] ?? {}) });
   const put = (k: string, f: string, raw: string) => {
     const r = row(k);
     const v = raw === "" ? null : Number(raw);
-    set({ ...rows, [k]: { shock: r.shock, retr: r.retr, tp1: r.tp1, alt_shock: r.alt_shock, alt_retr: r.alt_retr, [f]: v } });
+    set({ ...rows, [k]: { shock: r.shock, retr: r.retr, tp1: r.tp1, alt_shock: r.alt_shock, alt_retr: r.alt_retr, w: r.w, [f]: v } });
   };
   const reset = (k: string) => { const n = { ...rows }; delete n[k]; set(n); };
   const cell = (k: string, f: string, ph = "") => (
@@ -204,15 +206,15 @@ function PairTable({ rows, table, set }: { rows: Record<string, Def>; table: Rec
   return (
     <div className="w-full space-y-1">
       <div className="font-medium">Per-pair table (used in &quot;per-pair table&quot; mode)</div>
-      <p className="text-xs text-zinc-500">Shock: candle range in ATRs. Pullback: depth into the shock candle (0.5 = half). TP1: R where 50% closes (empty = the whole position at the table TP). Alternative preset: used when &quot;use the alternative preset&quot; is ticked. Edited rows are marked; Reset puts back the script&apos;s row.</p>
+      <p className="text-xs text-zinc-500">Shock: candle range in ATRs. Pullback: depth into the shock candle (0.5 = half). TP1: R where 50% closes (empty = the whole position at the table TP). Alternative preset: used when &quot;use the alternative preset&quot; is ticked. Reaction weight: scales the DXY / US10Y / VIX reaction (empty = 2). Edited rows are marked; Reset puts back the script&apos;s row.</p>
       <div className="max-h-96 overflow-auto">
         <table className="text-sm">
-          <thead className="sticky top-0 bg-zinc-950"><tr className="text-left text-zinc-500"><th>Pair</th><th>Shock (× ATR)</th><th>Pullback</th><th>TP1 (R)</th><th>Alt shock</th><th>Alt pullback</th><th></th></tr></thead>
+          <thead className="sticky top-0 bg-zinc-950"><tr className="text-left text-zinc-500"><th>Pair</th><th>Shock (× ATR)</th><th>Pullback</th><th>TP1 (R)</th><th>Alt shock</th><th>Alt pullback</th><th>Reaction weight</th><th></th></tr></thead>
           <tbody>
             {keys.map((k) => (
               <tr key={k}>
                 <td className="pr-2">{k}{rows[k] && <span className="ml-1 text-amber-400">edited</span>}</td>
-                {cell(k, "shock")}{cell(k, "retr")}{cell(k, "tp1", "none")}{cell(k, "alt_shock", "none")}{cell(k, "alt_retr", "none")}
+                {cell(k, "shock")}{cell(k, "retr")}{cell(k, "tp1", "none")}{cell(k, "alt_shock", "none")}{cell(k, "alt_retr", "none")}{cell(k, "w", "2")}
                 <td>{rows[k] && <button type="button" className="secondary !px-2 !py-0.5" onClick={() => reset(k)}>{table[k] ? "Reset" : "Remove"}</button>}</td>
               </tr>
             ))}
@@ -222,7 +224,7 @@ function PairTable({ rows, table, set }: { rows: Record<string, Def>; table: Rec
       <div className="flex items-center gap-2">
         <input placeholder="Add a pair, e.g. EURGBP" className="w-48" value={add} onChange={(e) => setAdd(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))} />
         <button type="button" className="secondary" disabled={add.length < 2 || keys.includes(add)}
-          onClick={() => { set({ ...rows, [add]: { shock: 1.5, retr: 0.5, tp1: null, alt_shock: null, alt_retr: null } }); setAdd(""); }}>Add pair</button>
+          onClick={() => { set({ ...rows, [add]: { shock: 1.5, retr: 0.5, tp1: null, alt_shock: null, alt_retr: null, w: null } }); setAdd(""); }}>Add pair</button>
       </div>
     </div>
   );

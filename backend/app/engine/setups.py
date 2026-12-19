@@ -110,6 +110,7 @@ class Context:
     news: dict | None = None        # news_alignment() result; None = no news data
     rules: object | None = None     # engine.trade_rules.TradeRules; None = no trade-management rules
     calendar: list[dict] | None = None  # high-impact events for the currencies, -2 h to +72 h; None = unknown
+    reaction: dict | None = None    # DXY / US10Y / VIX closes from MT5 (data/reaction.py); None = not loaded
 
 
 # ------------------------------------------------------------------ helpers
@@ -760,28 +761,28 @@ NSR_PRESETS = {   # "Asset class auto" mode: the v4.1 preset per asset class
 }
 # "Per-pair table" mode, copied from the v5 script: shock (x ATR), pullback depth, and optionally an
 # alternative preset (alt_shock / alt_retr) and a TP1 override (tp1: 50% off there, the rest at the table TP).
-# The script's per-pair "market reaction weight" scales TradingView's DXY / yields / VIX feeds, which the app
-# does not have, so it is not used here.
+# w: the per-pair "market reaction weight" on the DXY / US10Y / VIX reaction (2.0 where the script gives none).
 NSR_TABLE = {
-    "EURCHF": dict(shock=1.25, retr=0.6), "EURAUD": dict(shock=1.5, retr=0.2), "NZDUSD": dict(shock=1.0, retr=0.4),
+    "EURCHF": dict(shock=1.25, retr=0.6), "EURAUD": dict(shock=1.5, retr=0.2), "NZDUSD": dict(shock=1.0, retr=0.4, w=0.5),
     "USDCHF": dict(shock=1.0, retr=0.1), "EURJPY": dict(shock=1.5, retr=0.15),
-    "GBPAUD": dict(shock=1.25, retr=0.3, tp1=2.25), "GBPCHF": dict(shock=2.0, retr=0.45),
+    "GBPAUD": dict(shock=1.25, retr=0.3, tp1=2.25, w=1.0), "GBPCHF": dict(shock=2.0, retr=0.45),
     "AUDNZD": dict(shock=1.75, retr=0.25), "EURNZD": dict(shock=1.25, retr=1.0), "AUDJPY": dict(shock=0.75, retr=0.15),
-    "NZDCHF": dict(shock=1.5, retr=0.85), "GBPUSD": dict(shock=1.5, retr=0.8, tp1=1.0),
+    "NZDCHF": dict(shock=1.5, retr=0.85), "GBPUSD": dict(shock=1.5, retr=0.8, tp1=1.0, w=0.8),
     "CHFJPY": dict(shock=1.25, retr=0.45, alt_shock=1.75, alt_retr=0.5), "AUDUSD": dict(shock=2.25, retr=0.25),
     "NZDCAD": dict(shock=0.75, retr=1.0), "AUDCAD": dict(shock=0.5, retr=0.6, tp1=1.0),
     "EURUSD": dict(shock=1.75, retr=0.75), "USDCAD": dict(shock=1.0, retr=0.3), "GBPCAD": dict(shock=1.75, retr=0.45),
     "GBPNZD": dict(shock=1.25, retr=0.6), "NZDJPY": dict(shock=1.5, retr=0.25), "USDJPY": dict(shock=1.25, retr=0.9),
     "GBPJPY": dict(shock=1.5, retr=0.15), "XAUUSD": dict(shock=1.0, retr=0.1), "DE30": dict(shock=1.25, retr=0.35),
-    "NAS100": dict(shock=2.0, retr=0.65), "SPX500": dict(shock=2.0, retr=0.45), "USOIL": dict(shock=1.75, retr=0.35),
-    "JP225": dict(shock=1.0, retr=0.25, tp1=1.0),
+    "NAS100": dict(shock=2.0, retr=0.65, w=10.0), "SPX500": dict(shock=2.0, retr=0.45), "USOIL": dict(shock=1.75, retr=0.35, w=1.4),
+    "JP225": dict(shock=1.0, retr=0.25, tp1=1.0, w=2.1),
 }
 NSR_DEFAULTS = {"timeframe": "H1", "settings_mode": "per_pair", "use_alt": False, "table_tp_r": 2.5,
                 "breakeven": True, "be_at": 0.5, "allow_long": True, "allow_short": True,
                 "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
                 "hold_bars": 24, "atr_len": 14, "body_min": 0.5, "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8,
                 "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0,
-                "backtest_from": ""}
+                "backtest_from": "", "use_reaction": True, "react_w": 2.0, "z_len": 50, "align_min": 0.5}
+NSR_TABLE_W = 2.0    # the script's reaction weight for table pairs that do not set their own
 
 
 def nsr_key(symbol: str) -> str:
@@ -819,6 +820,7 @@ def nsr_settings(inst, params: dict | None) -> tuple[dict, str]:
         p["retr"] = row["alt_retr"] if alt else row["retr"]
         p["tp2_r"] = p["table_tp_r"]
         p["tp1_r"] = row["tp1"] if row.get("tp1") is not None else p["table_tp_r"]
+        p["react_w"] = row["w"] if row.get("w") is not None else NSR_TABLE_W
         return p, (f"per-pair table {key}" + (" (your edited row)" if key in edits else "")
                    + (" (alternative preset)" if alt else ""))
     return p, "your manual settings"
@@ -893,19 +895,55 @@ def nsr_replay(df, p: dict) -> dict | None:
     return None
 
 
-def nsr_bias(ctx: Context, direction: str, p: dict) -> tuple[bool, str]:
+def nsr_reaction(ctx: Context, p: dict, index, at) -> tuple[float | None, str]:
+    """The v5 market reaction score at the shock candle: react x the pair's reaction weight. None when the
+    instrument's reaction feeds are not available from MT5 (or the reaction is switched off)."""
+    from ..data import reaction as rx
+    if not p.get("use_reaction", True):
+        return None, "market reaction off"
+    feeds = ctx.reaction or {}
+    cls = nsr_class(ctx.inst)
+    if cls == "FX" and "USD" not in (ctx.inst.base, ctx.inst.quote):
+        return None, "no USD in the pair, so no DXY reaction (as in the script)"
+    need = rx.USED[cls]
+    have = [f for f in need if f in feeds]
+    if not have:
+        return None, f"no {'/'.join(need)} from MT5"
+    z = {}
+    for f in have:
+        zs = rx.z_sum(feeds[f], index, int(p.get("z_len", 50)))
+        z[f] = float(zs.asof(at)) if len(zs) else 0.0
+    score = rx.react(ctx.inst, cls, z) * float(p.get("react_w", 2.0))
+    missing = [f for f in need if f not in feeds]
+    desc = (f"market reaction {score:+.2f} (weight {p.get('react_w', 2.0):g}; "
+            + ", ".join(f"z{f} {v:+.2f}" for f, v in z.items())
+            + (f"; {'/'.join(missing)} not on MT5, counted as 0" if missing else "") + ")")
+    return score, desc
+
+
+def nsr_bias(ctx: Context, direction: str, p: dict, reaction: tuple[float | None, str] | None = None) -> tuple[bool, str]:
     """The indicator's fundamental filter, rebuilt from what the app has: the official-news verdict for this
-    instrument and, for currencies, the currency-strength difference. Returns (allowed, explanation)."""
+    instrument, for currencies the currency-strength difference, and the v5 market reaction (DXY / US10Y / VIX
+    from MT5, x the pair's weight). Returns (allowed, explanation)."""
     if p["bias_filter"] == "off":
         return True, "Fundamental filter off."
     sign = 1 if direction == "BUY" else -1
+    score, rdesc = reaction or (None, "market reaction not computed")
+    if p["bias_filter"] == "reaction":
+        # v5's own rule (without TradingView's economic data): the score must reach the minimum agreement.
+        if score is None:
+            return False, f"Market reaction must agree, but {rdesc}."
+        return score * sign >= p["align_min"], f"Market reaction must reach {p['align_min']:g}: {rdesc}."
     votes = []
+    if score is not None and abs(score) >= p["align_min"]:
+        votes.append(("market reaction", 1 if score * sign > 0 else -1))
     if ctx.news and ctx.news.get("verdict") in ("supports", "opposes"):
         votes.append(("news", 1 if ctx.news["verdict"] == "supports" else -1))
     if ctx.strength_diff is not None and abs(ctx.strength_diff) >= p["strength_min"]:
         votes.append(("currency strength", 1 if ctx.strength_diff * sign > 0 else -1))
     net = sum(v for _, v in votes)
-    desc = ", ".join(f"{k} {'agrees' if v > 0 else 'disagrees'}" for k, v in votes) or "no news or strength reading"
+    desc = ", ".join(f"{k} {'agrees' if v > 0 else 'disagrees'}" for k, v in votes) or "no news, strength or reaction reading"
+    desc += f"; {rdesc}"
     if p["bias_filter"] == "must_agree":
         return net > 0, f"Fundamentals must agree: {desc}."
     return net >= 0, f"Fundamentals must not disagree: {desc}."
@@ -935,7 +973,7 @@ def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None
     st = st.to_pydatetime() if hasattr(st, "to_pydatetime") else st
     if start is not None and st < start:
         return None                           # the script only arms on shocks after "backtest from"
-    ok, why = nsr_bias(ctx, direction, p)
+    ok, why = nsr_bias(ctx, direction, p, nsr_reaction(ctx, p, df.index, hit["shock_time"]))
     if not ok:
         return None
     entry, stop = hit["entry"], hit["stop"]

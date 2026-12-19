@@ -39,6 +39,8 @@ ALIASES: dict[str, list[str]] = {
     "UK100": ["UK100", "FTSE100"],
     "JPN225": ["JP225", "JPN225", "NIKKEI225"],
     "BTCUSD": ["BTCUSD"], "ETHUSD": ["ETHUSD"],
+    # Market reaction feeds for News Shock Retest (only if the broker offers them)
+    "DXY": ["DXY", "USDX", "USDIDX"], "US10Y": ["US10Y", "UST10Y", "US10YR", "TNOTE"], "VIX": ["VIX", "USVIX", "VOLX"],
 }
 SUFFIX = re.compile(r"^[a-z0-9]{0,4}$|^[._#-][A-Za-z0-9]{0,6}$|^(cash|Cash|\.cash)$")
 

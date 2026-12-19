@@ -315,15 +315,24 @@ closed H1 candles. All of its inputs are settings in the strategy's Settings.
   - The account's minimum R:R does not apply.
 - **Backtest from** (new in v5): shocks before this date are ignored, to test on data the table was
   not tuned on.
-- **Fundamental filter:** TradingView's economic data (`request.economic`) and the DXY, US10Y and
-  VIX feeds are not available in the app. The filter uses what the app has instead: the
-  official-news verdict for the instrument and, for currencies, the currency-strength gap.
-  - The default skips a trade when either one disagrees.
-  - "Must agree" needs at least one of them to agree.
+- **Fundamental filter:** TradingView's economic data (`request.economic`) is not available in the app.
+  The **market reaction** is: DXY, US10Y and VIX are read from your MT5 broker through the bridge
+  (`/candles/DXY` etc.; the bridge adds the broker's suffix, and `MT5_SYMBOL_MAP` can point a feed at
+  another name, e.g. `{"VIX": "VIX.f"}`). A feed the broker does not offer counts as 0, as the script does
+  with an invalid symbol. As in v5: each H1 candle's change is turned into a z-score (standard deviation
+  over 50 candles), summed over 6 candles / sqrt(6), mixed per asset class (USD-quoted pairs -zDXY,
+  USD-based +zDXY, crosses 0; gold -0.6 zDXY -0.6 zUS10Y +0.3 zVIX; oil -0.5 zVIX -0.5 zDXY; crypto
+  -0.6 zVIX -0.4 zDXY; indices -0.7 zVIX -0.3 zUS10Y), read at the shock candle and multiplied by the
+  pair's **reaction weight** (per-pair table, 2.0 unless set; manual weight otherwise). A score of +0.5 or
+  more agrees with buys, -0.5 or less with sells.
+  - The default skips a trade when the reaction, the official-news verdict or (currencies) the
+    currency-strength gap disagrees.
+  - "Must agree" needs the agreeing readings to outweigh the disagreeing ones.
+  - "Market reaction must agree (v5 rule)" uses the reaction score alone, as the script does without
+    economic data.
   - "Off" disables the filter.
-  - The per-pair "market reaction weight" in the v5 table scales those missing feeds, so it is not
-    used.
-  - Backtests have no historical news or strength data, so the filter has no effect there.
+  - Backtests load DXY / US10Y / VIX history from MT5 too (stored like other candles); news and
+    strength are not available there.
 - **Costs:** the app's own cost model is used (spread, slippage and commission per instrument),
   not the indicator's flat 0.05x ATR.
 - **Auto-trading:** places a single take-profit, so it cannot split 50/50. By default it uses the

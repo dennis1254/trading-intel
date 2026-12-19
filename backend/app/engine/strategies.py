@@ -201,11 +201,14 @@ BUILTIN = {
             "the shock candle (below its low for buys, above its high for sells).",
             "Entry candle: wicks into the pullback level and closes back on the trade's side of it. The stop "
             "has to be between 0.5x and 3x ATR away, or the trade is skipped.",
-            "Fundamental filter (the indicator's 'shock must agree'): TradingView's economic data and the "
-            "DXY / US10Y / VIX feeds are not available here, so it uses the app's own official-news verdict "
-            "for the instrument and, for currencies, the currency-strength difference (the table's per-pair "
-            "reaction weight does not apply). Default: skip the trade if either disagrees. Options: off, or "
-            "require agreement.",
+            "Fundamental filter (the indicator's 'shock must agree'): TradingView's economic data is not available here. "
+            "The market reaction is: DXY, US10Y and VIX come from your MT5 broker (any the broker lacks count as 0, as "
+            "in the script), each candle's change as a z-score over 50 candles, summed over 6, mixed per asset class "
+            "(USD pairs: DXY; gold: DXY, US10Y, VIX; indices: VIX, US10Y) and multiplied by the pair's reaction weight "
+            "from the table (2.0 unless set; NZDUSD 0.5, GBPUSD 0.8, GBPAUD 1.0, USOIL 1.4, JP225 2.1, NAS100 10). A "
+            "score of +0.5 or more agrees with buys, -0.5 or less with sells. Crosses without USD have no reaction. "
+            "Default: skip the trade if the reaction, the official-news verdict or (currencies) the currency-strength "
+            "difference disagrees. Options: must agree, v5's rule (the reaction alone must agree), or off.",
             "Backtest from (optional): ignore shocks before a date, to test on data the settings were not "
             "tuned on.",
         ],
@@ -621,6 +624,7 @@ class NsrPairRow(BaseModel):
     tp1: float | None = Field(None, ge=0.25, le=20, description="TP1 override (R): 50% closes there; empty = full exit at the table TP")
     alt_shock: float | None = Field(None, ge=0.25, le=6, description="alternative preset: shock size")
     alt_retr: float | None = Field(None, ge=0.05, le=1.0, description="alternative preset: pullback depth")
+    w: float | None = Field(None, ge=0, le=50, description="market reaction weight (empty = 2.0)")
     model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
@@ -653,8 +657,16 @@ class NewsShockParams(BaseModel):
     sl_buf: float = Field(0.1, ge=0, le=3, description="stop buffer beyond the shock candle (x ATR)")
     min_risk: float = Field(0.5, ge=0, le=10, description="skip if the stop is closer than this (x ATR)")
     max_risk: float = Field(3.0, ge=0.1, le=20, description="skip if the stop is farther than this (x ATR)")
-    bias_filter: Literal["not_against", "must_agree", "off"] = "not_against"
+    bias_filter: Literal["not_against", "must_agree", "reaction", "off"] = Field(
+        "not_against", description="not_against: skip if news, strength or the market reaction disagrees; must_agree: "
+                                   "at least one agrees and none disagrees on balance; reaction: v5's rule, the market "
+                                   "reaction score alone must reach the minimum agreement; off")
     strength_min: float = Field(10.0, ge=0, le=100, description="currency-strength gap that counts as a reading")
+    use_reaction: bool = Field(True, description="use the market reaction (DXY / US10Y / VIX from MT5) in the filter")
+    react_w: float = Field(2.0, ge=0, le=50, description="market reaction weight (manual and asset-class modes; "
+                                                         "the per-pair table has its own)")
+    z_len: int = Field(50, ge=5, le=500, description="reaction lookback (candles)")
+    align_min: float = Field(0.5, ge=0, le=5, description="reaction score that counts as agreeing (+) or disagreeing (-)")
     backtest_from: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
                                description="YYYY-MM-DD: ignore shocks before this date (empty = no limit)")
     pair_table: dict[str, NsrPairRow] = Field(
