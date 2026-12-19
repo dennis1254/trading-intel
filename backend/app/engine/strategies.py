@@ -667,7 +667,7 @@ class NewsShockParams(BaseModel):
                                                          "the per-pair table has its own)")
     z_len: int = Field(50, ge=5, le=500, description="reaction lookback (candles)")
     align_min: float = Field(0.5, ge=0, le=5, description="reaction score that counts as agreeing (+) or disagreeing (-)")
-    backtest_from: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
+    backtest_from: str = Field("2015-01-01", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
                                description="YYYY-MM-DD: ignore shocks before this date (empty = no limit)")
     pair_table: dict[str, NsrPairRow] = Field(
         default_factory=dict, description="your edits to the per-pair table: a row here replaces the script's row "

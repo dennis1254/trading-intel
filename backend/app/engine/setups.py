@@ -781,7 +781,7 @@ NSR_DEFAULTS = {"timeframe": "H1", "settings_mode": "per_pair", "use_alt": False
                 "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
                 "hold_bars": 24, "atr_len": 14, "body_min": 0.5, "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8,
                 "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0,
-                "backtest_from": "", "use_reaction": True, "react_w": 2.0, "z_len": 50, "align_min": 0.5}
+                "backtest_from": "2015-01-01", "use_reaction": True, "react_w": 2.0, "z_len": 50, "align_min": 0.5}
 NSR_TABLE_W = 2.0    # the script's reaction weight for table pairs that do not set their own
 
 
