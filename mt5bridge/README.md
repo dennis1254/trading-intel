@@ -69,7 +69,7 @@ publish nothing for those instruments. They never fall back to made-up prices.
 | `BRIDGE_TOKEN` | required | Shared secret; the backend sends it as `X-Bridge-Token` |
 | `BRIDGE_HOST` / `BRIDGE_PORT` | `127.0.0.1` / `8765` | Use `0.0.0.0` only when the backend runs in Docker on this PC (see below) |
 | `MT5_SERVER_TIMEZONE` | `auto` | Broker server clock: `auto`, `utc`, `nyclose` (UTC+2 winter / UTC+3 summer), or a fixed offset such as `+2` |
-| `MT5_SYMBOL_MAP` | none | JSON overrides, e.g. `{"NAS100": "USTECm", "GER40": "DE30m"}` |
+| `MT5_SYMBOL_MAP` | none | JSON overrides, e.g. `{"NAS100": "USTECm", "GER40": "DE30m"}` . Also for the News Shock market reaction feeds: `{"DXY": "DXYm", "VIX": "VIX.f"}` |
 | `MT5_LOGIN`, `MT5_PASSWORD`, `MT5_SERVER`, `MT5_PATH` | none | Only needed to log in from the script |
 
 ### Symbol names

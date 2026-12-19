@@ -288,7 +288,8 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
                       session_label=sessions.session_label(t.to_pydatetime()),
                       session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
-                      strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules)
+                      strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules,
+                      reaction=data.get("REACTION") or None)
         # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
         # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
         setups = [s for s in generate(ctx, frames, active) if s.rejected_reason is None and s.status == "actionable"]
@@ -593,6 +594,15 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
     all_trades: list[BTTrade] = []
     info = {}
     n = max(len(cfg.symbols), 1)
+    feeds = {}
+    conf = cfg.strategies or {}
+    if (cfg.strategies is None or "news_shock_retest" in (conf.get("builtins") or [])
+            or any(c.get("base") == "news_shock_retest" for c in conf.get("custom") or [])) and history_loader is None:
+        from ..data import reaction as reaction_mod
+        try:
+            feeds = await reaction_mod.history(md, session_factory, cfg.start - WARMUP["H1"], cfg.end + timedelta(days=6))
+        except Exception:
+            log.exception("market reaction history failed")
     for i, sym in enumerate(cfg.symbols):
         inst = get_inst(sym)
         lo, hi = 0.98 * i / n, 0.98 * (i + 1) / n         # last 2% = report
@@ -609,6 +619,9 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
             sim = sim or simulated
         info[sym] = {"providers": sorted(prov), "simulated": sim,
                      "candles": {tf: len(df) for tf, df in data.items()}}
+        if feeds:
+            data["REACTION"] = feeds
+            info[sym]["reaction_feeds"] = sorted(feeds)
         if sim_p:
             sim_p(0, force=True)
         if offload:

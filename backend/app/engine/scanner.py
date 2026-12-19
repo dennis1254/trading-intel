@@ -215,7 +215,8 @@ class Scanner:
                       event_risk=self.calendar.risk_for(inst, now) if self.calendar.fetched_at else None,
                       calendar=(self.calendar.risk_for(inst, now, before_min=72 * 60, after_min=120)
                                 if self.calendar.fetched_at else None),
-                      cfg=cfg, simulated=st.simulated, news=news_ctx, rules=getattr(self, "_rules", None))
+                      cfg=cfg, simulated=st.simulated, news=news_ctx, rules=getattr(self, "_rules", None),
+                      reaction=getattr(self, "_reaction", None))
         setups = generate(ctx, st.frames, strategies)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
                     "indicators": mtf.indicators, "setups": [s.to_dict() for s in setups],
@@ -252,6 +253,14 @@ class Scanner:
         active = strategies_mod.load_active(self.sf)
         from . import trade_rules
         self._rules = trade_rules.load(self.sf)
+        # News Shock Retest's market reaction: DXY / US10Y / VIX from the MT5 broker, fetched once per scan.
+        self._reaction = None
+        if "news_shock_retest" in active.builtins or any(c.base == "news_shock_retest" for c in active.custom):
+            from ..data import reaction as reaction_mod
+            try:
+                self._reaction = await reaction_mod.live(self.md)
+            except Exception:
+                log.exception("market reaction feeds failed")
         fut_cfg = None
         if symbols:
             insts = [INSTRUMENTS[s] for s in symbols]
