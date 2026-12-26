@@ -74,6 +74,7 @@ class Setup:
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     be_r: float | None = None       # move the stop to entry once price reaches +be_r R, even before TP1
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
+    reverse: bool = False           # gated and scored as built, then turned into the opposite trade (see _flip)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
     follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
@@ -1883,9 +1884,41 @@ def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | Non
 
 
 BUILDERS["bos_choch_pullback"] = _bos_choch_pullback
+
+
+def _bos_choch_reverse(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """The other side of every BOS + CHOCH pullback trade. direction is the side actually traded, so the original
+    is built for the opposite one; generate() gates and scores it as the original, then flips it."""
+    s = _bos_choch_pullback(ctx, "SELL" if direction == "BUY" else "BUY", frames, params)
+    if s is not None:
+        s.setup_type, s.reverse = "BOS + CHOCH reverse", True
+    return s
+
+
+BUILDERS["bos_choch_reverse"] = _bos_choch_reverse
+
+
+def _flip(ctx: Context, s: Setup) -> None:
+    """Turn a finished setup into its opposite: same entry price, stop at the original TP1, one take-profit at the
+    original stop. The original buys a dip with a limit, so its opposite sells that price with a stop order."""
+    was, old_stop, old_tp, old_rr = s.direction, s.stop, s.targets[0], s.rr[0]
+    s.direction = "SELL" if was == "BUY" else "BUY"
+    if s.order_type == "limit":
+        s.order_type = "stop"
+    s.stop, s.targets = old_tp, [old_stop] * 3
+    s.target_sources = [f"The original {was}'s stop-loss", "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
+    s.min_rr, s.tp_weights, s.be_r, s.tp_capped = 0.0, None, None, None      # reward is smaller than risk by design
+    s.technical = [f"Reverse trade: {s.direction} against this {was} setup (1:{old_rr:g}). The score rates the "
+                   f"original {was} setup."] + s.technical
+    s.confirmation = f"The original {was} is confirmed; this trade takes the other side at the same price."
+    s.invalidation = f"Price reaches {old_tp:.5g} (the original {was}'s TP1)."
+    if ctx.spread is not None:
+        s.spread_note = (f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips = "
+                         f"{ctx.spread / abs(s.entry - s.stop):.0%} of stop distance.")
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback", "bos_choch_reverse"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
@@ -1994,6 +2027,8 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.warnings.append("A major opposing level sits before TP1; expect a reaction there.")
         s.score = round(sum(s.score_breakdown.values()), 1)
         s.classification = classify(s.score)
+        if s.reverse:
+            _flip(ctx, s)
         out.append(s)
     # One idea per instrument: keep the best-scoring non-rejected setup first.
     out.sort(key=lambda x: (x.rejected_reason is not None, -x.score))

@@ -106,3 +106,20 @@ evaluation on closed candles, with only this strategy switched on. Filled trades
 
 About break-even: no proven edge in this sample, and it is too small to choose between the settings. The
 live threshold for crypto is 80. No forex or metals history was available for this run.
+
+## BOS + CHOCH pullback and its reverse: crypto, 1 Jul - 18 Dec 2026
+
+Same pairs, costs and method as above, default settings, each strategy on its own. Net of costs.
+
+| Strategy | Score | Trades | Win rate | Expectancy | Profit factor | Total |
+|---|---|---:|---:|---:|---:|---:|
+| Original | all | 395 | 30.9% | −0.13R | 0.83 | −50.9R |
+| Reverse | all | 465 | 68.6% | −0.06R | 0.80 | −29.8R |
+| Original | ≥ 80 | 66 | 24.2% | −0.40R | 0.52 | −26.4R |
+| Reverse | ≥ 80 | 88 | 73.9% | +0.01R | 1.04 | +0.9R |
+| Reverse, Jul-Sep | all | 263 | 71.5% | −0.03R | 0.91 | −7.2R |
+| Reverse, Oct-Dec | all | 202 | 64.9% | −0.11R | 0.68 | −22.6R |
+
+Before costs both are close to zero (original +0.00R, reverse −0.01R per trade): the setup does not predict
+direction on this sample, and costs make both sides lose. R is not the same amount of price on each side,
+because the reverse's stop is about 2.4 times wider.

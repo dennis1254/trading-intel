@@ -408,13 +408,33 @@ BUILTIN = {
         "invalidation": "Price beyond the pullback's extreme.",
         "expiry": "1 hour for an M5 entry, 2 hours for M15.",
     },
+    "bos_choch_reverse": {
+        "name": "BOS + CHOCH reverse",
+        "timeframe": "Same as BOS + CHOCH pullback (its own copy of the settings)",
+        "summary": "The opposite of BOS + CHOCH pullback: whenever that strategy would buy, this one sells at the same "
+                   "price, and the other way round, with stop and take-profit swapped. Many small wins, fewer but "
+                   "larger losses.",
+        "requires": [
+            "Everything BOS + CHOCH pullback requires (trend, BOS, pullback CHOCH, entry CHOCH), with these settings.",
+            "The original setup passes the usual gates and score threshold. The score shown rates the original setup.",
+            "Use this or the original, not both: together they are opposite trades on the same pair.",
+        ],
+        "entry": "The original's entry price, on the other side: at market when the original enters at market, "
+                 "otherwise a stop order (the original waits there with a limit).",
+        "stop": "At the original's TP1.",
+        "targets": "One take-profit for the whole position at the original's stop-loss. The reward is smaller than the "
+                   "risk (often about 1:0.4), so the account's minimum R:R does not apply and it needs a high win rate.",
+        "confirmation": "Already confirmed by the original's closed entry CHOCH candle (status actionable).",
+        "invalidation": "Price reaches the original's TP1.",
+        "expiry": "1 hour for an M5 entry, 2 hours for M15.",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                      "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback"}
+                      "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback", "bos_choch_reverse"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
                "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown",
-               "bos_choch_pullback"}
+               "bos_choch_pullback", "bos_choch_reverse"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -829,11 +849,11 @@ BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "break
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
                "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
                "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams,
-               "bos_choch_pullback": BosChochParams}
+               "bos_choch_pullback": BosChochParams, "bos_choch_reverse": BosChochParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
                "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2,
-               "mtf_pullback_breakdown": 4, "bos_choch_pullback": 2}
+               "mtf_pullback_breakdown": 4, "bos_choch_pullback": 2, "bos_choch_reverse": 2}
 
 
 class Offsets(BaseModel):
@@ -856,7 +876,8 @@ class CustomStrategy(BaseModel):
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
                   "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
-                  "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback"] | None = Field(
+                  "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback",
+                  "bos_choch_reverse"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -1184,7 +1205,8 @@ def duplicate_builtin(key: str, name: str, settings: dict | None = None) -> dict
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
         "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
-                                             "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback") else "H1",
+                                             "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback",
+                                             "bos_choch_reverse") else "H1",
         "base": key, "base_params": settings.get("params") or BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
         "follow_exits": bool(settings.get("follow_exits")),

@@ -25,8 +25,8 @@ OK_CODES = {RETCODE_DONE, RETCODE_PLACED, RETCODE_DONE_PARTIAL}
 class OrderIn(BaseModel):
     symbol: str
     side: str = Field(pattern="^(BUY|SELL)$")
-    kind: str = Field("market", pattern="^(market|limit)$")
-    price: float | None = None          # required for limit orders
+    kind: str = Field("market", pattern="^(market|limit|stop)$")
+    price: float | None = None          # required for limit and stop orders
     sl: float
     tp: float | None = None
     risk_money: float | None = Field(None, gt=0)    # the bridge works out the lot size from this
@@ -193,10 +193,13 @@ class Trader:
                 entry = tick.ask if buy else tick.bid
             else:
                 if o.price is None:
-                    raise HTTPException(422, "price is required for a limit order")
+                    raise HTTPException(422, f"price is required for a {o.kind} order")
                 entry = o.price
-                if (buy and entry >= tick.ask) or (not buy and entry <= tick.bid):
-                    raise HTTPException(409, "limit price is already through the market; send a market order instead")
+                # A buy limit waits below the market and a buy stop above it; sells are mirrored.
+                below = buy == (o.kind == "limit")
+                market = tick.ask if buy else tick.bid
+                if (entry >= market) if below else (entry <= market):
+                    raise HTTPException(409, f"{o.kind} price is already through the market; send a market order instead")
             if (o.sl >= entry) if buy else (o.sl <= entry):
                 raise HTTPException(422, "stop-loss is on the wrong side of the entry")
             if o.tp is not None and ((o.tp <= entry) if buy else (o.tp >= entry)):
@@ -222,8 +225,12 @@ class Trader:
                 req |= {"action": self._c("TRADE_ACTION_DEAL", 1), "type": otype, "price": entry,
                         "deviation": o.max_slippage_points, "type_filling": self._filling(info, False)}
             else:
+                if o.kind == "limit":
+                    pending = self._c("ORDER_TYPE_BUY_LIMIT", 2) if buy else self._c("ORDER_TYPE_SELL_LIMIT", 3)
+                else:
+                    pending = self._c("ORDER_TYPE_BUY_STOP", 4) if buy else self._c("ORDER_TYPE_SELL_STOP", 5)
                 req |= {"action": self._c("TRADE_ACTION_PENDING", 5), "price": round(entry, d),
-                        "type": self._c("ORDER_TYPE_BUY_LIMIT", 2) if buy else self._c("ORDER_TYPE_SELL_LIMIT", 3),
+                        "type": pending,
                         "type_filling": self._filling(info, True)}
             res = self._send(req)
         return {"status": "placed", "kind": o.kind, "order": res.order, "deal": getattr(res, "deal", 0),

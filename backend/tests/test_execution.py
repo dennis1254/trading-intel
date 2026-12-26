@@ -614,3 +614,16 @@ def test_without_follow_the_auto_trading_settings_apply(sf):
     assert tr.fake.calls[0][1]["tp"] == 1.104
     tr.fake.positions[0]["price_current"] = 1.1030
     assert run(e.manage(NOW + timedelta(hours=2))) == []
+
+
+def test_stop_entry_signal_is_sent_as_a_stop_order_and_followed(sf):
+    tr = trader()
+    e = make(sf, tr)
+    sid = add_signal(sf, order_type="stop", direction="SELL", entry=1.0990, stop=1.1030, tp1=1.0970, tp2=1.0970,
+                     tp3=1.0970, rr=[0.5] * 3, payload={"min_rr_required": 0.0})
+    assert run(e.execute(sid, NOW))["status"] == "pending"
+    body = tr.fake.calls[-1][1]
+    assert (body["kind"], body["side"], body["price"], body["sl"], body["tp"]) == ("stop", "SELL", 1.0990, 1.1030, 1.0970)
+    run(e.manage(NOW + timedelta(hours=5)))                 # past expiry, never filled
+    assert ("cancel", tr.fake.n) in tr.fake.calls
+    assert any("stop order cancelled" in m for _, m in logs(sf))

@@ -500,3 +500,18 @@ the trend timeframes, so it does not need the overall bias.
 
 The setup expires after 1 hour (M5 entry) or 2 hours (M15 entry). The scan is hourly, so an M5 CHOCH
 can be up to an hour old when it is seen. Backtests load M5 history unless M5 is unticked in both CHOCH settings.
+
+### BOS + CHOCH reverse
+
+Built-in, off by default. Takes the other side of every BOS + CHOCH pullback trade, with its own copy of
+the same settings.
+
+- **Direction:** when the original would buy, this sells at the same price, and the other way round.
+- **Stop and target:** swapped. The stop is the original's TP1, and one take-profit for the whole position
+  sits at the original's stop-loss. The reward is smaller than the risk (about 1:0.4), so the minimum R:R
+  does not apply, and it needs roughly 70% wins to break even.
+- **Order:** where the original waits with a limit order, this uses a stop order at the same price. The MT5
+  bridge must be updated to a version that accepts stop orders; an older one refuses them.
+- **Score and gates:** the setup is checked and scored as the original, then flipped, so the score shown
+  rates the original setup.
+- Turn on this or the original, not both: together they are opposite trades on the same pair.

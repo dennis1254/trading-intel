@@ -55,7 +55,7 @@ M5_STRATEGIES = {"session_sweep_wm", "apa_ltf"}     # only these need M5 history
 def _uses_m5(key: str | None, params: dict | None) -> bool:
     """Whether a built-in (or a copy of it) reads M5 candles with these settings."""
     p = params or {}
-    if key == "bos_choch_pullback":        # M5 is on by default, and can be unticked
+    if key in ("bos_choch_pullback", "bos_choch_reverse"):        # M5 is on by default, and can be unticked
         return any("M5" in p.get(k, ["M5"]) for k in ("pullback_tfs", "entry_tfs"))
     return key in M5_STRATEGIES or p.get("entry_tf") == "M5" or (key == "mtf_alignment" and p.get("preset") == "scalp")
 

@@ -280,7 +280,8 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
                      "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False,
-                     "mtf_alignment": False, "mtf_pullback_breakdown": False, "bos_choch_pullback": False}
+                     "mtf_alignment": False, "mtf_pullback_breakdown": False, "bos_choch_pullback": False,
+                     "bos_choch_reverse": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -1163,3 +1164,48 @@ def test_bos_choch_settings_and_m5_history():
     for bad in ({"trend_tfs": []}, {"trend_tfs": ["M15"]}, {"entry_tfs": ["H1"]}):
         with pytest.raises(ValidationError):
             strat.CustomStrategy.model_validate({**d, "base_params": bad})
+
+
+# ------------------------------------------------- BOS + CHOCH reverse
+@pytest.mark.parametrize("sign", [1, -1])
+def test_bos_choch_reverse_mirrors_the_original(sign):
+    from app.engine import setups
+    ctx, frames = _bcp_case(sign)
+    orig = setups.generate(ctx, frames, strat.StrategySet(builtins=["bos_choch_pullback"]))
+    rev = setups.generate(ctx, frames, strat.StrategySet(builtins=["bos_choch_reverse"]))
+    assert len(orig) == len(rev) == 1
+    o, r = orig[0], rev[0]
+    assert {o.direction, r.direction} == {"BUY", "SELL"} and r.strategy == "bos_choch_reverse"
+    assert (r.entry, r.stop, set(r.targets)) == (o.entry, o.targets[0], {o.stop})
+    assert (o.order_type, r.order_type) == ("limit", "stop")
+    assert r.rr[0] == pytest.approx(1 / o.rr[0], abs=0.01) and r.rejected_reason == o.rejected_reason
+    assert r.score == o.score and r.min_rr == 0                      # same gates and score as the original
+    # A copy limited to one side means the side actually traded.
+    d = {**strat.duplicate_builtin("bos_choch_reverse", "Rev copy"), "direction": r.direction.lower()}
+    copy = setups.generate(ctx, frames, strat.StrategySet(builtins=[], custom=[strat.CustomStrategy.model_validate(d)]))
+    assert [(c.direction, c.entry, c.stop) for c in copy] == [(r.direction, r.entry, r.stop)]
+
+
+def test_bos_choch_reverse_wins_where_the_original_loses():
+    import pandas as pd
+    from app.engine import setups
+    ctx, frames = _bcp_case(1)
+    pair = [setups.generate(ctx, frames, strat.StrategySet(builtins=[k]))[0]
+            for k in ("bos_choch_pullback", "bos_choch_reverse")]
+
+    def play(path):
+        idx = pd.date_range(ctx.now, periods=len(path), freq="15min")
+        df = pd.DataFrame({"open": path, "high": [p + 0.0001 for p in path], "low": [p - 0.0001 for p in path],
+                           "close": path}, index=idx)
+        out = []
+        for s in pair:
+            t = bt.BTTrade("EURUSD", "", s.direction, "", "M5", "", 80, "", {}, "", s.entry, s.stop, s.targets, s.rr)
+            bt.simulate_trade(t, s.order_type, df, ctx.now, s.expiry)
+            out.append(t)
+        return out
+    o, r = play([1.1005, 1.1, 1.097, 1.0940])                        # fills, then hits the original's stop
+    assert o.gross_r == -1 and r.gross_r == pytest.approx(r.rr[0], abs=0.01)
+    o, r = play([1.1005, 1.1, 1.105, pair[0].targets[0] + 0.0005])   # fills, then reaches the original's TP1
+    assert o.gross_r > 0 and r.gross_r == -1
+    o, r = play([1.1005, pair[0].targets[0] + 0.0005])               # never comes back: neither trade opens
+    assert not o.triggered and not r.triggered

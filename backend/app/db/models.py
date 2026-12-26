@@ -253,7 +253,7 @@ class AutoTrade(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     symbol: Mapped[str] = mapped_column(String(16))
     direction: Mapped[str] = mapped_column(String(4))
-    kind: Mapped[str] = mapped_column(String(8))              # market | limit
+    kind: Mapped[str] = mapped_column(String(8))              # market | limit | stop
     account: Mapped[str] = mapped_column(String(8))           # demo | live
     # sending -> pending (limit working) -> open -> closed; or rejected / cancelled / expired
     status: Mapped[str] = mapped_column(String(12), default="sending")
