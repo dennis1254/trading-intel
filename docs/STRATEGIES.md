@@ -313,7 +313,7 @@ closed H1 candles. All of its inputs are settings in the strategy's Settings.
   - A time stop closes the trade after 24 candles. For currencies, the day-end rule closes it
     earlier if that comes first.
   - The account's minimum R:R does not apply.
-- **Backtest from** (new in v5): shocks before this date are ignored, to test on data the table was
+- **Backtest from** (new in v5): shocks before this date are ignored (default 1 Jan 2015, as in the script), to test on data the table was
   not tuned on.
 - **Fundamental filter:** TradingView's economic data (`request.economic`) is not available in the app.
   The **market reaction** is: DXY, US10Y and VIX are read from your MT5 broker through the bridge

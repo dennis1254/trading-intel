@@ -98,7 +98,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     max_risk: "Skip if stop farther than (× ATR)", bias_filter: "Fundamental filter (news + currency strength)",
     strength_min: "Currency-strength gap that counts", use_reaction: "Use the market reaction (DXY / US10Y / VIX from MT5)",
     react_w: "Market reaction weight (manual / asset-class modes)", z_len: "Reaction lookback (candles)",
-    align_min: "Reaction score that counts as agreeing", backtest_from: "Backtest from (YYYY-MM-DD, empty = all)" },
+    align_min: "Reaction score that counts as agreeing", backtest_from: "Backtest from (YYYY-MM-DD, empty = all data)" },
   apa: APA_LABEL, apa_ltf: APA_LABEL, apa_mtf: APA_LABEL,
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",

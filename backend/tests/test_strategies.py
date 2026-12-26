@@ -667,11 +667,29 @@ def test_news_shock_retest_breakeven_trigger_in_simulation():
     assert run([(100, 101.3, 99.9, 101), (101, 102.6, 100.5, 102.5)]) == 2.5
 
 
+def test_news_shock_defaults_match_the_v5_script():
+    """Every input default of news_shock_retest_v5.pine that the app uses."""
+    from app.engine import setups
+    d = strat.NewsShockParams().model_dump()
+    assert {k: d[k] for k in ("settings_mode", "use_alt", "table_tp_r", "breakeven", "be_at", "allow_long",
+                              "allow_short", "shock_mult", "retr", "tp1_r", "tp2_r", "hold_bars", "react_w", "z_len",
+                              "align_min", "atr_len", "body_min", "ignore_gaps", "gap_max", "arm_bars", "sl_buf",
+                              "min_risk", "max_risk", "backtest_from")} == {
+        "settings_mode": "per_pair", "use_alt": False, "table_tp_r": 2.5, "breakeven": True, "be_at": 0.5,
+        "allow_long": True, "allow_short": True, "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
+        "hold_bars": 24, "react_w": 2.0, "z_len": 50, "align_min": 0.5, "atr_len": 14, "body_min": 0.5,
+        "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8, "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0,
+        "backtest_from": "2015-01-01"}
+    assert all(setups.NSR_DEFAULTS[k] == v for k, v in d.items() if k in setups.NSR_DEFAULTS)
+    assert len(setups.NSR_TABLE) == 29 and setups.NSR_TABLE_W == 2.0
+
+
 def test_news_shock_v41_copies_keep_their_behaviour():
     p = strat.NewsShockParams.model_validate({"auto_preset": True, "shock_mult": 2.0})
     assert p.settings_mode == "asset_class"
     assert strat.NewsShockParams.model_validate({"auto_preset": False}).settings_mode == "manual"
     assert strat.NewsShockParams().settings_mode == "per_pair"
+    assert strat.NewsShockParams().backtest_from == "2015-01-01"        # the script's "Backtest from" default
     import pytest
     with pytest.raises(Exception):
         strat.NewsShockParams(backtest_from="2026-13-40")
