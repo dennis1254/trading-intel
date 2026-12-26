@@ -1167,12 +1167,16 @@ def test_bos_choch_settings_and_m5_history():
 
 
 # ------------------------------------------------- BOS + CHOCH reverse
+def _bcp_set(key, **params):
+    return strat.StrategySet(builtins=[key], builtin_params={key: {"stop_at": "structure", **params}})
+
+
 @pytest.mark.parametrize("sign", [1, -1])
 def test_bos_choch_reverse_mirrors_the_original(sign):
     from app.engine import setups
     ctx, frames = _bcp_case(sign)
-    orig = setups.generate(ctx, frames, strat.StrategySet(builtins=["bos_choch_pullback"]))
-    rev = setups.generate(ctx, frames, strat.StrategySet(builtins=["bos_choch_reverse"]))
+    orig = setups.generate(ctx, frames, _bcp_set("bos_choch_pullback"))
+    rev = setups.generate(ctx, frames, _bcp_set("bos_choch_reverse"))
     assert len(orig) == len(rev) == 1
     o, r = orig[0], rev[0]
     assert {o.direction, r.direction} == {"BUY", "SELL"} and r.strategy == "bos_choch_reverse"
@@ -1181,7 +1185,7 @@ def test_bos_choch_reverse_mirrors_the_original(sign):
     assert r.rr[0] == pytest.approx(1 / o.rr[0], abs=0.01) and r.rejected_reason == o.rejected_reason
     assert r.score == o.score and r.min_rr == 0                      # same gates and score as the original
     # A copy limited to one side means the side actually traded.
-    d = {**strat.duplicate_builtin("bos_choch_reverse", "Rev copy"), "direction": r.direction.lower()}
+    d = {**strat.duplicate_builtin("bos_choch_reverse", "Rev copy", {"params": {"stop_at": "structure"}}), "direction": r.direction.lower()}
     copy = setups.generate(ctx, frames, strat.StrategySet(builtins=[], custom=[strat.CustomStrategy.model_validate(d)]))
     assert [(c.direction, c.entry, c.stop) for c in copy] == [(r.direction, r.entry, r.stop)]
 
@@ -1190,7 +1194,7 @@ def test_bos_choch_reverse_wins_where_the_original_loses():
     import pandas as pd
     from app.engine import setups
     ctx, frames = _bcp_case(1)
-    pair = [setups.generate(ctx, frames, strat.StrategySet(builtins=[k]))[0]
+    pair = [setups.generate(ctx, frames, _bcp_set(k))[0]
             for k in ("bos_choch_pullback", "bos_choch_reverse")]
 
     def play(path):
@@ -1209,3 +1213,65 @@ def test_bos_choch_reverse_wins_where_the_original_loses():
     assert o.gross_r > 0 and r.gross_r == -1
     o, r = play([1.1005, pair[0].targets[0] + 0.0005])               # never comes back: neither trade opens
     assert not o.triggered and not r.triggered
+
+
+# ------------------------------------------------- BOS + CHOCH stop and R:R settings
+def _lv(price, top=None, bottom=None):
+    from app.analysis.levels import Level
+    return Level(price, "support", "intraday", "H1 swing cluster (2 touches)", "", "", "", top, bottom)
+
+
+def _bcp_run(sign, key, levels, **params):
+    """Entry 1.1000, H1 ATR 0.0010, wide stop beyond 1.0950, price 1.1005 (all mirrored when sign is -1)."""
+    from app.engine import setups
+    ctx, frames = _bcp_case(sign)
+    px = lambda x: None if x is None else 1.1 + sign * (x - 1.1)
+    ctx.levels = [_lv(px(p), *((px(t), px(b)) if sign > 0 else (px(b), px(t)))) for p, t, b in levels]
+    out = setups.generate(ctx, frames, _bcp_set(key, **params))
+    return out[0] if out else None
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_stop_goes_beyond_the_nearest_key_level(sign):
+    key = "bos_choch_pullback"
+    levels = [(1.0998, None, None), (1.0985, 1.0987, 1.0983), (1.0970, None, None)]
+    dist = lambda s: (s.entry - s.stop) * sign
+    s = _bcp_run(sign, key, levels, stop_at="key_level")
+    assert dist(s) == pytest.approx(0.0017 + 0.00016)          # 1.0998 is noise; the zone counts from its far edge
+    assert "key level 1.09" in s.invalidation or "key level 1.10" in s.invalidation
+    assert dist(_bcp_run(sign, key, levels, stop_at="key_level", min_stop_atr=2)) == pytest.approx(0.003 + 0.00016)
+    assert dist(_bcp_run(sign, key, [(1.09, None, None)], stop_at="key_level")) == pytest.approx(0.005 + 0.00016)
+    assert dist(_bcp_run(sign, key, levels, stop_at="pips", stop_pips=12)) == pytest.approx(0.0012)
+    assert _bcp_run(sign, key, levels, max_stop_atr=3) is None       # the wide stop is 5.2x ATR
+    assert _bcp_run(sign, key, levels, stop_at="key_level", max_stop_atr=3) is not None
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_reverse_stop_and_rr_settings(sign):
+    key, dist = "bos_choch_reverse", lambda s: (s.stop - s.entry) * sign
+    levels = [(1.1004, None, None), (1.1020, None, None), (1.1060, None, None)]     # price 1.1005 broke the first
+    wide = _bcp_run(sign, key, levels)
+    s = _bcp_run(sign, key, levels, stop_at="key_level", min_stop_atr=0)
+    assert dist(s) == pytest.approx(0.0020 + 0.00016) and dist(s) < dist(wide)
+    assert s.targets == wide.targets and s.rr[0] > wide.rr[0] and s.score == wide.score
+    s = _bcp_run(sign, key, levels, stop_at="key_level", rr=1.5)
+    assert s.rr == [1.5] * 3 and (s.entry - s.targets[0]) * sign == pytest.approx(1.5 * dist(s))
+    assert "farther" in _bcp_run(sign, key, levels, max_stop_atr=1).rejected_reason
+    assert "already beyond" in _bcp_run(sign, key, levels, stop_at="pips", stop_pips=3).rejected_reason
+
+
+def test_rr_setting_replaces_the_automatic_targets():
+    levels = [(1.0985, None, None)]
+    for rr in (1.0, 3.0):                                             # 1:1 is below the account minimum of 1:2
+        s = _bcp_run(1, "bos_choch_pullback", levels, stop_at="key_level", rr=rr)
+        assert s.rr == [rr] * 3 and len(set(s.targets)) == 1 and s.rejected_reason is None
+    d = strat.duplicate_builtin("bos_choch_reverse", "Rev RR")
+    assert d["base_params"]["rr"] is None and d["base_params"]["stop_at"] == "key_level"
+    d["targets"] = {"type": "fixed_rr", "rr": 2}                      # a copy's own R:R applies to the reverse trade
+    from app.engine import setups
+    ctx, frames = _bcp_case(1)
+    out = setups.generate(ctx, frames, strat.StrategySet(builtins=[], custom=[strat.CustomStrategy.model_validate(d)]))
+    assert out[0].direction == "SELL" and out[0].rr == [2.0] * 3
+    for bad in ({"rr": 0}, {"stop_at": "tap"}, {"stop_pips": 0}):
+        with pytest.raises(ValidationError):
+            strat.CustomStrategy.model_validate({**d, "base_params": bad})

@@ -74,7 +74,7 @@ class Setup:
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     be_r: float | None = None       # move the stop to entry once price reaches +be_r R, even before TP1
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
-    reverse: bool = False           # gated and scored as built, then turned into the opposite trade (see _flip)
+    reverse: dict | None = None     # stop/R:R settings: gated and scored as built, then turned into the opposite trade (_flip)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
     follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
@@ -1796,12 +1796,63 @@ BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
 
 
 # ------------------------------------------------- BOS + CHOCH pullback
+def key_level_stop(ctx: Context, direction: str, entry: float, widest: float, min_atr: float) -> tuple[float, Level] | None:
+    """Stop just beyond the nearest key level on the losing side of the entry, so only a break of it stops the trade.
+
+    A zone counts from its far edge. Levels price has already broken, or closer than min_atr x H1 ATR (normal
+    noise), are passed over. None when no level gives a tighter stop than `widest`."""
+    atr = ctx.mtf.indicators.get("H1", {}).get("atr")
+    if not atr:
+        return None
+    sign = 1 if direction == "BUY" else -1
+    buf = _buffer(ctx, "H1")
+    best = None
+    for lv in ctx.levels:
+        edge = lv.bottom if sign > 0 else lv.top
+        edge = lv.price if edge is None else edge
+        dist = (entry - edge) * sign
+        if dist < max(min_atr * atr, 1e-12) or (ctx.price - edge) * sign <= 0:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, edge, lv)
+    if best is None:
+        return None
+    stop = round(best[1] - sign * buf, 10)
+    return (stop, best[2]) if (stop - widest) * sign > 0 else None
+
+
+BCP_EXIT = {"stop_at": "key_level", "min_stop_atr": 0.5, "stop_pips": 20.0, "max_stop_atr": 0.0, "rr": None}
+
+
+def _bcp_stop(ctx: Context, direction: str, entry: float, wide: float, wide_note: str, p: dict) -> tuple[float, str] | None:
+    """The stop the settings ask for, and what it sits behind. None = farther than the maximum allowed."""
+    sign = 1 if direction == "BUY" else -1
+    stop, note = wide, wide_note
+    if p["stop_at"] == "pips":
+        stop, note = round(entry - sign * p["stop_pips"] * ctx.inst.pip_size, 10), f"a fixed {p['stop_pips']:g} pips"
+    elif p["stop_at"] == "key_level":
+        found = key_level_stop(ctx, direction, entry, wide, p["min_stop_atr"])
+        if found:
+            stop, note = found[0], f"a break of the key level {found[1].price:.5g} ({found[1].source})"
+    atr = ctx.mtf.indicators.get("H1", {}).get("atr")
+    if p["max_stop_atr"] and atr and abs(entry - stop) > p["max_stop_atr"] * atr:
+        return None
+    return stop, note
+
+
+def _set_rr(s: Setup, rr: float) -> None:
+    """One take-profit for the whole position at your own R:R. No minimum applies on top of the number you chose."""
+    tp = round(s.entry + (s.entry - s.stop) * rr, 10)
+    s.targets, s.min_rr, s.tp_weights = [tp] * 3, 0.0, None
+    s.target_sources = [f"Fixed 1:{rr:g} (your R:R)", "Same as TP1 (single target)", "Same as TP1 (single target)"]
+
+
 def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Trend continuation. Every ticked trend timeframe trends the same way; one of the BOS timeframes breaks
     structure in that direction; a lower-timeframe CHOCH against the trend marks the pullback; the next
     lower-timeframe CHOCH back in the trend direction is the entry. Each step must close after the one before."""
     p = {"trend_tfs": ["H1"], "bos_tfs": ["H1"], "pullback_tfs": ["M5", "M15"], "entry_tfs": ["M5", "M15"],
-         "bos_within_bars": 24, "entry_within_minutes": 60, **(params or {})}
+         "bos_within_bars": 24, "entry_within_minutes": 60, **BCP_EXIT, **(params or {})}
     sign = 1 if direction == "BUY" else -1
     d, against = ("bullish", "bearish") if sign > 0 else ("bearish", "bullish")
     sts = ctx.mtf.structures
@@ -1863,11 +1914,15 @@ def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | Non
         extreme = min(lows) if sign > 0 else max(lows)
         stop = extreme - sign * _buffer(ctx, etf)
         close_px = float(frames[etf]["close"].iloc[choch.idx])
-        if (close_px - stop) * sign <= 0 or (ctx.price - stop) * sign <= 0 or any((x - stop) * sign <= 0 for x in later):
-            continue                                   # already stopped out since the entry candle
         at_market = (ctx.price - close_px) * sign <= 0   # price at or better than the CHOCH close
         entry = ctx.price if at_market else close_px
-        return Setup(
+        placed = _bcp_stop(ctx, direction, entry, stop, f"the pullback's extreme {extreme:.5g}", p)
+        if placed is None:
+            continue
+        stop, stop_note = placed
+        if (close_px - stop) * sign <= 0 or (ctx.price - stop) * sign <= 0 or any((x - stop) * sign <= 0 for x in later):
+            continue                                   # already stopped out since the entry candle
+        s = Setup(
             ctx.inst.symbol, direction, "BOS + CHOCH pullback", "market" if at_market else "limit", "actionable",
             entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], etf, ctx.price,
             technical=[f"Trend: {', '.join(p['trend_tfs'])} structure {d}",
@@ -1875,11 +1930,15 @@ def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | Non
                        f"Pullback: {ptf} {against} CHOCH through {pull.level:.5g} (closed {_utc_wat(pull_t)}), "
                        f"reaching {extreme:.5g}",
                        f"Entry: {etf} {d} CHOCH through {choch.level:.5g}, candle closed at {close_px:.5g} "
-                       f"({_utc_wat(entry_t)})"],
+                       f"({_utc_wat(entry_t)})",
+                       f"Stop at {stop:.5g}: {stop_note}"],
             confirmation=f"Confirmed: the pullback ended with an {etf} CHOCH back in the trend direction.",
-            invalidation=f"Price {'below' if sign > 0 else 'above'} {extreme:.5g} (the pullback's extreme).",
+            invalidation=f"Price {'below' if sign > 0 else 'above'} {stop:.5g} ({stop_note}).",
             expiry=ctx.now + timedelta(hours=MTF_EXPIRY_H[etf]),
         )
+        if p["rr"]:
+            _set_rr(s, p["rr"])
+        return s
     return None
 
 
@@ -1889,9 +1948,13 @@ BUILDERS["bos_choch_pullback"] = _bos_choch_pullback
 def _bos_choch_reverse(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """The other side of every BOS + CHOCH pullback trade. direction is the side actually traded, so the original
     is built for the opposite one; generate() gates and scores it as the original, then flips it."""
-    s = _bos_choch_pullback(ctx, "SELL" if direction == "BUY" else "BUY", frames, params)
+    p = {**(params or {})}
+    # The mirrored trade is always the one with its stop at the pullback's extreme: that is this trade's target.
+    s = _bos_choch_pullback(ctx, "SELL" if direction == "BUY" else "BUY", frames, 
+                            {**p, "stop_at": "structure", "max_stop_atr": 0.0, "rr": None})
     if s is not None:
-        s.setup_type, s.reverse = "BOS + CHOCH reverse", True
+        s.setup_type = "BOS + CHOCH reverse"
+        s.reverse = {k: p.get(k, v) for k, v in BCP_EXIT.items()}
     return s
 
 
@@ -1899,23 +1962,36 @@ BUILDERS["bos_choch_reverse"] = _bos_choch_reverse
 
 
 def _flip(ctx: Context, s: Setup) -> None:
-    """Turn a finished setup into its opposite: same entry price, stop at the original TP1, one take-profit at the
-    original stop. The original buys a dip with a limit, so its opposite sells that price with a stop order."""
+    """Turn a finished setup into its opposite: same entry price, with the stop and R:R from the strategy's
+    settings. Without them: stop at the original TP1, one take-profit at the original stop. The original buys a dip
+    with a limit, so its opposite sells that price with a stop order."""
     was, old_stop, old_tp, old_rr = s.direction, s.stop, s.targets[0], s.rr[0]
     s.direction = "SELL" if was == "BUY" else "BUY"
     if s.order_type == "limit":
         s.order_type = "stop"
     s.stop, s.targets = old_tp, [old_stop] * 3
+    placed = _bcp_stop(ctx, s.direction, s.entry, old_tp, f"the original {was}'s TP1", s.reverse)
+    where = placed[1] if placed else f"the original {was}'s TP1"
+    if placed is None:
+        s.rejected_reason = f"The stop would be farther than {s.reverse['max_stop_atr']:g}x H1 ATR."
+    else:
+        s.stop = placed[0]
+        if (ctx.price - s.stop) * (1 if s.direction == "BUY" else -1) <= 0:
+            s.rejected_reason = "Price is already beyond this trade's stop."
     s.target_sources = [f"The original {was}'s stop-loss", "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    s.min_rr, s.tp_weights, s.be_r, s.tp_capped = 0.0, None, None, None      # the account's minimum R:R does not apply
+    if s.reverse["rr"]:
+        _set_rr(s, s.reverse["rr"])
     s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
-    s.min_rr, s.tp_weights, s.be_r, s.tp_capped = 0.0, None, None, None      # reward is smaller than risk by design
     s.technical = [f"Reverse trade: {s.direction} against this {was} setup (1:{old_rr:g}). The score rates the "
-                   f"original {was} setup."] + s.technical
+                   f"original {was} setup.", f"This trade's stop at {s.stop:.5g}: {where}. The lines below describe the original."] + s.technical
     s.confirmation = f"The original {was} is confirmed; this trade takes the other side at the same price."
-    s.invalidation = f"Price reaches {old_tp:.5g} (the original {was}'s TP1)."
+    s.invalidation = f"Price reaches {s.stop:.5g} ({where})."
     if ctx.spread is not None:
-        s.spread_note = (f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips = "
-                         f"{ctx.spread / abs(s.entry - s.stop):.0%} of stop distance.")
+        ratio = ctx.spread / abs(s.entry - s.stop)
+        s.spread_note = f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips = {ratio:.0%} of stop distance."
+        if s.rejected_reason is None and ratio > ctx.cfg.max_spread_to_stop_ratio:
+            s.rejected_reason = f"Spread too large relative to stop ({ratio:.0%})."
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
                  "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback", "bos_choch_reverse"}

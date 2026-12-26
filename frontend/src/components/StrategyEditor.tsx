@@ -75,7 +75,10 @@ const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", entr
 
 const BOS_CHOCH_LABEL: Record<string, string> = { trend_tfs: "Trend on (all ticked must agree)", bos_tfs: "BOS with the trend on (any ticked)",
     pullback_tfs: "Pullback: CHOCH against the trend on (any ticked)", entry_tfs: "Entry: CHOCH with the trend on (any ticked)",
-    bos_within_bars: "BOS within the last (candles of its timeframe)", entry_within_minutes: "Entry CHOCH closed within the last (minutes)" };
+    bos_within_bars: "BOS within the last (candles of its timeframe)", entry_within_minutes: "Entry CHOCH closed within the last (minutes)",
+    stop_at: "Stop beyond", min_stop_atr: "Key level: skip levels closer than (× H1 ATR)",
+    stop_pips: "Fixed stop: distance (pips)", max_stop_atr: "Skip the trade if the stop is farther than (× H1 ATR, 0 = no limit)",
+    rr: "R:R (2 = 1:2, empty = automatic targets; a low R:R lowers the score)" };
 
 const PARAM_LABEL: Record<string, Record<string, string>> = {
   sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
@@ -124,7 +127,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     asian_hours: "Thin Asian hours", news_minutes: "Stand aside before high-impact news (minutes, 0 = off)",
     cb_flat: "Be flat 1 hour before a central-bank decision", friday_cutoff: "Friday: no entries after 17:00 Lagos, flat by 20:00",
     holiday: "Christmas / New Year weeks", loss_streak: "After losses in a row today (auto-trading)", loss_streak_n: "Losses in a row" },
-  bos_choch_pullback: BOS_CHOCH_LABEL, bos_choch_reverse: BOS_CHOCH_LABEL,
+  bos_choch_pullback: BOS_CHOCH_LABEL, bos_choch_reverse: { ...BOS_CHOCH_LABEL, rr: "R:R (2 = 1:2, empty = the original's stop-loss)" },
 };
 
 /** Timeframes offered by each multi-timeframe setting. */
@@ -159,6 +162,9 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "entry_tf" ? <Sel v={params[k]} opts={["M15", "M5"]}
                           on={(x) => set({ ...params, [k]: x })} />
+                        : k === "stop_at" && base.startsWith("bos_choch") ? <Sel v={params[k]} opts={["key_level", "structure", "pips"]}
+                          labels={{ key_level: "the nearest key level", structure: base === "bos_choch_reverse" ? "the original's TP1 (wide)" : "the pullback's extreme (wide)", pips: "a fixed number of pips" }}
+                          on={(x) => set({ ...params, [k]: x })} />
                         : k === "stop_at" ? <Sel v={params[k]} opts={["tap", "poi"]}
                           labels={{ tap: "the tap extreme", poi: "the far side of the zone" }}
                           on={(x) => set({ ...params, [k]: x })} />
@@ -186,6 +192,8 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                         : k === "loss_streak" ? <Sel v={params[k]} opts={["half_size", "stop", "off"]}
                           labels={{ half_size: "half size", stop: "stop for the day", off: "no change" }}
                           on={(x) => set({ ...params, [k]: x })} />
+                        : k === "rr" ? <input type="number" step="0.1" min="0.1" className="w-24" value={params[k] ?? ""} placeholder="automatic"
+                          onChange={(e) => set({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
                         : k === "trigger_within_bars" && base === "mtf_alignment" ? <input type="number" step="1" min="1" className="w-20" value={params[k] ?? ""} placeholder="past hour"
                           onChange={(e) => set({ ...params, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
                         : k === "entry" ? <Sel v={params[k]} opts={["close", "retrace"]} labels={{ close: "on the breakout candle close", retrace: "on a retracement to the neckline" }}

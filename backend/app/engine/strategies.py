@@ -400,20 +400,24 @@ BUILTIN = {
             "closed within the past hour and not reversed since. If both timeframes qualify, the newer one is used.",
         ],
         "entry": "The close of the entry CHOCH candle: at market if price is at or better, otherwise a limit back at it.",
-        "stop": "Beyond the pullback's extreme (the lowest low since the BOS for buys, the highest high for sells) plus "
-                "a buffer (10% of the entry timeframe's ATR, at least 2x spread).",
-        "targets": "Same as all setups: next real opposing levels with at least the minimum R:R.",
+        "stop": "Just beyond the nearest key level on the losing side of the entry, so only a break of that level stops "
+                "the trade (swing levels, order blocks, FVGs, previous day/week and session highs/lows, equal highs/lows, "
+                "round numbers), plus a buffer (10% of H1 ATR, at least 2x spread). Levels closer than 0.5x H1 ATR are "
+                "passed over. Never wider than the pullback's extreme, which is used when no level is nearer. Settings: "
+                "always the pullback's extreme, a fixed number of pips, or a maximum stop size.",
+        "targets": "Automatic: next real opposing levels with at least the minimum R:R. Or set your own R:R in Settings: "
+                   "one take-profit for the whole position there (the account's minimum then does not apply).",
         "confirmation": "Already confirmed by the closed entry CHOCH candle (status actionable). Nothing is shown "
                         "before it prints.",
-        "invalidation": "Price beyond the pullback's extreme.",
+        "invalidation": "A break of the key level the stop sits behind (or of the pullback's extreme).",
         "expiry": "1 hour for an M5 entry, 2 hours for M15.",
     },
     "bos_choch_reverse": {
         "name": "BOS + CHOCH reverse",
         "timeframe": "Same as BOS + CHOCH pullback (its own copy of the settings)",
         "summary": "The opposite of BOS + CHOCH pullback: whenever that strategy would buy, this one sells at the same "
-                   "price, and the other way round, with stop and take-profit swapped. Many small wins, fewer but "
-                   "larger losses.",
+                   "price, and the other way round. The take-profit is the original's stop, and the stop goes "
+                   "beyond the nearest key level.",
         "requires": [
             "Everything BOS + CHOCH pullback requires (trend, BOS, pullback CHOCH, entry CHOCH), with these settings.",
             "The original setup passes the usual gates and score threshold. The score shown rates the original setup.",
@@ -421,11 +425,15 @@ BUILTIN = {
         ],
         "entry": "The original's entry price, on the other side: at market when the original enters at market, "
                  "otherwise a stop order (the original waits there with a limit).",
-        "stop": "At the original's TP1.",
-        "targets": "One take-profit for the whole position at the original's stop-loss. The reward is smaller than the "
-                   "risk (often about 1:0.4), so the account's minimum R:R does not apply and it needs a high win rate.",
+        "stop": "Just beyond the nearest key level on the losing side of the entry that price has not already broken, "
+                "plus a buffer (10% of H1 ATR, at least 2x spread). Levels closer than 0.5x H1 ATR are passed over. Never "
+                "wider than the original's TP1, which is used when no level is nearer. Settings: always the original's TP1, a fixed "
+                "number of pips, or a maximum stop size.",
+        "targets": "One take-profit for the whole position: at the R:R you set, or automatically at the original's "
+                   "stop-loss (the pullback's extreme). "
+                   "The reward can be smaller than the risk, and the account's minimum R:R does not apply.",
         "confirmation": "Already confirmed by the original's closed entry CHOCH candle (status actionable).",
-        "invalidation": "Price reaches the original's TP1.",
+        "invalidation": "A break of the key level the stop sits behind (or the original's TP1).",
         "expiry": "1 hour for an M5 entry, 2 hours for M15.",
     },
 }
@@ -841,6 +849,14 @@ class BosChochParams(BaseModel):
         default_factory=lambda: ["M5", "M15"], min_length=1, description="entry: CHOCH with the trend on any of these")
     bos_within_bars: int = Field(24, ge=1, le=200, description="BOS within the last N candles of its own timeframe")
     entry_within_minutes: int = Field(60, ge=5, le=720, description="entry CHOCH closed within the last N minutes")
+    stop_at: Literal["key_level", "structure", "pips"] = Field(
+        "key_level", description="key_level: beyond the nearest key level; structure: beyond the pullback's extreme "
+                                 "(reverse: at the original's TP1); pips: a fixed distance")
+    min_stop_atr: float = Field(0.5, ge=0, le=5, description="skip key levels closer to the entry than this (x H1 ATR)")
+    stop_pips: float = Field(20.0, gt=0, le=100_000, description="stop distance when stop_at is pips")
+    max_stop_atr: float = Field(0.0, ge=0, le=20, description="skip the trade if the stop is farther than this (x H1 ATR; 0 = no limit)")
+    rr: float | None = Field(None, ge=0.1, le=20, description="one take-profit at this many times the risk (empty = automatic). Below 1.5 the original loses all 15 "
+                                                      "risk-to-reward points of the score")
     model_config = {"extra": "forbid"}
 
 
@@ -1150,7 +1166,10 @@ def _from_base(strat: CustomStrategy, ctx, direction: str, frames, lines: list[s
         return None
     s.setup_type = f"Custom: {strat.name}"
     s.technical = lines + s.technical
-    s.expiry = ctx.now + timedelta(hours=strat.expiry_hours)
+    # These built-ins expire by entry timeframe (M5 1 h, M15 2 h): a copy keeps that until you change its expiry.
+    own = strat.base in ("bos_choch_pullback", "bos_choch_reverse") and strat.expiry_hours == BASE_EXPIRY[strat.base]
+    if not own:
+        s.expiry = ctx.now + timedelta(hours=strat.expiry_hours)
     if s.close_by is not None and s.expiry > s.close_by:
         s.expiry = s.close_by            # never outlive the built-in's own close time (e.g. Friday flat)
     return _finish(strat, ctx, s)
@@ -1171,6 +1190,9 @@ def _finish(strat: CustomStrategy, ctx, s):
         s.technical.append(f"Offsets applied: entry {o.entry_pips:+g}, stop {o.stop_pips:+g}, "
                            f"take-profit {o.tp_pips:+g} pips (pip = {pip:g})")
     t = strat.targets
+    if s.reverse and t.type == "fixed_rr":       # your R:R is for the trade actually taken, after the flip
+        s.reverse["rr"] = t.rr
+        return s
     risk = abs(s.entry - s.stop)
     if t.type != "levels":
         s.tp_weights = None            # your own targets close in thirds as usual

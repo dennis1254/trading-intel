@@ -495,8 +495,23 @@ the trend timeframes, so it does not need the overall bias.
    both), closed within the past hour (`entry_within_minutes`) and not reversed since. If both
    timeframes qualify, the newer CHOCH is used. The entry is that candle's close: at market if price is
    there or better, otherwise a limit back at it.
-5. **Stop and targets:** the stop goes beyond the pullback's extreme since the BOS, plus the usual
-   buffer. The targets are the standard next opposing levels.
+5. **Stop and targets:** see the settings below. By default the stop goes just beyond the nearest key
+   level and the targets are the standard next opposing levels.
+
+Stop and R:R settings (this strategy and its reverse):
+
+| Setting | What it does |
+|---|---|
+| `stop_at` | `key_level` (default): just beyond the nearest key level on the losing side of the entry, so only a break of it stops the trade. `structure`: the wide stop (the pullback's extreme; for the reverse, the original's TP1). `pips`: a fixed distance, `stop_pips`. |
+| `min_stop_atr` | Key levels closer to the entry than this are passed over as noise (0.5x H1 ATR). |
+| `max_stop_atr` | Skip the trade if the stop would be farther than this (x H1 ATR; 0 = no limit). |
+| `rr` | One take-profit for the whole position at this R:R (2 = 1:2). Empty = automatic targets. The account's minimum R:R does not apply to a number you set. |
+
+Key levels are the ones the platform detects: swing levels, order blocks and FVGs (from their far edge),
+previous day/week and Asian session highs/lows, equal highs/lows and round numbers. A key-level stop is
+never wider than the wide stop, which is used when no level is nearer. The score still counts R:R: on this
+strategy an `rr` below 1.5 loses all 15 risk-to-reward points, so few setups reach the publish threshold.
+The reverse is scored as the original, so its `rr` does not change the score.
 
 The setup expires after 1 hour (M5 entry) or 2 hours (M15 entry). The scan is hourly, so an M5 CHOCH
 can be up to an hour old when it is seen. Backtests load M5 history unless M5 is unticked in both CHOCH settings.
@@ -507,9 +522,10 @@ Built-in, off by default. Takes the other side of every BOS + CHOCH pullback tra
 the same settings.
 
 - **Direction:** when the original would buy, this sells at the same price, and the other way round.
-- **Stop and target:** swapped. The stop is the original's TP1, and one take-profit for the whole position
-  sits at the original's stop-loss. The reward is smaller than the risk (about 1:0.4), so the minimum R:R
-  does not apply, and it needs roughly 70% wins to break even.
+- **Stop and target:** the stop goes just beyond the nearest key level that price has not already broken,
+  never farther than the original's TP1. One take-profit for the whole position sits at the original's wide
+  stop (the pullback's extreme), or at your own R:R. Same settings as above. With `stop_at: structure` and
+  no `rr` it is the exact mirror of the original with its wide stop (about 1:0.4, needing roughly 70% wins).
 - **Order:** where the original waits with a limit order, this uses a stop order at the same price. The MT5
   bridge must be updated to a version that accepts stop orders; an older one refuses them.
 - **Score and gates:** the setup is checked and scored as the original, then flipped, so the score shown
