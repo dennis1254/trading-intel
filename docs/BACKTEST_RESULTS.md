@@ -123,3 +123,24 @@ Same pairs, costs and method as above, default settings, each strategy on its ow
 Before costs both are close to zero (original +0.00R, reverse −0.01R per trade): the setup does not predict
 direction on this sample, and costs make both sides lose. R is not the same amount of price on each side,
 because the reverse's stop is about 2.4 times wider.
+
+## BOS + CHOCH: key-level stop and R:R, crypto, 1 Jul - 18 Dec 2026
+
+Same pairs, costs and method. "Wide" is the earlier stop. Median stop size is a share of price.
+
+| Strategy | Stop | R:R | Median stop | Trades | Win rate | Expectancy | Before costs | ≥ 80: trades | ≥ 80: expectancy |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | wide | auto | 1.00% | 395 | 30.9% | −0.13R | +0.00R | 66 | −0.40R |
+| Original | key level | auto | 0.67% | 565 | 29.4% | −0.15R | +0.03R | 120 | −0.31R |
+| Original | key level | 1:1 | 0.72% | 958 | 51.8% | −0.13R | +0.04R | 0 | n/a |
+| Original | key level | 1:2 | 0.70% | 771 | 34.4% | −0.14R | +0.03R | 58 | −0.29R |
+| Original | key level | 1:3 | 0.70% | 673 | 27.0% | −0.09R | +0.08R | 138 | −0.15R |
+| Reverse | wide | auto | 2.47% | 465 | 68.6% | −0.06R | −0.01R | 88 | +0.01R |
+| Reverse | key level | auto | 0.78% | 761 | 42.3% | −0.16R | −0.01R | 145 | −0.05R |
+| Reverse | key level | 1:1 | 0.77% | 837 | 50.3% | −0.15R | +0.00R | 155 | +0.07R |
+| Reverse | key level | 1:2 | 0.78% | 662 | 36.6% | −0.08R | +0.08R | 128 | +0.07R |
+| Reverse | key level | 1:3 | 0.78% | 604 | 28.0% | −0.09R | +0.06R | 121 | +0.04R |
+
+A tighter stop makes the fixed costs a bigger share of the risk (the reverse goes from 0.05R to 0.16R per
+trade). The small positives at a score of 80+ come from 121-155 trades and several settings were compared on
+the same data, so they are not evidence of an edge.
