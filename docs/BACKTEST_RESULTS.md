@@ -90,3 +90,19 @@ No historical calendar, so the news stand-aside never fired here.
 - **Verdict:** positive at the publish threshold in-sample but negative out-of-sample, with deep
   drawdowns. Not proven on crypto. Leave it off for live alerts until it has been tested on forex
   and metals history, ideally with the score threshold at 80.
+
+## BOS + CHOCH pullback: crypto, 1 Oct - 18 Dec 2026
+
+BTCUSD, ETHUSD, SOLUSD, XRPUSD and BNBUSD on live Binance spot history, 12 bps round-trip costs, hourly
+evaluation on closed candles, with only this strategy switched on. Filled trades, net of costs.
+
+| Settings | Score | Trades | Win rate | Expectancy | Profit factor | Total |
+|---|---|---:|---:|---:|---:|---:|
+| Default (H1 trend, H1 BOS, M5 or M15 CHOCH) | all | 175 | 35.4% | −0.01R | 0.98 | −2.2R |
+| Default | ≥ 75 | 84 | 39.3% | +0.13R | 1.20 | +11.1R |
+| Default | ≥ 80 | 38 | 34.2% | −0.07R | 0.90 | −2.6R |
+| H1 + H4 trend | all | 121 | 29.8% | −0.12R | 0.84 | −14.7R |
+| M15 CHOCH only | all | 79 | 30.4% | −0.07R | 0.90 | −5.7R |
+
+About break-even: no proven edge in this sample, and it is too small to choose between the settings. The
+live threshold for crypto is 80. No forex or metals history was available for this run.

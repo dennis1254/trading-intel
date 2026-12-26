@@ -478,3 +478,25 @@ What it does not do: the hourly scan, signal cards and Telegram alerts replace t
 log. This strategy is discretionary and has not been backtested on forex history here: judge it on its
 log in R per trade, not on single trades. Backtests have no calendar, so the news and central-bank rules
 never fire there.
+
+### BOS + CHOCH pullback
+
+Built-in, off by default. Trend continuation on market structure alone. It picks its own direction from
+the trend timeframes, so it does not need the overall bias.
+
+1. **Trend:** market structure on *every* ticked timeframe agrees (`trend_tfs`: H1 by default; H4, D1
+   and W1 can be added).
+2. **BOS:** a break of structure in the trend direction on *any* ticked timeframe (`bos_tfs`: H1 by
+   default; H4 and D1 available), within its last 24 candles (`bos_within_bars`). A structure break
+   against the trend on that timeframe since then cancels it.
+3. **Pullback:** after the BOS candle has closed, a CHOCH against the trend on any ticked timeframe
+   (`pullback_tfs`: M5, M15 or both).
+4. **Entry:** then a CHOCH back in the trend direction on any ticked timeframe (`entry_tfs`: M5, M15 or
+   both), closed within the past hour (`entry_within_minutes`) and not reversed since. If both
+   timeframes qualify, the newer CHOCH is used. The entry is that candle's close: at market if price is
+   there or better, otherwise a limit back at it.
+5. **Stop and targets:** the stop goes beyond the pullback's extreme since the BOS, plus the usual
+   buffer. The targets are the standard next opposing levels.
+
+The setup expires after 1 hour (M5 entry) or 2 hours (M15 entry). The scan is hourly, so an M5 CHOCH
+can be up to an hour old when it is seen. Backtests load M5 history unless M5 is unticked in both CHOCH settings.

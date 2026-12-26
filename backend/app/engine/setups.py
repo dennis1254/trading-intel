@@ -1792,9 +1792,100 @@ def _pbd_finish(ctx: Context, frames, zones, z: PbdZone, direction: str, kind: s
 
 
 BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
+
+
+# ------------------------------------------------- BOS + CHOCH pullback
+def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """Trend continuation. Every ticked trend timeframe trends the same way; one of the BOS timeframes breaks
+    structure in that direction; a lower-timeframe CHOCH against the trend marks the pullback; the next
+    lower-timeframe CHOCH back in the trend direction is the entry. Each step must close after the one before."""
+    p = {"trend_tfs": ["H1"], "bos_tfs": ["H1"], "pullback_tfs": ["M5", "M15"], "entry_tfs": ["M5", "M15"],
+         "bos_within_bars": 24, "entry_within_minutes": 60, **(params or {})}
+    sign = 1 if direction == "BUY" else -1
+    d, against = ("bullish", "bearish") if sign > 0 else ("bearish", "bullish")
+    sts = ctx.mtf.structures
+
+    def closed(tf: str, e) -> pd.Timestamp:           # events carry the candle's open time
+        return pd.Timestamp(e.time) + _TF_DELTA[tf]
+
+    # 1. Trend on every chosen timeframe.
+    if any(sts.get(tf) is None or sts[tf].trend != d for tf in p["trend_tfs"]):
+        return None
+
+    # 2. Recent BOS in the trend direction, with no structure break against it on that timeframe since.
+    breaks = []
+    for tf in p["bos_tfs"]:
+        st, df = sts.get(tf), frames.get(tf)
+        if st is None or df is None:
+            continue
+        for e in reversed(st.events):
+            if e.idx < len(df) - p["bos_within_bars"] or (e.kind in ("BOS", "CHOCH") and e.direction == against):
+                break
+            if e.kind == "BOS" and e.direction == d:
+                breaks.append((closed(tf, e), tf, e))
+    if not breaks:
+        return None
+
+    # 4. Entry trigger: the newest CHOCH with the trend on an entry timeframe, still standing.
+    fresh = pd.Timestamp(ctx.now) - timedelta(minutes=p["entry_within_minutes"])
+    triggers = []
+    for tf in p["entry_tfs"]:
+        st = sts.get(tf)
+        if st is None or frames.get(tf) is None:
+            continue
+        last = next((e for e in reversed(st.events) if e.kind == "CHOCH"), None)
+        if last is not None and last.direction == d and closed(tf, last) > fresh:
+            triggers.append((closed(tf, last), _TF_RANK[tf], tf, last))
+    for entry_t, _, etf, choch in sorted(triggers, key=lambda x: x[:2], reverse=True):
+        # 3. Pullback: the latest CHOCH against the trend before the entry, and the latest BOS before that.
+        pulls = [(closed(tf, e), tf, e) for tf in p["pullback_tfs"] if sts.get(tf) is not None
+                 for e in sts[tf].events if e.kind == "CHOCH" and e.direction == against and closed(tf, e) < entry_t]
+        if not pulls:
+            continue
+        pull_t, ptf, pull = max(pulls, key=lambda x: x[0])
+        before = [b for b in breaks if b[0] < pull_t]
+        if not before:
+            continue
+        bos_t, btf, bos = max(before, key=lambda b: b[0])
+
+        # Pullback extreme between the BOS and the entry, from every timeframe that covers part of it.
+        col = "low" if sign > 0 else "high"
+        lows, later = [], []
+        for tf in {btf, ptf, etf}:
+            df = frames[tf]
+            seg = df[df.index >= bos_t][col]
+            done = seg.index + _TF_DELTA[tf] <= entry_t
+            lows += [float(x) for x in seg[done]]
+            later += [float(x) for x in seg[seg.index >= entry_t]]
+        if not lows:
+            continue
+        extreme = min(lows) if sign > 0 else max(lows)
+        stop = extreme - sign * _buffer(ctx, etf)
+        close_px = float(frames[etf]["close"].iloc[choch.idx])
+        if (close_px - stop) * sign <= 0 or (ctx.price - stop) * sign <= 0 or any((x - stop) * sign <= 0 for x in later):
+            continue                                   # already stopped out since the entry candle
+        at_market = (ctx.price - close_px) * sign <= 0   # price at or better than the CHOCH close
+        entry = ctx.price if at_market else close_px
+        return Setup(
+            ctx.inst.symbol, direction, "BOS + CHOCH pullback", "market" if at_market else "limit", "actionable",
+            entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], etf, ctx.price,
+            technical=[f"Trend: {', '.join(p['trend_tfs'])} structure {d}",
+                       f"{btf} {d} BOS through {bos.level:.5g} (candle closed {_utc_wat(bos_t)})",
+                       f"Pullback: {ptf} {against} CHOCH through {pull.level:.5g} (closed {_utc_wat(pull_t)}), "
+                       f"reaching {extreme:.5g}",
+                       f"Entry: {etf} {d} CHOCH through {choch.level:.5g}, candle closed at {close_px:.5g} "
+                       f"({_utc_wat(entry_t)})"],
+            confirmation=f"Confirmed: the pullback ended with an {etf} CHOCH back in the trend direction.",
+            invalidation=f"Price {'below' if sign > 0 else 'above'} {extreme:.5g} (the pullback's extreme).",
+            expiry=ctx.now + timedelta(hours=MTF_EXPIRY_H[etf]),
+        )
+    return None
+
+
+BUILDERS["bos_choch_pullback"] = _bos_choch_pullback
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

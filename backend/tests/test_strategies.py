@@ -280,7 +280,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
         assert b == {"sweep_mss": True, "zone_pullback": True, "breakout_retest": True, "h4_trend_choch": False,
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
                      "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False,
-                     "mtf_alignment": False, "mtf_pullback_breakdown": False}
+                     "mtf_alignment": False, "mtf_pullback_breakdown": False, "bos_choch_pullback": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)
@@ -1039,3 +1039,109 @@ def test_pbd_is_a_switched_off_builtin_with_validated_settings():
         strat.CustomStrategy.model_validate({**d, "base_params": {"tp1_min_rr": 3, "tp2_min_rr": 2}})
     with pytest.raises(ValidationError):
         strat.CustomStrategy.model_validate({**d, "base_params": {"asian_hours": "sometimes"}})
+
+
+# ------------------------------------------------- BOS + CHOCH pullback
+def _bcp_case(sign=1, trend=None, h1=None, m5=None, m15=None, price=None, m5_edit=None):
+    """Hand-made structure at Wed 12:00 UTC, mirrored for sells. H1 BOS closed 07:00; M15 CHOCH against the trend
+    closed 09:15; M5 CHOCH with the trend closed 11:40. Pullback low 1.0950, entry candle close 1.1000."""
+    import pandas as pd
+    from app.analysis.mtf import MTFResult
+    from app.analysis.structure import Event, Structure
+    from app.engine import setups
+    from app.engine.risk import RiskConfig
+    from app.instruments import INSTRUMENTS
+    now = pd.Timestamp("2026-12-02 12:00", tz="UTC")
+    px = lambda x: 1.1 + sign * (x - 1.1)
+    frames = {}
+    for tf, n in (("H1", 100), ("H4", 100), ("M15", 200), ("M5", 200)):
+        step = setups._TF_DELTA[tf]
+        idx = pd.date_range(end=now - step, periods=n, freq=step)
+        df = pd.DataFrame({"open": px(1.1), "high": px(1.1) + 0.0005, "low": px(1.1) - 0.0005, "close": px(1.1),
+                           "volume": 1.0}, index=idx)
+        frames[tf] = df
+    col = "low" if sign > 0 else "high"
+    frames["M5"].loc[now - pd.Timedelta(hours=1, minutes=30), col] = px(1.095)       # the pullback's extreme
+    frames["M5"].loc[now - pd.Timedelta(hours=8), col] = px(1.08)                     # before the BOS: must not count
+    if m5_edit:
+        frames["M5"].loc[pd.Timestamp(m5_edit[0], tz="UTC"), col] = px(m5_edit[1])
+    name = {1: ("bullish", "bearish"), -1: ("bearish", "bullish")}[sign]
+
+    def events(tf, spec):
+        out = []
+        for kind, side, opened in spec:
+            t = pd.Timestamp(f"2026-12-02 {opened}", tz="UTC")
+            out.append(Event(kind, name[side], frames[tf].index.get_loc(t), t.isoformat(), px(1.099)))
+        return out
+    W, A = 0, 1                                             # with / against the trend
+    spec = {"H1": h1 or [("BOS", W, "06:00")], "H4": [],
+            "M15": m15 if m15 is not None else [("CHOCH", A, "09:00")],
+            "M5": m5 if m5 is not None else [("CHOCH", W, "11:35")]}
+    mtf = MTFResult()
+    for tf in frames:
+        t = {"H1": name[0], "H4": name[0], **(trend or {})}.get(tf, "ranging")
+        mtf.structures[tf] = Structure(t, 1.0, events=events(tf, spec[tf]))
+        mtf.indicators[tf] = {"atr": 0.001}
+    ctx = setups.Context(INSTRUMENTS["EURUSD"], mtf, [], px(price or 1.1005), 0.00008, now.to_pydatetime(), "London",
+                         1.0, None, None, RiskConfig())
+    return ctx, frames
+
+
+def _bcp(case, direction="BUY", **params):
+    from app.engine import setups
+    return setups._bos_choch_pullback(case[0], direction, case[1], params)
+
+
+@pytest.mark.parametrize("sign, side, other", [(1, "BUY", "SELL"), (-1, "SELL", "BUY")])
+def test_bos_choch_enters_on_the_second_choch(sign, side, other):
+    case = _bcp_case(sign)
+    s = _bcp(case, side)
+    assert s and s.status == "actionable" and s.entry_timeframe == "M5"
+    assert s.entry == pytest.approx(1.1) and s.order_type == "limit"          # price ran on: wait at the close
+    assert (s.entry - s.stop) * sign == pytest.approx(0.005 + 0.00016)        # pullback extreme + 2x spread
+    assert "H1" in s.technical[1] and "M15" in s.technical[2] and "M5" in s.technical[3]
+    assert _bcp(case, other) is None
+
+
+def test_bos_choch_needs_every_step_in_order():
+    A, W = 1, 0
+    assert _bcp(_bcp_case(h1=[("CHOCH", W, "06:00")])) is None                # an H1 CHOCH is not a BOS
+    assert _bcp(_bcp_case(h1=[("BOS", W, "06:00"), ("CHOCH", A, "10:00")])) is None      # structure broke since
+    assert _bcp(_bcp_case(h1=[("BOS", W, "09:00")])) is None                  # pullback CHOCH came before the BOS closed
+    assert _bcp(_bcp_case(m15=[])) is None                                    # no pullback CHOCH
+    assert _bcp(_bcp_case(m5=[])) is None                                     # no entry CHOCH yet
+    assert _bcp(_bcp_case(m5=[("CHOCH", W, "10:30")])) is None                # entry too old
+    assert _bcp(_bcp_case(m5=[("CHOCH", W, "11:20"), ("CHOCH", A, "11:50")])) is None    # entry reversed
+    assert _bcp(_bcp_case(price=1.094)) is None                               # price already beyond the stop
+    assert _bcp(_bcp_case(m5_edit=("2026-12-02 11:45", 1.094))) is None       # stopped out after the entry candle
+    # A newer BOS printed after the pullback: the earlier one still anchors the sequence.
+    assert _bcp(_bcp_case(h1=[("BOS", W, "06:00"), ("BOS", W, "11:00")])) is not None
+
+
+def test_bos_choch_timeframe_combinations():
+    A, W = 1, 0
+    case = _bcp_case()
+    assert _bcp(case, trend_tfs=["H1", "H4"]) is not None
+    assert _bcp(_bcp_case(trend={"H4": "ranging"}), trend_tfs=["H1", "H4"]) is None     # all ticked must agree
+    assert _bcp(_bcp_case(trend={"H4": "ranging"})) is not None                         # H4 not ticked: ignored
+    assert _bcp(case, bos_tfs=["H4"]) is None and _bcp(case, bos_tfs=["H1", "H4"]) is not None
+    assert _bcp(case, pullback_tfs=["M5"]) is None and _bcp(case, entry_tfs=["M15"]) is None
+    assert _bcp(case, pullback_tfs=["M15"], entry_tfs=["M5"]) is not None
+    m15_only = _bcp_case(m5=[], m15=[("CHOCH", A, "09:00"), ("CHOCH", W, "11:30")])
+    assert _bcp(m15_only, pullback_tfs=["M15"], entry_tfs=["M15"]).entry_timeframe == "M15"
+    assert _bcp(case, bos_within_bars=3) is None
+
+
+def test_bos_choch_settings_and_m5_history():
+    from app.engine import backtest, setups
+    key = "bos_choch_pullback"
+    assert key in strat.DEFAULT_OFF and key in setups.SELF_DIRECTED and key in strat.SELF_DIRECTED_KEYS
+    d = strat.duplicate_builtin(key, "Gold BOS")
+    assert d["direction"] == "both" and d["base_params"]["trend_tfs"] == ["H1"]
+    m15 = {"pullback_tfs": ["M15"], "entry_tfs": ["M15"]}
+    assert backtest.needs_m5({"builtins": [key]}) and backtest.needs_m5({"custom": [d]})
+    assert not backtest.needs_m5({"builtins": [key], "builtin_params": {key: m15}})
+    assert not backtest.needs_m5({"custom": [{**d, "base_params": {**d["base_params"], **m15}}]})
+    for bad in ({"trend_tfs": []}, {"trend_tfs": ["M15"]}, {"entry_tfs": ["H1"]}):
+        with pytest.raises(ValidationError):
+            strat.CustomStrategy.model_validate({**d, "base_params": bad})

@@ -52,19 +52,20 @@ WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta
 M5_STRATEGIES = {"session_sweep_wm", "apa_ltf"}     # only these need M5 history (it is large, so it is loaded only for them)
 
 
+def _uses_m5(key: str | None, params: dict | None) -> bool:
+    """Whether a built-in (or a copy of it) reads M5 candles with these settings."""
+    p = params or {}
+    if key == "bos_choch_pullback":        # M5 is on by default, and can be unticked
+        return any("M5" in p.get(k, ["M5"]) for k in ("pullback_tfs", "entry_tfs"))
+    return key in M5_STRATEGIES or p.get("entry_tf") == "M5" or (key == "mtf_alignment" and p.get("preset") == "scalp")
+
+
 def needs_m5(strategies: dict | None) -> bool:
     if not strategies:
         return False
-    if M5_STRATEGIES & set(strategies.get("builtins") or []):
-        return True
     edits = strategies.get("builtin_params") or {}
-    if any(k in edits and ((edits[k] or {}).get("entry_tf") == "M5"
-                           or (k == "mtf_alignment" and (edits[k] or {}).get("preset") == "scalp"))
-           for k in strategies.get("builtins") or []):
-        return True
-    return any((c.get("base") in M5_STRATEGIES) or (c.get("base_params") or {}).get("entry_tf") == "M5"
-               or (c.get("base") == "mtf_alignment" and (c.get("base_params") or {}).get("preset") == "scalp")
-               for c in strategies.get("custom") or [])
+    return (any(_uses_m5(k, edits.get(k)) for k in strategies.get("builtins") or [])
+            or any(_uses_m5(c.get("base"), c.get("base_params")) for c in strategies.get("custom") or []))
 
 
 @dataclass
