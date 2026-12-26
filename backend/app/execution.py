@@ -406,7 +406,7 @@ class Executor:
         if not data["confirmed"]:
             return skip("setup is still waiting for its entry confirmation; auto-trading only takes confirmed "
                         "setups (a later scan publishes it again once confirmation prints)", symbol=sym)
-        # A market signal is published as "triggered" (it fills at once); a limit signal is "pending" until filled.
+        # A market signal is published as "triggered" (it fills at once); a limit or stop signal is "pending" until filled.
         fresh = "triggered" if data["order_type"] == "market" else "pending"
         if data["status"] != fresh:
             return skip(f"signal is {data['status']}, not {fresh}", symbol=sym)
@@ -445,7 +445,7 @@ class Executor:
         risk_dist = abs(d["entry"] - d["stop"])
         # TP1 was moved in front of an H4/D1/W1 block (trade rules): aim there, not beyond the block.
         tp = d["tp1"] if d.get("tp_capped") else d[d["plan"]["tp"] if d.get("plan") else cfg.take_profit]
-        kind = "limit" if d["order_type"] == "limit" else "market"
+        kind = d["order_type"] if d["order_type"] in ("limit", "stop") else "market"
         inst = INSTRUMENTS.get(sym)
         if kind == "market" and self.md is not None and inst is not None:
             try:
@@ -489,7 +489,7 @@ class Executor:
             tid = t.id
         body = {"symbol": sym, "side": d["direction"], "kind": kind, "sl": d["stop"], "tp": tp,
                 "risk_money": risk_money, "client_id": client_id}
-        if kind == "limit":
+        if kind != "market":
             body["price"] = d["entry"]
         try:
             res = await self.trader.order(body)
@@ -551,7 +551,7 @@ class Executor:
         for tid in ids:
             with self.sf() as db:
                 t = db.get(AutoTrade, tid)
-                snap = {c: getattr(t, c) for c in ("status", "client_id", "order_ticket", "position_ticket", "symbol",
+                snap = {c: getattr(t, c) for c in ("status", "kind", "client_id", "order_ticket", "position_ticket", "symbol",
                                                    "direction", "entry", "stop", "current_stop", "expires_at",
                                                    "opened_at", "breakeven_at", "signal_id", "created_at")}
                 db.commit()
@@ -570,14 +570,14 @@ class Executor:
 
     async def _manage_pending(self, tid, s, orders, pos_by_comment, now):
         pos = pos_by_comment.get(f"ti:{s['client_id']}")
-        if pos:   # the limit filled
+        if pos:   # the limit or stop order filled
             with self.sf() as db:
                 t = db.get(AutoTrade, tid)
                 t.status, t.position_ticket, t.entry, t.volume = "open", pos["ticket"], pos["price_open"], pos["volume"]
                 t.opened_at = datetime.fromisoformat(pos["opened"]) if pos.get("opened") else now
                 self._journal_open(db, t)
                 db.commit()
-            self.audit("filled", f"limit filled at {pos['price_open']}", symbol=s["symbol"], trade_id=tid,
+            self.audit("filled", f"{s['kind']} order filled at {pos['price_open']}", symbol=s["symbol"], trade_id=tid,
                        signal_id=s["signal_id"])
             return {"trade_id": tid, "event": "filled"}
         if s["order_ticket"] not in orders:
@@ -586,8 +586,8 @@ class Executor:
             return {"trade_id": tid, "event": "cancelled"}
         if s["expires_at"] and _utc(s["expires_at"]) <= now:
             await self.trader.cancel(s["order_ticket"])
-            self._set(tid, status="expired", closed_at=now, close_reason="signal expired before the limit filled")
-            self.audit("cancelled", "limit order cancelled at signal expiry", symbol=s["symbol"], trade_id=tid)
+            self._set(tid, status="expired", closed_at=now, close_reason="signal expired before the order filled")
+            self.audit("cancelled", f"{s['kind']} order cancelled at signal expiry", symbol=s["symbol"], trade_id=tid)
             return {"trade_id": tid, "event": "expired"}
         return None
 

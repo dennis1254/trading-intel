@@ -28,7 +28,7 @@ export function SetupCard({ s }: { s: Setup }) {
 
       <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="text-xs text-zinc-500">Entry · {s.order_type}</div>
+          <div className="text-xs text-zinc-500">Entry · {s.order_type === "stop" ? `${s.direction.toLowerCase()} stop order` : s.order_type}</div>
           <div className={`font-mono text-3xl font-bold tracking-tight ${buy ? "text-emerald-300" : "text-rose-300"}`}>{fmt(s.entry)}</div>
         </div>
         {s.rr?.length > 0 && (

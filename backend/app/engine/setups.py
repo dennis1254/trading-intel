@@ -74,6 +74,7 @@ class Setup:
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     be_r: float | None = None       # move the stop to entry once price reaches +be_r R, even before TP1
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
+    reverse: bool = False           # gated and scored as built, then turned into the opposite trade (see _flip)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
     follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
@@ -1792,9 +1793,132 @@ def _pbd_finish(ctx: Context, frames, zones, z: PbdZone, direction: str, kind: s
 
 
 BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
+
+
+# ------------------------------------------------- BOS + CHOCH pullback
+def _bos_choch_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """Trend continuation. Every ticked trend timeframe trends the same way; one of the BOS timeframes breaks
+    structure in that direction; a lower-timeframe CHOCH against the trend marks the pullback; the next
+    lower-timeframe CHOCH back in the trend direction is the entry. Each step must close after the one before."""
+    p = {"trend_tfs": ["H1"], "bos_tfs": ["H1"], "pullback_tfs": ["M5", "M15"], "entry_tfs": ["M5", "M15"],
+         "bos_within_bars": 24, "entry_within_minutes": 60, **(params or {})}
+    sign = 1 if direction == "BUY" else -1
+    d, against = ("bullish", "bearish") if sign > 0 else ("bearish", "bullish")
+    sts = ctx.mtf.structures
+
+    def closed(tf: str, e) -> pd.Timestamp:           # events carry the candle's open time
+        return pd.Timestamp(e.time) + _TF_DELTA[tf]
+
+    # 1. Trend on every chosen timeframe.
+    if any(sts.get(tf) is None or sts[tf].trend != d for tf in p["trend_tfs"]):
+        return None
+
+    # 2. Recent BOS in the trend direction, with no structure break against it on that timeframe since.
+    breaks = []
+    for tf in p["bos_tfs"]:
+        st, df = sts.get(tf), frames.get(tf)
+        if st is None or df is None:
+            continue
+        for e in reversed(st.events):
+            if e.idx < len(df) - p["bos_within_bars"] or (e.kind in ("BOS", "CHOCH") and e.direction == against):
+                break
+            if e.kind == "BOS" and e.direction == d:
+                breaks.append((closed(tf, e), tf, e))
+    if not breaks:
+        return None
+
+    # 4. Entry trigger: the newest CHOCH with the trend on an entry timeframe, still standing.
+    fresh = pd.Timestamp(ctx.now) - timedelta(minutes=p["entry_within_minutes"])
+    triggers = []
+    for tf in p["entry_tfs"]:
+        st = sts.get(tf)
+        if st is None or frames.get(tf) is None:
+            continue
+        last = next((e for e in reversed(st.events) if e.kind == "CHOCH"), None)
+        if last is not None and last.direction == d and closed(tf, last) > fresh:
+            triggers.append((closed(tf, last), _TF_RANK[tf], tf, last))
+    for entry_t, _, etf, choch in sorted(triggers, key=lambda x: x[:2], reverse=True):
+        # 3. Pullback: the latest CHOCH against the trend before the entry, and the latest BOS before that.
+        pulls = [(closed(tf, e), tf, e) for tf in p["pullback_tfs"] if sts.get(tf) is not None
+                 for e in sts[tf].events if e.kind == "CHOCH" and e.direction == against and closed(tf, e) < entry_t]
+        if not pulls:
+            continue
+        pull_t, ptf, pull = max(pulls, key=lambda x: x[0])
+        before = [b for b in breaks if b[0] < pull_t]
+        if not before:
+            continue
+        bos_t, btf, bos = max(before, key=lambda b: b[0])
+
+        # Pullback extreme between the BOS and the entry, from every timeframe that covers part of it.
+        col = "low" if sign > 0 else "high"
+        lows, later = [], []
+        for tf in {btf, ptf, etf}:
+            df = frames[tf]
+            seg = df[df.index >= bos_t][col]
+            done = seg.index + _TF_DELTA[tf] <= entry_t
+            lows += [float(x) for x in seg[done]]
+            later += [float(x) for x in seg[seg.index >= entry_t]]
+        if not lows:
+            continue
+        extreme = min(lows) if sign > 0 else max(lows)
+        stop = extreme - sign * _buffer(ctx, etf)
+        close_px = float(frames[etf]["close"].iloc[choch.idx])
+        if (close_px - stop) * sign <= 0 or (ctx.price - stop) * sign <= 0 or any((x - stop) * sign <= 0 for x in later):
+            continue                                   # already stopped out since the entry candle
+        at_market = (ctx.price - close_px) * sign <= 0   # price at or better than the CHOCH close
+        entry = ctx.price if at_market else close_px
+        return Setup(
+            ctx.inst.symbol, direction, "BOS + CHOCH pullback", "market" if at_market else "limit", "actionable",
+            entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], etf, ctx.price,
+            technical=[f"Trend: {', '.join(p['trend_tfs'])} structure {d}",
+                       f"{btf} {d} BOS through {bos.level:.5g} (candle closed {_utc_wat(bos_t)})",
+                       f"Pullback: {ptf} {against} CHOCH through {pull.level:.5g} (closed {_utc_wat(pull_t)}), "
+                       f"reaching {extreme:.5g}",
+                       f"Entry: {etf} {d} CHOCH through {choch.level:.5g}, candle closed at {close_px:.5g} "
+                       f"({_utc_wat(entry_t)})"],
+            confirmation=f"Confirmed: the pullback ended with an {etf} CHOCH back in the trend direction.",
+            invalidation=f"Price {'below' if sign > 0 else 'above'} {extreme:.5g} (the pullback's extreme).",
+            expiry=ctx.now + timedelta(hours=MTF_EXPIRY_H[etf]),
+        )
+    return None
+
+
+BUILDERS["bos_choch_pullback"] = _bos_choch_pullback
+
+
+def _bos_choch_reverse(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """The other side of every BOS + CHOCH pullback trade. direction is the side actually traded, so the original
+    is built for the opposite one; generate() gates and scores it as the original, then flips it."""
+    s = _bos_choch_pullback(ctx, "SELL" if direction == "BUY" else "BUY", frames, params)
+    if s is not None:
+        s.setup_type, s.reverse = "BOS + CHOCH reverse", True
+    return s
+
+
+BUILDERS["bos_choch_reverse"] = _bos_choch_reverse
+
+
+def _flip(ctx: Context, s: Setup) -> None:
+    """Turn a finished setup into its opposite: same entry price, stop at the original TP1, one take-profit at the
+    original stop. The original buys a dip with a limit, so its opposite sells that price with a stop order."""
+    was, old_stop, old_tp, old_rr = s.direction, s.stop, s.targets[0], s.rr[0]
+    s.direction = "SELL" if was == "BUY" else "BUY"
+    if s.order_type == "limit":
+        s.order_type = "stop"
+    s.stop, s.targets = old_tp, [old_stop] * 3
+    s.target_sources = [f"The original {was}'s stop-loss", "Same as TP1 (single target)", "Same as TP1 (single target)"]
+    s.rr = [risk_mod.rr(s.entry, s.stop, t) for t in s.targets]
+    s.min_rr, s.tp_weights, s.be_r, s.tp_capped = 0.0, None, None, None      # reward is smaller than risk by design
+    s.technical = [f"Reverse trade: {s.direction} against this {was} setup (1:{old_rr:g}). The score rates the "
+                   f"original {was} setup."] + s.technical
+    s.confirmation = f"The original {was} is confirmed; this trade takes the other side at the same price."
+    s.invalidation = f"Price reaches {old_tp:.5g} (the original {was}'s TP1)."
+    if ctx.spread is not None:
+        s.spread_note = (f"Spread {ctx.spread / ctx.inst.pip_size:.1f} pips = "
+                         f"{ctx.spread / abs(s.entry - s.stop):.0%} of stop distance.")
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "bos_choch_pullback", "bos_choch_reverse"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
@@ -1903,6 +2027,8 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.warnings.append("A major opposing level sits before TP1; expect a reaction there.")
         s.score = round(sum(s.score_breakdown.values()), 1)
         s.classification = classify(s.score)
+        if s.reverse:
+            _flip(ctx, s)
         out.append(s)
     # One idea per instrument: keep the best-scoring non-rejected setup first.
     out.sort(key=lambda x: (x.rejected_reason is not None, -x.score))

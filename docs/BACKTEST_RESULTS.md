@@ -90,3 +90,36 @@ No historical calendar, so the news stand-aside never fired here.
 - **Verdict:** positive at the publish threshold in-sample but negative out-of-sample, with deep
   drawdowns. Not proven on crypto. Leave it off for live alerts until it has been tested on forex
   and metals history, ideally with the score threshold at 80.
+
+## BOS + CHOCH pullback: crypto, 1 Oct - 18 Dec 2026
+
+BTCUSD, ETHUSD, SOLUSD, XRPUSD and BNBUSD on live Binance spot history, 12 bps round-trip costs, hourly
+evaluation on closed candles, with only this strategy switched on. Filled trades, net of costs.
+
+| Settings | Score | Trades | Win rate | Expectancy | Profit factor | Total |
+|---|---|---:|---:|---:|---:|---:|
+| Default (H1 trend, H1 BOS, M5 or M15 CHOCH) | all | 175 | 35.4% | −0.01R | 0.98 | −2.2R |
+| Default | ≥ 75 | 84 | 39.3% | +0.13R | 1.20 | +11.1R |
+| Default | ≥ 80 | 38 | 34.2% | −0.07R | 0.90 | −2.6R |
+| H1 + H4 trend | all | 121 | 29.8% | −0.12R | 0.84 | −14.7R |
+| M15 CHOCH only | all | 79 | 30.4% | −0.07R | 0.90 | −5.7R |
+
+About break-even: no proven edge in this sample, and it is too small to choose between the settings. The
+live threshold for crypto is 80. No forex or metals history was available for this run.
+
+## BOS + CHOCH pullback and its reverse: crypto, 1 Jul - 18 Dec 2026
+
+Same pairs, costs and method as above, default settings, each strategy on its own. Net of costs.
+
+| Strategy | Score | Trades | Win rate | Expectancy | Profit factor | Total |
+|---|---|---:|---:|---:|---:|---:|
+| Original | all | 395 | 30.9% | −0.13R | 0.83 | −50.9R |
+| Reverse | all | 465 | 68.6% | −0.06R | 0.80 | −29.8R |
+| Original | ≥ 80 | 66 | 24.2% | −0.40R | 0.52 | −26.4R |
+| Reverse | ≥ 80 | 88 | 73.9% | +0.01R | 1.04 | +0.9R |
+| Reverse, Jul-Sep | all | 263 | 71.5% | −0.03R | 0.91 | −7.2R |
+| Reverse, Oct-Dec | all | 202 | 64.9% | −0.11R | 0.68 | −22.6R |
+
+Before costs both are close to zero (original +0.00R, reverse −0.01R per trade): the setup does not predict
+direction on this sample, and costs make both sides lose. R is not the same amount of price on each side,
+because the reverse's stop is about 2.4 times wider.

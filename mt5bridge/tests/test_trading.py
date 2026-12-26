@@ -166,3 +166,20 @@ def test_default_max_risk_is_20_pct():
     assert ok.status_code == 200 and ok.json()["status"] == "placed"                       # $200 is 4% of 5000
     big = c.post("/trade/order", json={**BUY, "risk_money": None, "volume": 6.0, "client_id": "d2"})
     assert big.status_code == 409 and "MT5_MAX_RISK_PCT" in big.json()["detail"]            # $1200 is 24% of 5000
+
+
+def test_stop_entry_orders():
+    fake = FakeTradeMT5()                                   # bid 1.10000, ask 1.10010
+    c = make(fake, MT5_TRADING="on")
+    sell = {"symbol": "EURUSD", "side": "SELL", "kind": "stop", "price": 1.0990, "sl": 1.1030, "tp": 1.0970,
+            "risk_money": 50, "client_id": "r1"}
+    r = c.post("/trade/order", json=sell).json()
+    assert r["status"] == "placed" and r["volume"] == 0.12          # 40 pips = $400 per lot
+    assert fake.sent[-1]["type"] == 5 and fake.sent[-1]["price"] == 1.0990       # SELL_STOP
+    assert c.get("/trade/positions").json()["orders"][0]["side"] == "SELL"
+    buy = {**sell, "side": "BUY", "price": 1.1020, "sl": 1.0980, "tp": 1.1040, "client_id": "r2"}
+    assert c.post("/trade/order", json=buy).json()["status"] == "placed" and fake.sent[-1]["type"] == 4
+    n = len(fake.sent)
+    for bad in ({**sell, "price": 1.1005}, {**buy, "price": 1.1000}):            # already through the market
+        assert c.post("/trade/order", json={**bad, "client_id": "r3"}).status_code == 409
+    assert len(fake.sent) == n

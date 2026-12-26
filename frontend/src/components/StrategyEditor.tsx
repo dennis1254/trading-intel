@@ -73,6 +73,10 @@ const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", entr
     choch_within_bars: "CHOCH within the last (entry candles)", require_sweep: "Also require a liquidity sweep before the CHOCH",
     stop_at: "Stop beyond" };
 
+const BOS_CHOCH_LABEL: Record<string, string> = { trend_tfs: "Trend on (all ticked must agree)", bos_tfs: "BOS with the trend on (any ticked)",
+    pullback_tfs: "Pullback: CHOCH against the trend on (any ticked)", entry_tfs: "Entry: CHOCH with the trend on (any ticked)",
+    bos_within_bars: "BOS within the last (candles of its timeframe)", entry_within_minutes: "Entry CHOCH closed within the last (minutes)" };
+
 const PARAM_LABEL: Record<string, Record<string, string>> = {
   sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
   zone_pullback: { max_atr_distance: "Price within (× H1 ATR of the zone)", confirm_within_bars: "M15 CHOCH within (candles)", zone: "Zone type" },
@@ -120,7 +124,12 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     asian_hours: "Thin Asian hours", news_minutes: "Stand aside before high-impact news (minutes, 0 = off)",
     cb_flat: "Be flat 1 hour before a central-bank decision", friday_cutoff: "Friday: no entries after 17:00 Lagos, flat by 20:00",
     holiday: "Christmas / New Year weeks", loss_streak: "After losses in a row today (auto-trading)", loss_streak_n: "Losses in a row" },
+  bos_choch_pullback: BOS_CHOCH_LABEL, bos_choch_reverse: BOS_CHOCH_LABEL,
 };
+
+/** Timeframes offered by each multi-timeframe setting. */
+const TF_CHOICES: Record<string, string[]> = { pattern_tfs: ["M5", "M15"], level_tfs: ["H4", "D1", "W1", "MN1"],
+  trend_tfs: ["H1", "H4", "D1", "W1"], bos_tfs: ["H1", "H4", "D1"], pullback_tfs: ["M5", "M15"], entry_tfs: ["M5", "M15"] };
 
 /** The settings form of a built-in strategy (used for a built-in itself and for copies of it). */
 export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
@@ -130,7 +139,7 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                   {Object.keys(params).filter((k) => k !== "pair_table").map((k) => (
                     <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[base]?.[k] ?? k}
                       {Array.isArray(params[k]) ? (
-                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
+                        <span className="flex gap-2">{(TF_CHOICES[k] ?? []).map((tf) => (
                           <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
                             onChange={(e) => set({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
                         ))}</span>
