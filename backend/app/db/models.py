@@ -275,6 +275,22 @@ class AutoTrade(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+class AutoTradePart(Base):
+    """The part of an auto-trade that closes at TP1, held in MT5 as its own position (absent = not split).
+    The AutoTrade row's volume and, once closed, its profit cover both."""
+    __tablename__ = "auto_trade_parts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trade_id: Mapped[int] = mapped_column(ForeignKey("auto_trades.id", ondelete="CASCADE"), unique=True)
+    tp: Mapped[float] = mapped_column(Float)                  # where it closes now
+    signal_tp: Mapped[float] = mapped_column(Float)           # the signal's own TP1
+    limit_tp: Mapped[float | None] = mapped_column(Float)     # the nearer price from tp1_max_r; None = TP1 was within it
+    volume: Mapped[float] = mapped_column(Float)
+    ticket: Mapped[int] = mapped_column(Integer)              # its MT5 order, and the position once filled
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    profit: Mapped[float | None] = mapped_column(Float)
+
+
 class ExecLog(Base):
     """Audit trail: every decision, order, change and close, with its reason."""
     __tablename__ = "exec_log"

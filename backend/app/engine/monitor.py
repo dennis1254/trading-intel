@@ -43,7 +43,11 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
     buy = sig.direction == "BUY"
     targets = [sig.tp1, sig.tp2, sig.tp3]
     be_r = (sig.payload or {}).get("be_r")
-    be_moved = sig.max_tp_hit >= 1 or (be_r is not None and sig.status == "triggered" and sig.mfe >= be_r)
+    # Backtests with auto-trading's exits (engine/exits.py) set these; live signals never do.
+    be_after_tp1 = (sig.payload or {}).get("be_after_tp1", True)
+    miss = (sig.payload or {}).get("miss_price", sig.tp1)       # reaching this before the entry = setup missed
+    flips = (sig.payload or {}).get("flips") or []              # changes of direction: (candle open, candle close)
+    be_moved = (be_after_tp1 and sig.max_tp_hit >= 1) or (be_r is not None and sig.status == "triggered" and sig.mfe >= be_r)
     stop_now = sig.entry if be_moved else sig.stop
 
     weights = (sig.payload or {}).get("tp_weights") or [1 / 3, 1 / 3, 1 / 3]
@@ -76,6 +80,10 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
                 close("expired", float(c["open"]), (sig.payload or {}).get("close_reason")
                       or "Closed before the end of the trading day (17:00 New York).", ts)
             break
+        if sig.status == "triggered" and any(seen >= sig.triggered_at and done <= ts for seen, done in flips):
+            sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
+            close("expired", float(c["open"]), "Closed early on a change of direction (CHOCH).", ts)
+            break
         if sig.status == "pending":
             if ts >= sig.expires_at:
                 sig.status, sig.closed_at = "expired", ts
@@ -85,7 +93,7 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             stop_breached = lo <= sig.stop if buy else hi >= sig.stop
             entry_hit = (lo <= sig.entry if sig.order_type == "limit" else hi >= sig.entry) if buy else \
                         (hi >= sig.entry if sig.order_type == "limit" else lo <= sig.entry)
-            tp1_first = hi >= sig.tp1 if buy else lo <= sig.tp1
+            tp1_first = hi >= miss if buy else lo <= miss
             if entry_hit and not stop_breached:
                 sig.status, sig.triggered_at = "triggered", ts
                 out.append(("triggered", sig.entry, "Entry price reached."))
@@ -97,7 +105,7 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             elif tp1_first:
                 sig.status, sig.closed_at = "invalidated", ts
                 sig.outcome_reason = "Price reached TP1 without filling the entry: setup missed, do not chase."
-                out.append(("invalidated", sig.tp1, sig.outcome_reason))
+                out.append(("invalidated", miss, sig.outcome_reason))
                 break
             else:
                 continue
@@ -108,15 +116,16 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             sig.mae = round(min(sig.mae, _r(sig, adv)), 3)
             if (adv <= stop_now) if buy else (adv >= stop_now):
                 sig.status = "stopped"
-                reason = ("Stopped at break-even after TP1." if sig.max_tp_hit else
-                          "Stopped at break-even." if stop_now == sig.entry else "Stop-loss hit.")
+                reason = (("Stopped at break-even" if stop_now == sig.entry else "Stop-loss hit")
+                          + (" after TP1." if sig.max_tp_hit else "."))
                 close("stopped", stop_now, reason, ts)
                 break
             for i in range(sig.max_tp_hit, 3):
                 if (hi >= targets[i]) if buy else (lo <= targets[i]):
                     sig.max_tp_hit = i + 1
                     out.append((f"tp{i + 1}", targets[i], f"TP{i + 1} reached."))
-                    stop_now = sig.entry
+                    if be_after_tp1:
+                        stop_now = sig.entry
                 else:
                     break
             if be_r is not None and sig.mfe >= be_r:

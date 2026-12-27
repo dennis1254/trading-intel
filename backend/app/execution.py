@@ -19,6 +19,9 @@ Off by default. Safeguards, in order of evaluation for a new signal:
   5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry, or if the R:R from the current price is below the setup's minimum.
+With "take part of the profit at TP1" on, the bridge places the trade as two MT5 positions with the same stop: a part
+with its take-profit at TP1 and the rest at TP2 or TP3. MT5 closes each at its own target, even with this program
+stopped. Both belong to one AutoTrade; the part is its AutoTradePart row.
 Open trades are managed every minute: breakeven at +N R, exit on a confirmed change of
 direction (a CHOCH against the trade on a closed candle of `exit_tf`), cancel unfilled limit
 orders at the signal's expiry. Every step is written to the audit log (exec_log).
@@ -34,10 +37,12 @@ from zoneinfo import ZoneInfo
 import httpx
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .analysis import structure
-from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
+from .db.models import AutoTrade, AutoTradePart, ExecLog, ExecState, ExecutedTrade, Signal
+from .engine import exits
+from .engine.exits import ExitSettings, strategy_exits
 from .engine.setups import stretched_against
 from .engine.strategies import strategy_key, strategy_label
 from .instruments import INSTRUMENTS, Category
@@ -126,18 +131,14 @@ class DatePeriod(BaseModel):
         return f"{self.label + ' ' if self.label else ''}({self.start.replace('T', ' ')} to {self.end.replace('T', ' ')})".strip()
 
 
-class ExecSettings(BaseModel):
+class ExecSettings(ExitSettings):     # take-profit, TP1 split, break-even and change of direction: engine/exits.py
     enabled: bool = False
     min_score: float = Field(75, ge=0, le=100)
     risk_pct: float = Field(1.0, gt=0, le=20.0)
     max_trades_per_day: int = Field(2, ge=1, le=10)
     max_open_trades: int = Field(2, ge=1, le=10)
     daily_loss_pct: float = Field(2.0, gt=0, le=100)
-    take_profit: str = Field("tp2", pattern="^(tp1|tp2|tp3)$")
-    breakeven_at_r: float = Field(1.0, ge=0, le=5)          # 0 = off
     breakeven_buffer_pips: float = Field(0.0, ge=0, le=50)  # added on top of the spread
-    exit_on_choch: bool = True
-    exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
     max_signal_age_min: int = Field(20, ge=1, le=240)
     max_entry_drift_r: float = Field(0.25, ge=0, le=1)
     skip_stretched: bool = False    # don't BUY when H1 RSI is overbought or SELL when it is oversold
@@ -293,31 +294,13 @@ class BridgeTrader:
     async def closed(self, ticket: int) -> dict: return await self._call("GET", f"/closed/{ticket}")
     async def order(self, body: dict) -> dict: return await self._call("POST", "/order", body)
     async def modify(self, ticket: int, sl: float) -> dict: return await self._call("POST", f"/positions/{ticket}/modify", {"sl": sl})
+    async def set_tp(self, ticket: int, tp: float) -> dict: return await self._call("POST", f"/positions/{ticket}/modify", {"tp": tp})
     async def close(self, ticket: int) -> dict: return await self._call("POST", f"/positions/{ticket}/close")
     async def cancel(self, ticket: int) -> dict: return await self._call("POST", f"/orders/{ticket}/cancel")
 
     async def aclose(self) -> None:
         if self.client:
             await self.client.aclose()
-
-
-def strategy_exits(payload: dict, entry: float, stop: float, tps: list[float]) -> dict:
-    """A strategy's own exits, for a signal whose strategy has "auto-trading follows this strategy's exits" on.
-
-    MT5 gets one take-profit, so it goes where the last of the position closes (the last target with a share,
-    TP3 when the strategy closes in thirds). The stop moves to break-even at the strategy's own trigger (be_r), or
-    when TP1 is reached if the strategy closes part of the position there. The strategy's time stop applies too."""
-    w = list(payload.get("tp_weights") or [1 / 3, 1 / 3, 1 / 3])
-    last = max((i for i, x in enumerate(w) if x and x > 0), default=2)
-    be = payload.get("be_r")
-    risk = abs(entry - stop)
-    if be is None and last > 0 and w[0] and risk and tps[last] != tps[0]:
-        be = round(abs(tps[0] - entry) / risk, 4)       # part closes at TP1, then the stop goes to break-even
-    cb = payload.get("close_by")
-    if isinstance(cb, str):
-        cb = datetime.fromisoformat(cb)
-    return {"tp": f"tp{last + 1}", "be_r": be, "close_by": _utc(cb),
-            "close_reason": payload.get("close_reason") or "strategy time stop"}
 
 
 def _utc(d: datetime | None) -> datetime | None:
@@ -406,13 +389,16 @@ class Executor:
             data["plan"] = (strategy_exits(pl, sig.entry, sig.stop, [sig.tp1, sig.tp2, sig.tp3])
                             if pl.get("follow_exits") else None)
             day = self._day_start(now)
+            # Profit already taken at TP1 today by trades that are still open.
+            banked = db.scalar(select(func.sum(AutoTradePart.profit)).join(AutoTrade, AutoTradePart.trade_id == AutoTrade.id)
+                               .where(AutoTrade.status == "open", AutoTradePart.closed_at >= day)) or 0.0
             today = db.scalars(select(AutoTrade).where(AutoTrade.created_at >= day,
                                                        AutoTrade.status.notin_(("rejected",)))).all()
             working = db.scalars(select(AutoTrade).where(AutoTrade.status.in_(WORKING))).all()
             closed_today = db.scalars(select(AutoTrade).where(AutoTrade.closed_at >= day)
                                       .order_by(AutoTrade.closed_at.desc())).all()
             profits_today = [t.profit or 0 for t in closed_today]     # most recent first
-            realised = sum(profits_today)
+            realised = sum(profits_today) + banked
             db.commit()
 
         if not cfg.enabled:
@@ -484,7 +470,9 @@ class Executor:
         sign = 1 if d["direction"] == "BUY" else -1
         risk_dist = abs(d["entry"] - d["stop"])
         # TP1 was moved in front of an H4/D1/W1 block (trade rules): aim there, not beyond the block.
-        tp = d["tp1"] if d.get("tp_capped") else d[d["plan"]["tp"] if d.get("plan") else cfg.take_profit]
+        aim = exits.targets(cfg, d["direction"], d["entry"], d["stop"], [d["tp1"], d["tp2"], d["tp3"]],
+                            bool(d.get("tp_capped")), d.get("plan"))
+        tp = aim.final
         kind = d["order_type"] if d["order_type"] in ("limit", "stop") else "market"
         inst = INSTRUMENTS.get(sym)
         if kind == "market" and self.md is not None and inst is not None:
@@ -531,6 +519,8 @@ class Executor:
                 "risk_money": risk_money, "client_id": client_id}
         if kind != "market":
             body["price"] = d["entry"]
+        if aim.part is not None:
+            body |= {"tp1": aim.part, "tp1_pct": cfg.partial_tp1_pct}
         try:
             res = await self.trader.order(body)
         except BridgeError as exc:
@@ -551,13 +541,25 @@ class Executor:
                 self._journal_open(db, t)
             else:
                 t.status, t.order_ticket = "pending", res.get("order")
+            split = res.get("split")
+            if split:
+                db.add(AutoTradePart(trade_id=tid, tp=aim.part, signal_tp=d["tp1"],
+                                     limit_tp=aim.part if aim.capped else None, volume=split["volume"],
+                                     ticket=split.get("position") or split.get("order")))
             db.commit()
             vol, entry, status = t.volume, t.entry, t.status
-        self.audit("order_placed", f"{kind} {d['direction']} {vol} lots at {entry}, SL {d['stop']}, TP {tp}",
+        tp_text = f"TP {tp}"
+        if split:
+            tp_text = (f"TP {aim.part:.6g} for {split['volume']} lots"
+                       f"{f' (TP1 limited to {cfg.tp1_max_r:g}R)' if aim.capped else ''}, then {tp} for the rest")
+        elif aim.part is not None:
+            tp_text += " for the whole position, not split at TP1: " + (
+                res.get("split_note") or "the MT5 bridge is an older version; update and restart it")
+        self.audit("order_placed", f"{kind} {d['direction']} {vol} lots at {entry}, SL {d['stop']}, {tp_text}",
                    symbol=sym, signal_id=signal_id, trade_id=tid, response=res, account=acc.get("server"),
                    demo=acc.get("demo"))
         await self._notify(f"🤖 Auto-trade {'(DEMO) ' if acc.get('demo') else '(LIVE) '}{sym} {d['direction']} "
-                           f"{kind}: {vol} lots at {entry}, SL {d['stop']}, TP {tp}, risk {t.risk_money}")
+                           f"{kind}: {vol} lots at {entry}, SL {d['stop']}, {tp_text}, risk {t.risk_money}")
         return {"signal_id": signal_id, "status": status, "trade_id": tid}
 
     def _journal_open(self, db, t: AutoTrade) -> None:
@@ -593,14 +595,22 @@ class Executor:
                 t = db.get(AutoTrade, tid)
                 snap = {c: getattr(t, c) for c in ("status", "kind", "client_id", "order_ticket", "position_ticket", "symbol",
                                                    "direction", "entry", "stop", "current_stop", "expires_at",
-                                                   "opened_at", "breakeven_at", "signal_id", "created_at")}
+                                                   "opened_at", "breakeven_at", "signal_id", "created_at", "volume")}
+                part = db.scalar(select(AutoTradePart).where(AutoTradePart.trade_id == tid))
+                snap["part"] = {c: getattr(part, c) for c in ("tp", "volume", "ticket", "closed_at", "exit_price",
+                                                              "profit")} if part else None
                 db.commit()
             try:
+                pos = pos_by_ticket.get(snap["position_ticket"]) or pos_by_comment.get(f"ti:{snap['client_id']}")
+                part = snap["part"] and (pos_by_ticket.get(snap["part"]["ticket"])
+                                         or pos_by_comment.get(f"ti:{snap['client_id']}:tp1"))
+                # Its orders still waiting to fill, the TP1 part first: if a cancel fails halfway, the main order
+                # is still there and the next minute tries again.
+                waiting = [n for n in (snap["part"] and snap["part"]["ticket"], snap["order_ticket"]) if n in orders]
                 if snap["status"] == "pending":
-                    ev = await self._manage_pending(tid, snap, orders, pos_by_comment, now)
+                    ev = await self._manage_pending(tid, snap, pos, part, waiting, now)
                 else:
-                    pos = pos_by_ticket.get(snap["position_ticket"]) or pos_by_comment.get(f"ti:{snap['client_id']}")
-                    ev = await self._manage_open(tid, snap, pos, cfg, now)
+                    ev = await self._manage_open(tid, snap, pos, part, waiting, cfg, now)
             except BridgeError as exc:
                 self.audit("manage_failed", str(exc), ok=False, symbol=snap["symbol"], trade_id=tid)
                 ev = None
@@ -608,28 +618,73 @@ class Executor:
                 events.append(ev)
         return events
 
-    async def _manage_pending(self, tid, s, orders, pos_by_comment, now):
-        pos = pos_by_comment.get(f"ti:{s['client_id']}")
-        if pos:   # the limit or stop order filled
+    async def _manage_pending(self, tid, s, pos, part, waiting, now):
+        filled = pos or part
+        if filled:   # the limit or stop order filled
             with self.sf() as db:
                 t = db.get(AutoTrade, tid)
-                t.status, t.position_ticket, t.entry, t.volume = "open", pos["ticket"], pos["price_open"], pos["volume"]
-                t.opened_at = datetime.fromisoformat(pos["opened"]) if pos.get("opened") else now
+                t.status, t.entry = "open", filled["price_open"]
+                t.position_ticket = pos["ticket"] if pos else s["order_ticket"]     # MT5 names a position after its order
+                if not s["part"]:
+                    t.volume = pos["volume"]
+                t.opened_at = datetime.fromisoformat(filled["opened"]) if filled.get("opened") else now
                 self._journal_open(db, t)
                 db.commit()
-            self.audit("filled", f"{s['kind']} order filled at {pos['price_open']}", symbol=s["symbol"], trade_id=tid,
+            self.audit("filled", f"{s['kind']} order filled at {filled['price_open']}", symbol=s["symbol"], trade_id=tid,
                        signal_id=s["signal_id"])
             return {"trade_id": tid, "event": "filled"}
-        if s["order_ticket"] not in orders:
+        if s["order_ticket"] not in waiting:
+            await self._leave([], waiting)
             self._set(tid, status="cancelled", closed_at=now, close_reason="order no longer in MT5 (removed outside the platform)")
             self.audit("order_gone", "pending order disappeared from MT5", ok=False, symbol=s["symbol"], trade_id=tid)
             return {"trade_id": tid, "event": "cancelled"}
         if s["expires_at"] and _utc(s["expires_at"]) <= now:
-            await self.trader.cancel(s["order_ticket"])
+            await self._leave([], waiting)
             self._set(tid, status="expired", closed_at=now, close_reason="signal expired before the order filled")
             self.audit("cancelled", f"{s['kind']} order cancelled at signal expiry", symbol=s["symbol"], trade_id=tid)
             return {"trade_id": tid, "event": "expired"}
         return None
+
+    async def _leave(self, live: list[dict], waiting: list[int]) -> None:
+        """Cancel a trade's unfilled orders and close its open positions."""
+        for ticket in waiting:
+            await self.trader.cancel(ticket)
+        for p in live:
+            await self.trader.close(p["ticket"])
+
+    async def _part_result(self, tid: int, s: dict) -> dict | None:
+        """The TP1 part's result once MT5 has closed it (saved the first time), else None."""
+        part = s["part"]
+        if part is None:
+            return None
+        if part["closed_at"] is None:
+            res = await self.trader.closed(part["ticket"])
+            if not res.get("closed"):
+                return None
+            part |= {"closed_at": datetime.fromisoformat(res["closed_at"]) if res.get("closed_at") else datetime.now(timezone.utc),
+                     "exit_price": res.get("exit_price"), "profit": res.get("profit")}
+            with self.sf() as db:
+                row = db.scalar(select(AutoTradePart).where(AutoTradePart.trade_id == tid))
+                row.closed_at, row.exit_price, row.profit = part["closed_at"], part["exit_price"], part["profit"]
+                db.commit()
+        sign = 1 if s["direction"] == "BUY" else -1
+        near = abs(s["entry"] - s["stop"]) * 0.1
+        return part | {"at_tp1": part["exit_price"] is not None and (part["exit_price"] - part["tp"]) * sign >= -near}
+
+    async def _part_closed(self, tid: int, s: dict) -> dict | None:
+        """The TP1 part has left MT5 while the rest is still open: record it. Never stops the rest being managed."""
+        try:
+            done = await self._part_result(tid, s)
+        except BridgeError as exc:
+            self.audit("manage_failed", str(exc), ok=False, symbol=s["symbol"], trade_id=tid)
+            return None
+        if done is None:
+            return None
+        what = "TP1 reached" if done["at_tp1"] else "part of the position closed in MT5"
+        text = f"{what}: {done['volume']} lots closed at {done['exit_price']}, P/L {done['profit']}. The rest stays open."
+        self.audit("tp1_part", text, symbol=s["symbol"], trade_id=tid, signal_id=s["signal_id"])
+        await self._notify(f"🎯 Auto-trade {s['symbol']}: {text}")
+        return {"trade_id": tid, "event": "tp1_part", "profit": done["profit"]}
 
     def _plan(self, tid: int, signal_id: int | None) -> dict | None:
         """The strategy's own exits for this trade, if its strategy has auto-trading follow them."""
@@ -644,13 +699,23 @@ class Executor:
             self._plans[tid] = plan
         return self._plans[tid]
 
-    async def _manage_open(self, tid, s, pos, cfg: ExecSettings, now):
-        if pos is None:
+    async def _manage_open(self, tid, s, pos, part, waiting, cfg: ExecSettings, now):
+        live = [p for p in (pos, part) if p]
+        if not live and not waiting:
             return await self._record_close(tid, s, now)
+        ev = None
+        if s["part"] and not part and s["part"]["closed_at"] is None and s["part"]["ticket"] not in waiting:
+            ev = await self._part_closed(tid, s)
+        if waiting and (not live or (s["expires_at"] and _utc(s["expires_at"]) <= now)):
+            await self._leave([], waiting)      # one half filled and the other never did
+            self.audit("cancelled", f"unfilled half of the {s['kind']} order cancelled", symbol=s["symbol"], trade_id=tid)
+            waiting = []
+        if not live:
+            return ev
         plan = self._plan(tid, s["signal_id"])
         sign = 1 if s["direction"] == "BUY" else -1
         risk = abs(s["entry"] - s["stop"])
-        price = pos["price_current"]
+        price = live[0]["price_current"]
         # 0) end of the trading day (trade rules)
         inst = INSTRUMENTS.get(s["symbol"])
         start = s["opened_at"] or s.get("created_at")
@@ -659,14 +724,14 @@ class Executor:
             cb = trade_rules.load(self.sf).close_by(inst, _utc(start))
             if cb is not None and now >= cb:
                 reason = "closed before the end of the trading day (17:00 New York)"
-                await self.trader.close(pos["ticket"])
+                await self._leave(live, waiting)
                 self.audit("exit_eod", reason, symbol=s["symbol"], trade_id=tid, price=price)
                 await self._notify(f"🕔 Auto-trade {s['symbol']} {reason}.")
                 return await self._record_close(tid, s, now, reason=reason)
         # 0b) the strategy's own time stop (when auto-trading follows the strategy's exits)
         if plan and plan["close_by"] is not None and now >= plan["close_by"]:
             reason = plan["close_reason"]
-            await self.trader.close(pos["ticket"])
+            await self._leave(live, waiting)
             self.audit("exit_time", reason, symbol=s["symbol"], trade_id=tid, price=price)
             await self._notify(f"⏱ Auto-trade {s['symbol']} closed: {reason}")
             return await self._record_close(tid, s, now, reason=reason)
@@ -677,7 +742,11 @@ class Executor:
             self._checked[tid] = bucket
             reason = await self._direction_change(s, cfg.exit_tf)
             if reason:
-                await self.trader.close(pos["ticket"])
+                try:
+                    await self._leave(live, waiting)
+                except BridgeError:
+                    self._checked.pop(tid, None)       # try again next minute, not at the next candle
+                    raise
                 self.audit("exit_choch", reason, symbol=s["symbol"], trade_id=tid, price=price)
                 await self._notify(f"↩️ Auto-trade {s['symbol']} closed early: {reason}")
                 return await self._record_close(tid, s, now, reason=reason)
@@ -696,15 +765,17 @@ class Executor:
                     except Exception:
                         pass
                 new_sl = s["entry"] + sign * (spread + cfg.breakeven_buffer_pips * pip)
-                cur = pos.get("sl") or s["current_stop"]
-                if cur is None or (new_sl - cur) * sign > 0:
-                    await self.trader.modify(pos["ticket"], new_sl)
+                behind = [p for p in live if (p.get("sl") or s["current_stop"]) is None
+                          or (new_sl - (p.get("sl") or s["current_stop"])) * sign > 0]
+                if behind:
+                    for p in behind:
+                        await self.trader.modify(p["ticket"], new_sl)
                     self._set(tid, current_stop=new_sl, breakeven_at=now)
                     self.audit("breakeven", f"stop moved to {new_sl:.6g} at +{r_now:.2f}R", symbol=s["symbol"], trade_id=tid)
                     await self._notify(f"🛡 Auto-trade {s['symbol']}: stop moved to breakeven ({new_sl:.6g}).")
                     return {"trade_id": tid, "event": "breakeven"}
                 self._set(tid, breakeven_at=now)
-        return None
+        return ev
 
     async def _direction_change(self, s, tf: str) -> str | None:
         inst = INSTRUMENTS.get(s["symbol"])
@@ -722,23 +793,61 @@ class Executor:
     async def _record_close(self, tid, s, now, reason: str | None = None):
         self._plans.pop(tid, None)
         res = await self.trader.closed(s["position_ticket"]) if s["position_ticket"] else {"closed": False}
-        exit_px = res.get("exit_price")
+        part = await self._part_result(tid, s)
+        exit_px, profit = res.get("exit_price"), res.get("profit")
+        if part and exit_px is None:            # only the TP1 part ever filled, or the rest has no result yet
+            exit_px = part["exit_price"]
         reason = reason or self._why
         if reason is None:
             if exit_px is not None and s["current_stop"] is not None and abs(exit_px - s["current_stop"]) <= abs(s["entry"] - s["stop"]) * 0.1:
                 reason = "stop-loss" + (" (breakeven)" if s["breakeven_at"] else "")
             else:
                 reason = "take-profit or closed in MT5"
+        if part:
+            if part["at_tp1"]:
+                share = f"{part['volume'] / s['volume'] * 100:.0f}% " if s["volume"] else "part "
+                reason = f"{share}closed at TP1; the rest: {reason}"
+            # One result for the whole trade: total profit, and the average exit price by lots.
+            profit = round((profit or 0) + (part["profit"] or 0), 2)
+            rest = (s["volume"] or 0) - part["volume"]
+            if res.get("closed") and res.get("exit_price") is not None and part["exit_price"] is not None and rest > 0:
+                exit_px = round((res["exit_price"] * rest + part["exit_price"] * part["volume"]) / s["volume"], 6)
         closed_at = datetime.fromisoformat(res["closed_at"]) if res.get("closed_at") else now
         with self.sf() as db:
             t = db.get(AutoTrade, tid)
-            t.status, t.closed_at, t.exit_price, t.profit, t.close_reason = "closed", closed_at, exit_px, res.get("profit"), reason
+            t.status, t.closed_at, t.exit_price, t.profit, t.close_reason = "closed", closed_at, exit_px, profit, reason
             if t.executed_id:
                 ex = db.get(ExecutedTrade, t.executed_id)
-                ex.closed_at, ex.exit_price, ex.pnl = closed_at, exit_px, res.get("profit")
+                ex.closed_at, ex.exit_price, ex.pnl = closed_at, exit_px, profit
             db.commit()
-        self.audit("closed", f"{reason}; P/L {res.get('profit')}", symbol=s["symbol"], trade_id=tid, result=res)
-        return {"trade_id": tid, "event": "closed", "profit": res.get("profit")}
+        self.audit("closed", f"{reason}; P/L {profit}", symbol=s["symbol"], trade_id=tid, result=res)
+        return {"trade_id": tid, "event": "closed", "profit": profit}
+
+    async def set_tp1(self, tid: int, use: str) -> float:
+        """On an open trade, close the TP1 part at the signal's own TP1 ("signal") or at the R limit ("limit")."""
+        with self.sf() as db:
+            t = db.get(AutoTrade, tid)
+            part = db.scalar(select(AutoTradePart).where(AutoTradePart.trade_id == tid))
+            if t is None:
+                raise LookupError("trade not found")
+            if t.status != "open":
+                raise ValueError(f"TP1 can be changed while the trade is open; this one is {t.status}")
+            if part is None or part.limit_tp is None:
+                raise ValueError("this trade's TP1 is not limited, so there is nothing to switch")
+            if part.closed_at is not None:
+                raise ValueError("the TP1 part has already closed")
+            tp, ticket, old, sym = part.signal_tp if use == "signal" else part.limit_tp, part.ticket, part.tp, t.symbol
+            db.commit()
+        if tp == old:
+            return tp
+        await self.trader.set_tp(ticket, tp)
+        with self.sf() as db:
+            db.scalar(select(AutoTradePart).where(AutoTradePart.trade_id == tid)).tp = tp
+            db.commit()
+        to = "the signal's own TP1" if use == "signal" else "back to the TP1 limit"
+        self.audit("tp1_changed", f"TP1 moved from {old:.6g} to {tp:.6g} by you ({to})",
+                   symbol=sym, trade_id=tid)
+        return tp
 
     def _set(self, tid: int, **kw) -> None:
         with self.sf() as db:

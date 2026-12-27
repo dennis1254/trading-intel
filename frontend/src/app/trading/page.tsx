@@ -4,6 +4,7 @@ import { useApi, useToken } from "@/lib/useApi";
 import { post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
 import { confirmDialog } from "@/components/ConfirmDialog";
+import { TakeProfitFields, type Exits } from "@/components/TakeProfit";
 import TradeHistory from "@/components/TradeHistory";
 
 type S = Record<string, any>;
@@ -14,7 +15,6 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "max_trades_per_day", label: "Trades per day", help: "New orders stop after this many (day in WAT).", step: "1" },
   { k: "max_open_trades", label: "Open trades at once", help: "Including unfilled limit orders.", step: "1" },
   { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this (max 100).", step: "0.1" },
-  { k: "take_profit", label: "Take-profit", help: "Which target goes on the order. A strategy with \"Auto-trading follows this strategy's exits\" ticked (Strategies page) uses its own target instead.", opts: ["tp1", "tp2", "tp3"] },
   { k: "breakeven_at_r", label: "Breakeven at (R)", help: "Stop moves to entry + spread once price is this many R in profit. 0 = off. Strategies that follow their own exits use their own trigger.", step: "0.1" },
   { k: "breakeven_buffer_pips", label: "Breakeven buffer (pips)", help: "Extra pips beyond entry + spread.", step: "0.1" },
   { k: "exit_tf", label: "Change of direction timeframe", help: "A CHOCH against the trade on a closed candle of this timeframe closes it.", opts: ["M5", "M15", "M30", "H1", "H4"] },
@@ -288,6 +288,10 @@ function Settings({ s, cats, strategies, publish, hours, onSaved, disabled }: { 
           <span>Skip overbought buys and oversold sells
             <span className="block text-xs text-zinc-500">{rules ? `No BUY when H1 RSI is ${rules.rsi_overbought} or more, no SELL when it is ${rules.rsi_oversold} or less` : "Uses the H1 RSI levels"} (change the levels under Settings, Trade rules). The signals still appear in the app and on Telegram.</span></span></label>
       </div>
+      <div className="space-y-1">
+        <TakeProfitFields d={d as Exits} set={(p) => setD({ ...d, ...p })} name="live-tp" />
+        <p className="text-xs text-zinc-500">A strategy with &quot;Auto-trading follows this strategy&apos;s exits&quot; ticked (Strategies page) uses its own target instead, for the whole position. Test these settings first under Backtests, Exits.</p>
+      </div>
       <PairPicker d={d} setD={setD} cats={cats} />
       <StrategyPicker d={d} setD={setD} opts={strategies} cats={cats} />
       <StrategyScores d={d} setD={setD} opts={strategies} publish={publish} />
@@ -297,6 +301,25 @@ function Settings({ s, cats, strategies, publish, hours, onSaved, disabled }: { 
         <button className="primary" disabled={disabled} onClick={() => save({ ...d, enabled: s.enabled })}>Save settings</button>
         {ok && <span className="text-emerald-400">Saved.</span>}
       </div>
+    </div>
+  );
+}
+
+// Where an open trade closes. A TP1 held at the R limit can be switched to the signal's own TP1 while it is open, and back.
+function Targets({ t, disabled, act }: { t: any; disabled: boolean; act: (f: () => Promise<any>, done?: string) => void }) {
+  const p = t.tp1_part;
+  if (!p) return <>{t.tp ?? "—"}</>;
+  const own = p.limit_tp != null && p.tp === p.signal_tp;
+  const to = own ? p.limit_tp : p.signal_tp;
+  return (
+    <div className="space-y-1">
+      <div>{+p.tp.toPrecision(7)} <span className="text-xs text-zinc-500">TP1, {p.volume} lots{p.closed_at ? `, closed (P/L ${p.profit ?? "—"})` : p.limit_tp != null ? (own ? ", the signal's own" : ", at your limit") : ""}</span></div>
+      <div>{t.tp} <span className="text-xs text-zinc-500">the rest</span></div>
+      {t.status === "open" && !p.closed_at && p.limit_tp != null && (
+        <button className="secondary !px-2 !py-0.5 text-xs" disabled={disabled}
+          onClick={() => act(() => post(`/api/exec/trades/${t.id}/tp1`, { use: own ? "limit" : "signal" }), `${t.symbol}: TP1 moved to ${+to.toPrecision(7)}.`)}>
+          {own ? "Back to the limit" : "Use the signal's TP1"} ({+to.toPrecision(7)})</button>
+      )}
     </div>
   );
 }
@@ -376,7 +399,7 @@ export default function Trading() {
               <Table head={["Symbol", "Side", "Status", "Lots", "Entry", "Stop", "TP", "Risk", "Opened", "Breakeven"]}>
                 {working.map((t: any) => (
                   <tr key={t.id}><td>{t.symbol}</td><td>{t.direction}</td><td><Pill tone={t.status === "open" ? "green" : "blue"}>{t.status}</Pill>{t.account === "live" && <Pill tone="red">live</Pill>}</td>
-                    <td>{t.volume ?? "—"}</td><td>{t.entry}</td><td>{t.current_stop ?? t.stop}</td><td>{t.tp ?? "—"}</td><td>{t.risk_money ?? "—"}</td>
+                    <td>{t.volume ?? "—"}</td><td>{t.entry}</td><td>{t.current_stop ?? t.stop}</td><td><Targets t={t} disabled={!token} act={act} /></td><td>{t.risk_money ?? "—"}</td>
                     <td>{t.opened_at ? wat(t.opened_at) : "—"}</td><td>{t.breakeven_at ? "moved" : "—"}</td></tr>
                 ))}
               </Table>

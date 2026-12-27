@@ -142,7 +142,7 @@ def from_order(t, sig, r: float | None, *, source: str, opened, reason: str | No
 
 
 # ------------------------------------------------------------------ one trade
-_STOPS = ("Stop-loss hit.", "Stopped at break-even.", "Stopped at break-even after TP1.")
+_STOPS = ("Stop-loss hit.", "Stopped at break-even.", "Stopped at break-even after TP1.", "Stop-loss hit after TP1.")
 
 
 def _tp1_hit(t: dict) -> bool:
@@ -165,7 +165,7 @@ def cause(t: dict) -> str:
             return "time_exit" if "end of the trading day" in why or "time" in why.split() else "target"
         if t["reason"] == "All targets reached.":
             return "all_targets"
-        return "partial" if t["reason"] == _STOPS[2] else "time_exit"
+        return "partial" if t["reason"] in _STOPS[2:] else "time_exit"
     if direction_exit:
         return "direction_exit"
     if not t["tracked"]:

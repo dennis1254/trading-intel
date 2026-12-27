@@ -44,7 +44,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Market entry: price no further past the planned entry than | 0.25 R |
 | Market entry: TP1 R:R from the fill price (ask/bid) still at least the setup's minimum | always |
 | Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
-| Take-profit placed on the order | TP2 |
+| Take-profit placed on the order (or part at TP1 and the rest at TP2/TP3, see below) | whole position at TP2 |
 
 ### Strategies, per pair
 
@@ -110,6 +110,46 @@ closed it publishes the confirmed setup, which replaces the earlier alert. That 
 
 Limit signals are placed as limit orders (good till cancelled) and cancelled by the platform at
 the signal's expiry. Market signals fill at the current price with up to 20 points of slippage.
+
+## Taking part of the profit at TP1
+
+Under Settings, **Take-profit**: *Close the whole position at one target* (the default), or *Take part of the profit
+at TP1*, with:
+
+| Setting | Default |
+|---|---|
+| Close at TP1 (%) | 50 |
+| TP1 at most (R), measured from the planned entry. A nearer TP1 is used as it is; a further one closes the part at this distance. 0 = no limit | 2 |
+| Close the rest at | TP2 (or TP3) |
+
+The bridge places the trade as two MT5 positions with the same stop, whose lots add up to the usual risk, so MT5
+closes each at its own target even when the worker is not running. They count as one trade in the limits, history and
+statistics, with the profits added together.
+
+**On a running trade** whose TP1 was limited, *Use the signal's TP1* under Open trades moves that part's target to the
+signal's own TP1. *Back to the limit* undoes it, unless price is already past the limit. A limit order can be switched
+once it has filled.
+
+The position stays whole when:
+
+- it is under two minimum lots (0.02 on most symbols), or the account nets positions (Exness accounts normally hedge).
+  It then goes to the second target; the order's audit entry says why. With few lots the share is rounded to the lot step;
+- the strategy has *Auto-trading follows this strategy's exits* ticked: its own target, for everything;
+- TP1 was moved in front of an H4/D1/W1 block and is within the limit: everything closes there;
+- all the signal's targets are one price within the limit. (One target further away is split: News Shock Retest's 2.5R
+  becomes part at 2R and the rest at 2.5R.)
+
+Breakeven, change of direction, the end-of-day close and the kill switch act on both parts. TP1 itself does not move
+the stop; *Breakeven at (R)* does, by default at 1R, before TP1 is reached. If you set it to 0 or above TP1, the
+rest keeps its original stop after TP1.
+
+If MT5 refuses the second position, the first stays open with its stop and target, smaller than planned, and the audit
+log says so. **After updating, restart the MT5 bridge**: an older one ignores the split and places the whole position
+at the second target.
+
+**Backtests** can use the same rules: on the Backtests page choose *Exits: My auto-trading settings*. They are filled in
+from your saved settings and can be changed for that run. They cover the take-profit, the TP1 limit, break-even and the
+change-of-direction exit. The other choice is each strategy's own targets, as before.
 
 ## Managing open trades (every minute)
 
