@@ -12,7 +12,7 @@ function Rule({ label, children }: { label: string; children: React.ReactNode })
   return <div><span className="text-zinc-500">{label}: </span>{children}</div>;
 }
 
-function BuiltinSettings({ b, nsrTable, onDone }: { b: any; nsrTable: any; onDone: () => void }) {
+function BuiltinSettings({ b, nsrTable, mmxmPeers, onDone }: { b: any; nsrTable: any; mmxmPeers: any; onDone: () => void }) {
   const [params, setParams] = useState<any>(() => structuredClone(b.params));
   const [follow, setFollow] = useState<boolean>(!!b.follow_exits);
   const [err, setErr] = useState<string | null>(null);
@@ -24,7 +24,7 @@ function BuiltinSettings({ b, nsrTable, onDone }: { b: any; nsrTable: any; onDon
   return (
     <div className="space-y-3 rounded border border-sky-900 p-3 text-sm">
       <p className="text-xs text-zinc-400">Changes apply to this built-in from the next hourly scan and to new backtests. Your strategies made with Duplicate are not changed.</p>
-      <BaseParamsForm base={b.key} params={params} defaults={b.default_params} nsrTable={nsrTable} set={setParams} />
+      <BaseParamsForm base={b.key} params={params} defaults={b.default_params} nsrTable={nsrTable} mmxmPeers={mmxmPeers} set={setParams} />
       <FollowExits on={follow} set={setFollow} />
       {err && <Banner tone="red">{err}</Banner>}
       <div className="flex flex-wrap gap-2">
@@ -86,7 +86,7 @@ export default function Strategies() {
           <Card title="Your strategies" right={!editing && <button className="primary" onClick={() => setEditing({ def: data.example })}>New strategy</button>}>
             {editing && (
               <div className="mb-4 rounded border border-sky-900 p-3">
-                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} enabled={editing.enabled ?? true} builtins={data.builtin} nsrTable={data.nsr_table} onDone={() => { setEditing(null); reload(); }} />
+                <StrategyEditor key={editing.id ?? "new"} initial={editing.def} id={editing.id} enabled={editing.enabled ?? true} builtins={data.builtin} nsrTable={data.nsr_table} mmxmPeers={data.mmxm_peers} onDone={() => { setEditing(null); reload(); }} />
               </div>
             )}
             {!data.custom.length && !editing && <p className="text-sm text-zinc-500">No strategies of your own yet. Click New strategy: it opens with an example you can change.</p>}
@@ -145,7 +145,7 @@ export default function Strategies() {
                       <button className="secondary !py-0.5" onClick={() => act(() => send("PUT", `/api/strategies/builtin/${b.key}`, { enabled: !b.enabled }))}>{b.enabled ? "Turn off" : "Turn on"}</button>
                     </span>
                   </div>
-                  {tuning === b.key && <BuiltinSettings b={b} nsrTable={data.nsr_table} onDone={() => { setTuning(null); reload(); }} />}
+                  {tuning === b.key && <BuiltinSettings b={b} nsrTable={data.nsr_table} mmxmPeers={data.mmxm_peers} onDone={() => { setTuning(null); reload(); }} />}
                   {b.edited && tuning !== b.key && <p className="text-amber-300">Your settings: {changes(b).join(", ")}</p>}
                   <p className="text-zinc-400">{b.summary}</p>
                   <Rule label="Timeframe">{b.timeframe}</Rule>

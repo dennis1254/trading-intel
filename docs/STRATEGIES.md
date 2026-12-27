@@ -508,3 +508,46 @@ What it does not do: the hourly scan, signal cards and Telegram alerts replace t
 log. This strategy is discretionary and has not been backtested on forex history here: judge it on its
 log in R per trade, not on single trades. Backtests have no calendar, so the news and central-bank rules
 never fire there.
+
+### MMXM continuation
+
+Built-in, off by default. Code: `backend/app/engine/mmxm.py`. It is the "type 1" continuation from the video
+"Advanced MMXM Logic: Continuations" (Afyz, https://www.youtube.com/watch?v=3eTG_b5NTgw). It picks its own
+direction, so it does not need the overall bias. Described for a buy; a sell is the exact mirror.
+
+| `preset` | Setup timeframe | Entry timeframe | Expiry |
+|---|---|---|---|
+| `scalp` (default) | H1 | M15 | 2 hours |
+| `intraday` | H4 | H1 | 4 hours |
+| `swing` | D1 | H4 | 8 hours |
+
+1. **Reversal:** within the last 20 setup candles, a candle sweeps the previous candle's low and closes back
+   above it. It must be at a key level: an older swing low it swept, or an older fair value gap it traded
+   into. The low has held since.
+2. **Related markets at the reversal:** at least 2 cracks in correlation. SMT (one market makes a new low, the
+   other does not) counts at the swept low and on the reversal candle. PSP is the two markets closing a
+   candle in opposite directions.
+3. **Expansion:** at least 1x ATR away from the low, leaving a fair value gap.
+4. **Pullback:** the first return into that gap, no close through it, no deeper than half of the move.
+5. **Related markets at the gap:** at least 1 crack in correlation, on closed setup candles: an SMT fill
+   (the other market has not reached its own gap), an SMT inside the gap, or a PSP.
+6. **V-shaped turn (entry timeframe):** a close above the open of the last run of down candles, at least 1x ATR
+   off the low and within 8 candles of reaching the gap. Slower is consolidation: no trade.
+7. **Entry, stop, targets:** the close of the turning candle; the stop goes beyond the pullback low plus a buffer
+   (`stop_at`: or beyond the reversal low). 50% closes at the recent high made before the pullback and the
+   rest at the opposite side of the range, the latest swing high at least 3x ATR above the reversal low. If the
+   recent high pays less than 1.5R, the whole position goes for the range.
+
+**From the video:** the order of events, the 2 / 1 / 0 related-market counts, the half-way pullback limit, the
+V-shape rather than consolidation, the two targets and the timeframe pairs. **Chosen here** because the
+video gives no numbers: every ATR and candle count, the stop buffer, the 1.5R minimum, the 50% partial and
+the related-market table. All of them are settings.
+
+**Related markets** (`peers`): EURUSD is compared with GBPUSD, XAUUSD with XAGUSD, NAS100 with SPX500 and US30,
+BTCUSD with ETHUSD, and so on (`PEERS` in the code; the full list is in the strategy's Settings, where every
+row can be edited). A minus sign marks a market that moves the opposite way, e.g. `-EURUSD` for USDCHF. An
+instrument with no related market, or no data for it, is not traded while the counts are above 0. Backtests
+load the related markets' H1 and D1 history too.
+
+**Not covered:** the video's "type 2" continuation (a sideways range whose low is swept), which it rates lower,
+and asset synchronization and strength switching, which it leaves to later lectures.

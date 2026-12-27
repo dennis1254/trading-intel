@@ -345,7 +345,9 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
                       session_label=sessions.session_label(t.to_pydatetime()),
                       session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
                       strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules,
-                      reaction=data.get("REACTION") or None)
+                      reaction=data.get("REACTION") or None,
+                      peers={sym: {tf: _closed_before(df, tf, t, WINDOWS[tf]) for tf, df in fr.items()}
+                             for sym, fr in (data.get("PEERS") or {}).items()} or None)
         # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
         # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
         setups = [s for s in generate(ctx, frames, active) if s.rejected_reason is None and s.status == "actionable"]
@@ -642,6 +644,29 @@ async def _run_symbol_offloaded(inst: Instrument, data: dict[str, pd.DataFrame],
         return await asyncio.to_thread(run_symbol, inst, data, cfg, progress)
 
 
+async def _peer_history(sym: str, conf: dict, cfg: BTConfig, loader, cache: dict) -> dict[str, dict]:
+    """H1 and D1 candles of the related markets MMXM continuation compares `sym` with. One that cannot be
+    loaded is left out: the strategy then has fewer signals, never invented ones."""
+    from ..instruments import get as get_inst
+    from .mmxm import peer_symbols
+    out = {}
+    for p in peer_symbols(conf, sym):
+        if p not in cache:
+            frames, simulated = {}, False
+            try:
+                for tf in ("H1", "D1"):
+                    frames[tf], _, sim = await loader(get_inst(p), tf, cfg.start - WARMUP[tf],
+                                                      cfg.end + timedelta(days=6))
+                    simulated = simulated or sim
+            except Exception as exc:
+                log.warning("related market %s unavailable for %s: %s", p, sym, exc)
+                frames = {}
+            cache[p] = {"frames": frames, "simulated": simulated}
+        if cache[p]["frames"]:
+            out[p] = cache[p]["frames"]
+    return out
+
+
 async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: bool = False,
               progress: Progress | None = None) -> dict:
     from ..data import history as hist
@@ -659,6 +684,7 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
             feeds = await reaction_mod.history(md, session_factory, cfg.start - WARMUP["H1"], cfg.end + timedelta(days=6))
         except Exception:
             log.exception("market reaction history failed")
+    peer_cache: dict[str, dict] = {}
     for i, sym in enumerate(cfg.symbols):
         inst = get_inst(sym)
         lo, hi = 0.98 * i / n, 0.98 * (i + 1) / n         # last 2% = report
@@ -678,6 +704,11 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         if feeds:
             data["REACTION"] = feeds
             info[sym]["reaction_feeds"] = sorted(feeds)
+        related = await _peer_history(sym, conf, cfg, loader, peer_cache)
+        if related:
+            data["PEERS"] = related
+            info[sym]["related_markets"] = sorted(related)
+            info[sym]["simulated"] = sim or any(peer_cache[p]["simulated"] for p in related)
         if sim_p:
             sim_p(0, force=True)
         if offload:

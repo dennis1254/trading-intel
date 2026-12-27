@@ -804,9 +804,11 @@ def list_strategies():
             builtin.append({"key": k, "enabled": strat.builtin_enabled(k, toggles), "params": cur["params"],
                             "default_params": strat.BASE_PARAMS[k]().model_dump(), "follow_exits": cur["follow_exits"],
                             "edited": cur["edited"], **v})
+    from ..engine.mmxm import PEERS
     from ..engine.setups import NSR_TABLE
     return {"builtin": builtin, "custom": custom, "engine": strat.ENGINE_RULES, "example": strat.EXAMPLE,
-            "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS), "nsr_table": NSR_TABLE}
+            "timeframes": list(strat.TIMEFRAMES), "sessions": list(strat.SESSIONS), "nsr_table": NSR_TABLE,
+            "mmxm_peers": PEERS}
 
 
 class StrategyIn(BaseModel):

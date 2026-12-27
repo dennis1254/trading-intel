@@ -128,13 +128,22 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     holiday: "Christmas / New Year weeks", loss_streak: "After losses in a row today (auto-trading)", loss_streak_n: "Losses in a row" },
 };
 
+const MMXM_LABEL: Record<string, string> = { preset: "Timeframes (setup → entry)", reversal_within_bars: "Reversal within the last (setup candles)",
+  require_sweep: "Reversal must sweep an older swing (off = an older gap also counts)",
+  reversal_cic: "Related-market signals needed at the reversal (0 = off)", continuation_cic: "Related-market signals needed at the gap (0 = off)",
+  allow_psp_alone: "Accept a PSP as the only signal at the gap (weakest kind)", min_expansion_atr: "Move away from the reversal at least (× setup ATR)",
+  max_pullback: "Deepest pullback (share of the move, 0.5 = half)", v_max_bars: "V-shape: turn within (entry candles of reaching the gap)",
+  displacement_atr: "V-shape: turn at least (× entry ATR off the low)", require_entry_gap: "V-shape: the turn must also leave a gap",
+  stop_at: "Stop beyond", stop_buffer_atr: "Stop buffer (× entry ATR)", targets: "Take-profits at", tp1_close: "Share closed at the first target",
+  min_rr: "Minimum R:R", min_range_atr: "Range at least this tall (× setup ATR)" };
+
 /** The settings form of a built-in strategy (used for a built-in itself and for copies of it). */
-export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
-  { base: string; params: Def; defaults?: Def; set: (p: Def) => void; nsrTable?: Record<string, Def> }) {
+export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeers }:
+  { base: string; params: Def; defaults?: Def; set: (p: Def) => void; nsrTable?: Record<string, Def>; mmxmPeers?: Record<string, string> }) {
   return (
     <div className="flex flex-wrap gap-4">
-                  {Object.keys(params).filter((k) => k !== "pair_table").map((k) => (
-                    <label key={k} className="flex flex-col gap-1">{PARAM_LABEL[base]?.[k] ?? k}
+                  {Object.keys(params).filter((k) => k !== "pair_table" && k !== "peers").map((k) => (
+                    <label key={k} className="flex flex-col gap-1">{(base === "mmxm_continuation" ? MMXM_LABEL[k] : PARAM_LABEL[base]?.[k]) ?? k}
                       {Array.isArray(params[k]) ? (
                         <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
                           <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
@@ -157,6 +166,15 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                         : k === "poi_tf" ? <Sel v={params[k]} opts={["M15", "H1", "H4", "D1"]}
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "entry_tf" ? <Sel v={params[k]} opts={["M15", "M5"]}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "stop_at" && base === "mmxm_continuation" ? <Sel v={params[k]} opts={["pullback", "reversal"]}
+                          labels={{ pullback: "the pullback low / high", reversal: "the reversal low / high (wider)" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "preset" && base === "mmxm_continuation" ? <Sel v={params[k]} opts={["scalp", "intraday", "swing"]}
+                          labels={{ scalp: "H1 → M15", intraday: "H4 → H1 (rare)", swing: "D1 → H4 (very rare)" }}
+                          on={(x) => set({ ...params, [k]: x })} />
+                        : k === "targets" && base === "mmxm_continuation" ? <Sel v={params[k]} opts={["both", "internal", "range"]}
+                          labels={{ both: "the recent high / low, then the range", internal: "the recent high / low only", range: "the opposite side of the range only" }}
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "stop_at" ? <Sel v={params[k]} opts={["tap", "poi"]}
                           labels={{ tap: "the tap extreme", poi: "the far side of the zone" }}
@@ -193,6 +211,7 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable }:
                     </label>
                   ))}
       {base === "news_shock_retest" && <PairTable rows={params.pair_table ?? {}} table={nsrTable ?? {}} set={(t) => set({ ...params, pair_table: t })} />}
+      {base === "mmxm_continuation" && <PeerTable rows={params.peers ?? {}} table={mmxmPeers ?? {}} set={(t) => set({ ...params, peers: t })} />}
     </div>
   );
 }
@@ -249,6 +268,39 @@ function PairTable({ rows, table, set }: { rows: Record<string, Def>; table: Rec
   );
 }
 
+/** MMXM continuation: which markets each instrument is compared with, with your edits on top. */
+function PeerTable({ rows, table, set }: { rows: Record<string, string>; table: Record<string, string>; set: (t: Record<string, string>) => void }) {
+  const [add, setAdd] = useState("");
+  const keys = Array.from(new Set([...Object.keys(table), ...Object.keys(rows)]));
+  const reset = (k: string) => { const n = { ...rows }; delete n[k]; set(n); };
+  return (
+    <div className="w-full space-y-1">
+      <div className="font-medium">Related markets</div>
+      <p className="text-xs text-zinc-500">Each instrument is compared with these markets (up to 3, separated by commas). Put a minus in front of one that moves the opposite way, e.g. -USDCHF for EURUSD. An instrument with none is not traded while the related-market signals are on.</p>
+      <div className="max-h-72 overflow-auto">
+        <table className="text-sm">
+          <thead className="sticky top-0 bg-zinc-950"><tr className="text-left text-zinc-500"><th>Instrument</th><th>Compared with</th><th></th></tr></thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k}>
+                <td className="pr-2">{k}{rows[k] !== undefined && <span className="ml-1 text-amber-400">edited</span>}</td>
+                <td><input className="w-56" aria-label={`Markets related to ${k}`} value={rows[k] ?? table[k] ?? ""}
+                  onChange={(e) => set({ ...rows, [k]: e.target.value.toUpperCase() })} /></td>
+                <td>{rows[k] !== undefined && <button type="button" className="secondary !px-2 !py-0.5" onClick={() => reset(k)}>{table[k] ? "Reset" : "Remove"}</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex items-center gap-2">
+        <input placeholder="Add an instrument, e.g. USDZAR" className="w-56" value={add} onChange={(e) => setAdd(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))} />
+        <button type="button" className="secondary" disabled={add.length < 2 || keys.includes(add)}
+          onClick={() => { set({ ...rows, [add]: "" }); setAdd(""); }}>Add</button>
+      </div>
+    </div>
+  );
+}
+
 /** Shared by built-ins and your own strategies. */
 export function FollowExits({ on, set }: { on: boolean; set: (x: boolean) => void }) {
   return (
@@ -280,8 +332,8 @@ function Offsets({ o, set }: { o: Def; set: (o: Def) => void }) {
   );
 }
 
-export function StrategyEditor({ initial, id, enabled = true, builtins = [], nsrTable, onDone }:
-  { initial: Def; id?: number; enabled?: boolean; builtins?: Def[]; nsrTable?: Record<string, Def>; onDone: () => void }) {
+export function StrategyEditor({ initial, id, enabled = true, builtins = [], nsrTable, mmxmPeers, onDone }:
+  { initial: Def; id?: number; enabled?: boolean; builtins?: Def[]; nsrTable?: Record<string, Def>; mmxmPeers?: Record<string, string>; onDone: () => void }) {
   const [d, setD] = useState<Def>(() => structuredClone(initial));
   const [mode, setMode] = useState<"form" | "json">("form");
   const [json, setJson] = useState("");
@@ -354,7 +406,7 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], nsr
                 <div className="font-medium">Based on the built-in: {b?.name ?? d.base}</div>
                 <p className="text-xs text-zinc-400">Entry, stop-loss and confirmation follow the built-in&apos;s rules with the settings below. Change them, add extra conditions, or use the pip offsets.</p>
 
-                <BaseParamsForm base={d.base} params={params} defaults={b?.default_params ?? b?.params} nsrTable={nsrTable}
+                <BaseParamsForm base={d.base} params={params} defaults={b?.default_params ?? b?.params} nsrTable={nsrTable} mmxmPeers={mmxmPeers}
                   set={u("base_params")} />
                 <div className="flex flex-wrap gap-4">
                   {b?.params && <button type="button" className="secondary self-end" onClick={() => u("base_params")(b.default_params ?? b.params)}>Reset to built-in</button>}

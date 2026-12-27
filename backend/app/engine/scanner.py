@@ -196,6 +196,24 @@ class Scanner:
         st.frames.update({"W1": w1.df, "MN1": mn1.df, "M15": m15.df, "M5": m5.df,
                           "H4": resample(st.frames["H1"], "H4", "H1"), "M30": resample(m15.df, "M30", "M15")})
 
+    async def _related_markets(self, active, shortlist: list[InstState], ok: dict[str, InstState]) -> dict | None:
+        """H1 and D1 candles of the markets MMXM continuation compares the shortlist with. Most were loaded by
+        this scan already; the rest are fetched. A market without data is left out (no signal from it)."""
+        from .mmxm import peer_symbols
+        conf = active.to_config()
+        need = {p for st in shortlist if st.status == "ok" for p in peer_symbols(conf, st.inst.symbol)}
+        out = {p: {"H1": ok[p].frames["H1"], "D1": ok[p].frames["D1"]} for p in need if p in ok}
+
+        async def fetch(p: str) -> None:
+            try:
+                h1, d1 = await asyncio.gather(self.md.candles(INSTRUMENTS[p], "H1", 600),
+                                              self.md.candles(INSTRUMENTS[p], "D1", 300))
+                out[p] = {"H1": h1.df, "D1": d1.df}
+            except (DataUnavailable, KeyError) as exc:
+                log.info("related market %s unavailable: %s", p, exc)
+        await asyncio.gather(*(fetch(p) for p in need - set(out)))
+        return out or None
+
     def _evaluate(self, st: InstState, report: dict, now: datetime, cfg: risk_mod.RiskConfig,
                   strategies=None) -> tuple[dict, list[Setup]]:
         inst = st.inst
@@ -216,7 +234,8 @@ class Scanner:
                       calendar=(self.calendar.risk_for(inst, now, before_min=72 * 60, after_min=120)
                                 if self.calendar.fetched_at else None),
                       cfg=cfg, simulated=st.simulated, news=news_ctx, rules=getattr(self, "_rules", None),
-                      reaction=getattr(self, "_reaction", None))
+                      reaction=getattr(self, "_reaction", None),
+                      peers=getattr(self, "_peers", None))
         setups = generate(ctx, st.frames, strategies)
         analysis = {"mtf": mtf.to_dict(), "levels": [lv.to_dict() for lv in lvls[:20]],
                     "indicators": mtf.indicators, "setups": [s.to_dict() for s in setups],
@@ -302,6 +321,7 @@ class Scanner:
                             key=lambda s: -s.row["pre_score"])[:fut_n]
         await asyncio.gather(*(self._stage2(st, now) for st in shortlist))
 
+        self._peers = await self._related_markets(active, shortlist, ok)
         all_setups: list[tuple[InstState, Setup]] = []
         analyses: dict[str, dict] = {}
         for st in shortlist:
