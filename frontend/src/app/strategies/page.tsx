@@ -5,6 +5,7 @@ import { useApi, useToken } from "@/lib/useApi";
 import { post, send } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { BaseParamsForm, FollowExits, StrategyEditor } from "@/components/StrategyEditor";
+import { confirmDialog } from "@/components/ConfirmDialog";
 import { BestSessions } from "@/components/BestSessions";
 
 function Rule({ label, children }: { label: string; children: React.ReactNode }) {
@@ -29,7 +30,7 @@ function BuiltinSettings({ b, nsrTable, onDone }: { b: any; nsrTable: any; onDon
       <div className="flex flex-wrap gap-2">
         <button type="button" className="primary" disabled={busy} onClick={() => run(() => send("PUT", `/api/strategies/builtin/${b.key}/settings`, { params, follow_exits: follow }))}>Save settings</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => { setParams(structuredClone(b.default_params)); setFollow(false); }}>Back to defaults (unsaved)</button>
-        {b.edited && <button type="button" className="secondary" disabled={busy} onClick={() => { if (confirm(`Reset ${b.name} to its default settings?`)) run(() => send("DELETE", `/api/strategies/builtin/${b.key}/settings`)); }}>Reset to defaults</button>}
+        {b.edited && <button type="button" className="secondary" disabled={busy} onClick={async () => { if (await confirmDialog({ title: `Reset ${b.name}?`, message: "Its settings go back to the defaults. Your changes are lost.", confirmLabel: "Reset to defaults", danger: true })) run(() => send("DELETE", `/api/strategies/builtin/${b.key}/settings`)); }}>Reset to defaults</button>}
         <button type="button" className="secondary" onClick={onDone}>Cancel</button>
       </div>
     </div>
@@ -102,7 +103,7 @@ export default function Strategies() {
                         <button className="secondary" onClick={() => act(() => send("PUT", `/api/strategies/custom/${c.id}/enabled`, { enabled: !c.enabled }))}>{c.enabled ? "Turn off" : "Turn on"}</button>
                         <button className="secondary" onClick={() => setEditing({ def: d, id: c.id, enabled: c.enabled })}>Edit</button>
                         <Link className="secondary rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800" href={`/backtests?custom=${c.id}`}>Backtest</Link>
-                        <button className="danger" onClick={() => { if (confirm(`Delete ${c.name}?`)) act(() => send("DELETE", `/api/strategies/custom/${c.id}`)); }}>Delete</button>
+                        <button className="danger" onClick={async () => { if (await confirmDialog({ title: `Delete ${c.name}?`, message: "This removes the strategy. This cannot be undone.", confirmLabel: "Delete", danger: true })) act(() => send("DELETE", `/api/strategies/custom/${c.id}`)); }}>Delete</button>
                       </span>
                     </div>
                     {d.description && <p className="mb-2 text-zinc-400">{d.description}</p>}
