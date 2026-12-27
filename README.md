@@ -32,6 +32,7 @@ a separate, explicit approval mechanism.
 | Sentiment: CFTC COT, crypto Fear & Greed, Binance funding/open interest | COT and Fear & Greed tested live. Binance futures refuses this server's location |
 | Historical candle store + backtester (same engine as live, completed candles only, costs, walk-forward) | Done, run on 6 months of live crypto data (see docs/BACKTEST_RESULTS.md) |
 | Next.js dashboard: overview, scanner, instrument, signals, news, performance (theoretical vs executed), backtests, settings | Done, checked in a browser against the live API |
+| Trade insights: why each trade won or lost, and changes that would have improved the results, with their effect on win rate and average R | Done, tested on a 6-month crypto backtest |
 | Executed-trade journal (manual entry, kept apart from theoretical results) | Done |
 | Email and push notifications, settings editing in the UI, Alembic migrations, Redis | Not started. Redis is not used yet |
 

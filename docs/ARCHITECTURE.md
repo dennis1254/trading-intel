@@ -151,6 +151,33 @@ TP1, a candle touching both stop and target counts as stopped, and a trade open 
 at the last price. This is theoretical signal performance and is reported separately from executed
 trades (`executed_trades` table).
 
+## Trade insights
+
+`engine/insights.py`, shown on the **Trade insights** page (`GET /api/insights`), on closed signals and on backtest
+trades. It uses recorded trades only: no AI key is needed, and it never changes a setting.
+
+**Why one trade won or lost** is read from its path. A stop-out that never reached +0.3R "went against the entry almost
+at once", one that was at +1R or more first "gave it back", and one that ended level before costs was lost to costs.
+Orders (auto-trades and the executed-trade journal) have no recorded price path, so they are explained by their exit
+reason, next to how the same signal did on its own. Weak and strong score components, the session, the market condition
+and the results of similar trades are listed beside it as conditions, not as proof of the cause.
+
+**Suggestions** replay each possible change over the trades: skipping a session, pair, strategy, strategy on one pair,
+weekday, market condition, stretched entry or weak score component, raising the minimum score, or taking the whole
+trade off at +0.5R, +1R, +1.5R or TP1. Rules:
+
+- At least 30 closed trades, and at least 10 removed and 10 kept.
+- The removed trades must have lost money overall and done worse than the rest in both halves of the history. A group
+  that wins less often but still makes money is never suggested.
+- The gap must be larger than chance (p ≤ 0.05). "Strong evidence" also passes after allowing for the number of changes
+  checked (Benjamini-Hochberg, 5%). Anything else is "Early sign, backtest first".
+- With 60 trades or more, the skip rules are chosen again from the first 60% and applied to the later 40%.
+- Changes that raise the win rate but lower average R are listed separately, as ones to avoid.
+
+Limits: when one candle touches both the stop and a nearer target, their order is unknown, so nearer-target
+estimates lean slightly optimistic. Skipping a trade could also have freed room for another one, which is not modelled.
+Backtest trades still open when the data ended are left out.
+
 ## AI's role
 
 Claude receives the computed facts for a published setup and writes a 2-4 sentence rationale,

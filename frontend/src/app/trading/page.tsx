@@ -9,7 +9,7 @@ import TradeHistory from "@/components/TradeHistory";
 type S = Record<string, any>;
 
 const FIELDS: { k: string; label: string; help: string; step?: string; opts?: string[] }[] = [
-  { k: "min_score", label: "Minimum score", help: "Only signals scoring at least this are executed.", step: "1" },
+  { k: "min_score", label: "Minimum score", help: "Only signals scoring at least this are executed. Strategies with their own score below use that instead.", step: "1" },
   { k: "risk_pct", label: "Risk per trade (%)", help: "Lot size is worked out from this and the stop-loss (max 20).", step: "0.1" },
   { k: "max_trades_per_day", label: "Trades per day", help: "New orders stop after this many (day in WAT).", step: "1" },
   { k: "max_open_trades", label: "Open trades at once", help: "Including unfilled limit orders.", step: "1" },
@@ -135,6 +135,39 @@ function StrategyPicker({ d, setD, opts, cats }: { d: S; setD: (d: S) => void; o
   );
 }
 
+// Minimum score per strategy: blank = the general minimum score.
+function StrategyScores({ d, setD, opts, publish }: { d: S; setD: (d: S) => void; opts: StratOpt[]; publish?: { default: number; crypto: number } }) {
+  const scores: Record<string, number> = d.strategy_min_scores ?? {};
+  const set = (key: string, v: string) => {
+    const next = { ...scores };
+    if (v === "") delete next[key]; else next[key] = Number(v);
+    setD({ ...d, strategy_min_scores: next });
+  };
+  const known = new Set(opts.map((o) => o.key));
+  const gone = Object.keys(scores).filter((k) => !known.has(k));
+  const low = publish && Object.values(scores).some((v) => v < publish.default);
+  return (
+    <div className="space-y-2">
+      <div className="font-medium">Minimum score per strategy <span className="font-normal text-zinc-500">(blank = the general minimum score, {d.min_score})</span></div>
+      <div className="grid gap-x-6 gap-y-2 rounded border border-zinc-800 p-3 md:grid-cols-2 xl:grid-cols-3">
+        {opts.map((o) => (
+          <label key={o.key} className={`flex items-center justify-between gap-3 text-xs ${o.enabled ? "" : "text-zinc-500"}`}
+            title={o.enabled ? "" : "Switched off on the Strategies page, so it publishes no signals to trade"}>
+            <span>{o.name}{!o.enabled && " (off)"}</span>
+            <input type="number" min={0} max={100} step="1" className="w-20 shrink-0" placeholder={String(d.min_score)}
+              value={scores[o.key] ?? ""} onChange={(e) => set(o.key, e.target.value)} />
+          </label>
+        ))}
+        {gone.map((k) => (
+          <div key={k} className="flex items-center justify-between gap-3 text-xs text-amber-300">{k} no longer exists.
+            <button className="secondary !px-2 !py-0.5 text-xs" onClick={() => set(k, "")}>Remove</button></div>
+        ))}
+      </div>
+      {publish && <p className={`text-xs ${low ? "text-amber-300" : "text-zinc-500"}`}>Signals are only published from a score of {publish.default} ({publish.crypto} for crypto), so a lower score here does not add trades.</p>}
+    </div>
+  );
+}
+
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 type Win = { start: string; end: string; days: number[]; label: string };
 type Period = { start: string; end: string; label: string };
@@ -229,7 +262,7 @@ function TradingHours({ d, setD, hours }: { d: S; setD: (d: S) => void; hours: a
   );
 }
 
-function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cats: Record<string, string[]>; strategies: StratOpt[]; hours: any; onSaved: () => void; disabled: boolean }) {
+function Settings({ s, cats, strategies, publish, hours, onSaved, disabled }: { s: S; cats: Record<string, string[]>; strategies: StratOpt[]; publish?: { default: number; crypto: number }; hours: any; onSaved: () => void; disabled: boolean }) {
   const [d, setD] = useState<S>(s);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
@@ -258,6 +291,7 @@ function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cat
       </div>
       <PairPicker d={d} setD={setD} cats={cats} />
       <StrategyPicker d={d} setD={setD} opts={strategies} cats={cats} />
+      <StrategyScores d={d} setD={setD} opts={strategies} publish={publish} />
       <TradingHours d={d} setD={setD} hours={hours} />
       {err && <Banner tone="red">{err}</Banner>}
       <div className="flex items-center gap-3">
@@ -350,7 +384,7 @@ export default function Trading() {
             )}
           </Card>
 
-          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} strategies={data.strategy_options ?? []} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
+          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} strategies={data.strategy_options ?? []} publish={data.publish_min_score} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
 
           <TradeHistory />
 

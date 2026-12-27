@@ -3,7 +3,8 @@
 Off by default. Safeguards, in order of evaluation for a new signal:
   1. Execution switched on in Settings, and the kill switch not engaged.
   2. Only real, published, confirmed signals: the setup's entry confirmation has printed (a setup
-     still "pending confirmation" is never traded), no simulated data, score >= min_score, not yet filled,
+     still "pending confirmation" is never traded), no simulated data, score >= the strategy's own minimum
+     (strategy_min_scores) or else min_score, not yet filled,
      created within the last `max_signal_age_min` minutes, never executed before.
   3. Demo accounts only, unless live trading has been armed (typed confirmation). The bridge
      separately refuses real-money accounts unless MT5_ALLOW_LIVE=yes is set on the bridge PC.
@@ -27,6 +28,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, time, timedelta, timezone
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -37,7 +39,7 @@ from sqlalchemy import select
 from .analysis import structure
 from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
 from .engine.setups import stretched_against
-from .engine.strategies import strategy_key
+from .engine.strategies import strategy_key, strategy_label
 from .instruments import INSTRUMENTS, Category
 
 log = logging.getLogger(__name__)
@@ -153,6 +155,9 @@ class ExecSettings(BaseModel):
     # Per-pair choice that replaces the one above for that pair, e.g. {"XAUUSD": ["apa", "custom:Gold scalp"]}.
     # An empty list means no strategy is auto-traded on that pair.
     pair_strategies: dict[str, list[str]] = Field(default_factory=dict)
+    # Minimum score per strategy, replacing min_score for its signals, e.g. {"apa": 85, "custom:Gold scalp": 78}.
+    # A strategy that is not listed uses min_score.
+    strategy_min_scores: dict[str, Annotated[float, Field(ge=0, le=100)]] = Field(default_factory=dict)
     # When to trade. session_filter on = only inside a ticked market session or one of trade_windows.
     # Blackouts (weekly windows and one-off periods) always block new orders, filter on or off.
     session_filter: bool = False
@@ -177,6 +182,7 @@ class ExecSettings(BaseModel):
             if sym in CORE_SYMBOLS:
                 pairs[sym] = _strategy_keys(keys)
         self.pair_strategies = dict(sorted(pairs.items()))
+        self.strategy_min_scores = {k: self.strategy_min_scores[k] for k in _strategy_keys(self.strategy_min_scores)}
 
     @field_validator("sessions")
     @classmethod
@@ -213,9 +219,12 @@ class ExecSettings(BaseModel):
         inst = INSTRUMENTS.get(symbol)
         return self.commodities or inst is None or inst.category != Category.COMMODITY
 
+    def min_score_for(self, key: str | None) -> float:
+        """The score a signal from strategy `key` needs: the strategy's own minimum if set, else min_score."""
+        return self.strategy_min_scores.get(key, self.min_score)
+
     def strategy_block(self, symbol: str, key: str | None) -> str | None:
         """Why a signal from strategy `key` on `symbol` may not be auto-traded, or None when it may."""
-        from .engine.strategies import strategy_label
         symbol = symbol.upper()
         if symbol in self.pair_strategies:
             allowed, where = self.pair_strategies[symbol], f"your strategy choice for {symbol}"
@@ -424,8 +433,10 @@ class Executor:
         fresh = "triggered" if data["order_type"] == "market" else "pending"
         if data["status"] != fresh:
             return skip(f"signal is {data['status']}, not {fresh}", symbol=sym)
-        if data["score"] < cfg.min_score:
-            return skip(f"score {data['score']} below the execution minimum {cfg.min_score}", symbol=sym)
+        need = cfg.min_score_for(data["strategy"])
+        if data["score"] < need:
+            whose = f" for {strategy_label(data['strategy'])}" if data["strategy"] in cfg.strategy_min_scores else ""
+            return skip(f"score {data['score']} below the execution minimum {need:g}{whose}", symbol=sym)
         if cfg.skip_stretched:
             if data["rsi_state"] is None:
                 return skip("H1 RSI is unknown for this signal, and auto-trading skips overbought buys and "
@@ -785,12 +796,13 @@ class Executor:
                    "live (real-money) execution armed" if arm else "live execution disarmed")
 
     def rename_strategy(self, old: str, new: str) -> None:
-        """A custom strategy was renamed: carry it over in the auto-trading strategy choice."""
+        """A custom strategy was renamed: carry it over in the auto-trading strategy choice and minimum scores."""
         cfg = self.settings()
         sub = lambda keys: [new if k == old else k for k in keys]   # noqa: E731
         changes = {"strategies": sub(cfg.strategies),
-                   "pair_strategies": {p: sub(ks) for p, ks in cfg.pair_strategies.items()}}
-        if changes["strategies"] != cfg.strategies or changes["pair_strategies"] != cfg.pair_strategies:
+                   "pair_strategies": {p: sub(ks) for p, ks in cfg.pair_strategies.items()},
+                   "strategy_min_scores": {new if k == old else k: v for k, v in cfg.strategy_min_scores.items()}}
+        if any(v != getattr(cfg, k) for k, v in changes.items()):
             self.update_settings(changes)
 
     def update_settings(self, changes: dict) -> ExecSettings:

@@ -17,6 +17,7 @@ import logging
 from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
+from ..engine import insights
 from ..engine import risk as risk_mod
 from ..engine import sessions
 from ..engine import strategies as strat
@@ -226,7 +227,12 @@ def signal_detail(signal_id: int):
         s = db.get(Signal, signal_id)
         if not s:
             raise HTTPException(404)
-        return {"id": s.id, "status": s.status, "payload": s.payload, "outcome_r": s.outcome_r,
+        done = insights.from_signal(s)
+        why = None
+        if done:
+            rows = db.scalars(select(Signal).where(Signal.simulated.is_(s.simulated), Signal.outcome_r.is_not(None))).all()
+            why = insights.explain(done, peers=[insights.from_signal(x) for x in rows])
+        return {"id": s.id, "status": s.status, "payload": s.payload, "outcome_r": s.outcome_r, "why": why,
                 "outcome_pnl": s.outcome_pnl, "outcome_reason": s.outcome_reason, "mfe": s.mfe, "mae": s.mae,
                 "events": [{"at": e.at, "kind": e.kind, "price": e.price, "note": e.note} for e in s.events]}
 
@@ -523,6 +529,7 @@ async def exec_status():
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
             "symbol_options": _exec_symbol_options(), "strategy_options": _exec_strategy_options(),
+            "publish_min_score": {"default": rt.settings.publish_min_score, "crypto": rt.settings.publish_min_score_crypto},
             "trading_hours": _exec_trading_hours(cfg, ex)}
 
 
@@ -648,6 +655,63 @@ def exec_history(strategy: str | None = None, symbol: str | None = None, categor
             "by_strategy_symbol": _group_stats(match, lambda t: f"{t['strategy']} · {t['symbol']}"),
             "total": len(match), "trades": match[:limit],
             "note": "Profit is in your MT5 account currency and includes the broker's costs. R = profit / money risked."}
+
+
+INSIGHT_NOTES = {
+    "signals": "Theoretical results of published signals, before spread and commission.",
+    "auto": "Orders auto-trading placed in MT5. R is profit divided by the money risked, after the broker's costs.",
+    "executed": "Trades in your executed-trade journal. R comes from entry, stop and exit prices, before costs.",
+    "backtest": "Published setups of this backtest, after estimated costs. Trades still open when the data ended are left out.",
+}
+
+
+@app.get("/api/insights")
+def trade_insights(source: str = Query("signals", pattern="^(signals|auto|executed|backtest)$"), run_id: int | None = None,
+                   strategy: str | None = None, symbol: str | None = None, category: str | None = None,
+                   account: str | None = None, days: int = Query(0, ge=0, le=3650),
+                   limit: int = Query(200, ge=1, le=1000)):
+    """Why the matching trades won or lost, and which changes would have improved them (engine/insights.py)."""
+    from ..db.models import AutoTrade
+    with rt.sf() as db:
+        if source == "signals":
+            every = [insights.from_signal(s) for s in db.scalars(
+                select(Signal).where(Signal.simulated.is_(False), Signal.outcome_r.is_not(None)))]
+        elif source == "backtest":
+            run = db.get(BacktestRun, run_id) if run_id is not None else None
+            if run is None:
+                raise HTTPException(404, "Backtest not found")
+            if run.status != "ok":
+                raise HTTPException(409, "This backtest has no finished report to analyse.")
+            every = [insights.from_backtest(t) for t in run.trades or [] if t.get("published")]
+        elif source == "auto":
+            q = (select(AutoTrade, Signal).outerjoin(Signal, AutoTrade.signal_id == Signal.id)
+                 .where(AutoTrade.status == "closed"))
+            if account:
+                q = q.where(AutoTrade.account == account)
+            every = [insights.from_order(t, s, _trade_r(_trade_out(t)), source="auto", reason=t.close_reason,
+                                         opened=t.opened_at or t.created_at) for t, s in db.execute(q)]
+        else:
+            q = select(ExecutedTrade, Signal).outerjoin(Signal, ExecutedTrade.signal_id == Signal.id)
+            every = [insights.from_order(t, s, _exec_r(t), source="executed", reason=None, opened=t.opened_at)
+                     for t, s in db.execute(q)]
+    every = [t for t in every if t]
+    keep = _perf_filter(strategy, symbol, days, category)
+    match = [t for t in every if keep(t | {"when": t["opened"]})]
+    return {"source": source, "run_id": run_id, "note": INSIGHT_NOTES[source], "options": _options(every),
+            "min_trades": insights.MIN_TRADES, **insights.report(match, limit)}
+
+
+@app.get("/api/backtests/{run_id}/explain")
+def explain_backtest_trade(run_id: int, symbol: str, time: str):
+    """Why one filled backtest trade won or lost, compared with the run's other filled trades."""
+    with rt.sf() as db:
+        run = db.get(BacktestRun, run_id)
+        rows = list(run.trades or []) if run else []
+    trades = [t for t in (insights.from_backtest(x) for x in rows) if t]
+    one = next((t for t in trades if t["id"] == f"{symbol}|{time}"), None)
+    if one is None:
+        raise HTTPException(404, "No finished trade with this time in this backtest.")
+    return insights.explain(one, peers=trades)
 
 
 def _exec_symbol_options() -> dict[str, list[str]]:

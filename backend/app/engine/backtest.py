@@ -37,7 +37,7 @@ from ..instruments import Category, Instrument
 from . import sessions
 from .monitor import step as monitor_step
 from .risk import RiskConfig
-from .setups import Context, classify, generate
+from .setups import Context, classify, generate, market_condition
 
 # Typical retail costs (round-trip spread in pips, slippage per side in pips, commission per lot
 # round trip in USD). Conservative defaults; override per run.
@@ -356,9 +356,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         s = setups[0]
         if s.score < cfg.record_min_score:
             continue
-        adx = mtf.indicators.get("H1", {}).get("adx") or 0
-        atr_ratio = mtf.indicators.get("H1", {}).get("atr_ratio") or 1
-        cond = ("high volatility" if atr_ratio > 1.8 else "trending" if adx >= 25 else "ranging")
+        cond = market_condition(mtf.indicators)
         tr = BTTrade(inst.symbol, t.isoformat(), s.direction, s.setup_type, s.entry_timeframe, s.session, s.score,
                      classify(s.score), s.score_breakdown, cond, s.entry, s.stop, s.targets, s.rr)
         tr.cost_r = round(_cost_r(inst, s.entry, s.stop, cfg), 3)
