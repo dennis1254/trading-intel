@@ -41,8 +41,15 @@ from .setups import Context, classify, generate
 # round trip in USD). Conservative defaults; override per run.
 DEFAULT_COSTS = {
     Category.MAJOR: (1.2, 0.2, 7.0), Category.MINOR: (2.5, 0.3, 7.0), Category.EXOTIC: (40.0, 5.0, 7.0),
-    Category.METAL: (3.0, 0.5, 0.0), Category.INDEX: (2.0, 0.5, 0.0), Category.CRYPTO: (0.0, 0.0, 0.0),
+    Category.METAL: (3.0, 0.5, 0.0), Category.INDEX: (2.0, 0.5, 0.0),
+    Category.COMMODITY: (4.0, 1.0, 0.0), Category.CRYPTO: (0.0, 0.0, 0.0),
     Category.BINANCE_FUTURES: (0.0, 0.0, 0.0), Category.GATE_FUTURES: (0.0, 0.0, 0.0),
+}
+# Commodities whose spread is far from their category's figure, in their own pips (estimates, on the wide side).
+SYMBOL_COSTS = {
+    "XNGUSD": (8.0, 2.0, 0.0), "XPTUSD": (30.0, 5.0, 0.0), "XPDUSD": (60.0, 10.0, 0.0),
+    "XCUUSD": (15.0, 3.0, 0.0), "XALUSD": (6.0, 1.0, 0.0), "XNIUSD": (40.0, 5.0, 0.0),
+    "XPBUSD": (6.0, 1.0, 0.0), "XZNUSD": (8.0, 1.0, 0.0),
 }
 CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis points of price
 
@@ -127,13 +134,18 @@ def _closed_before(df: pd.DataFrame, tf: str, t: pd.Timestamp, n: int) -> pd.Dat
     return df.loc[:cutoff].tail(n)
 
 
+def _costs(inst: Instrument, cfg: BTConfig) -> tuple[float, float, float]:
+    """(spread, slippage per side, commission): your override, else the symbol's default, else its category's."""
+    return cfg.cost_overrides.get(inst.symbol) or SYMBOL_COSTS.get(inst.symbol) or DEFAULT_COSTS[inst.category]
+
+
 def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float:
     risk = abs(entry - stop)
     if risk <= 0:
         return math.inf
     if inst.is_crypto and inst.symbol not in cfg.cost_overrides:
         return (entry * CRYPTO_COST_BPS / 10_000) / risk
-    spread, slip, comm = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])
+    spread, slip, comm = _costs(inst, cfg)
     price_cost = (spread + 2 * slip) * inst.pip_size
     # commission per lot in USD vs USD risk per lot
     rate = 1.0 if inst.quote == "USD" else (1.0 / entry if inst.base == "USD" else 1.0)
@@ -283,7 +295,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((frames["D1"]["high"] - frames["D1"]["low"]).mean())
         lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
         price = float(frames["M15"]["close"].iloc[-1])
-        spread_pips = cfg.cost_overrides.get(inst.symbol, DEFAULT_COSTS[inst.category])[0]
+        spread_pips = _costs(inst, cfg)[0]
         spread = (price * CRYPTO_COST_BPS / 20_000) if inst.is_crypto else spread_pips * inst.pip_size
         ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
                       session_label=sessions.session_label(t.to_pydatetime()),

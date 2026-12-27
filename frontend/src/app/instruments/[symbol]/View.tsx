@@ -27,7 +27,9 @@ export function InstrumentView({ symbol }: { symbol: string }) {
       {row.simulated && <Banner>Last analysis used SIMULATED development data.</Banner>}
       {data && !data.snapshot && <Banner>No scan has analysed this instrument yet.</Banner>}
 
-      <Card title="Chart (TradingView)"><TradingViewChart symbol={data?.tradingview_symbol ?? symbol} /></Card>
+      <Card title="Chart (TradingView)">{data && data.tradingview_symbol === null
+        ? <p className="text-sm text-zinc-500">No matching TradingView chart is set up for {symbol}. The analysis below uses your broker&apos;s own candles.</p>
+        : <TradingViewChart symbol={data?.tradingview_symbol ?? symbol} />}</Card>
 
       {a.mtf ? (
         <Card title="Multi-timeframe analysis">

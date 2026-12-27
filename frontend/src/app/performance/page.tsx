@@ -69,7 +69,7 @@ export default function Performance() {
   const ex = useApi<any>(`/api/journal/executed?${qs}`);
   const options = useMemo(() => {
     const u = (k: string) => Array.from(new Set([...(th.data?.options?.[k] ?? []), ...(ex.data?.options?.[k] ?? [])])).sort();
-    const order = ["major", "minor", "exotic", "metal", "index", "crypto", "binance_futures", "gate_futures", "other"];
+    const order = ["major", "minor", "exotic", "metal", "commodity", "index", "crypto", "binance_futures", "gate_futures", "other"];
     const categories = u("categories").sort((a, b) => (order.indexOf(a) + 99 * +(order.indexOf(a) < 0)) - (order.indexOf(b) + 99 * +(order.indexOf(b) < 0)));
     return { strategies: u("strategies"), symbols: u("symbols"), categories,
              symbol_category: { ...(th.data?.options?.symbol_category ?? {}), ...(ex.data?.options?.symbol_category ?? {}) } };

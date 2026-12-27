@@ -44,6 +44,8 @@ def _psych_step(inst: Instrument, price: float) -> float:
     if inst.category == Category.METAL:
         return 50.0 if price > 500 else 1.0 if price > 10 else 0.5
     mag = 10 ** math.floor(math.log10(price))
+    if inst.category == Category.COMMODITY:     # e.g. oil at 65: 5, gas at 3.5: 0.5, platinum at 1600: 100, copper at 12000: 1000
+        return mag / 10 if price / mag < 3 else mag / 2
     return mag / 2 if price / mag < 3 else mag
 
 

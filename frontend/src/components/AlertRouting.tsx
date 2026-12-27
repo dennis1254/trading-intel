@@ -5,7 +5,7 @@ import { send } from "@/lib/api";
 import { Card } from "./ui";
 
 type Rule = { name: string; symbols: string[]; categories?: string[]; strategies: string[]; sessions: string[]; min_score: number };
-const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto (spot)", binance_futures: "Binance futures", gate_futures: "Gate.io futures" };
+const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", commodity: "Commodities", index: "Indices", crypto: "Crypto (spot)", binance_futures: "Binance futures", gate_futures: "Gate.io futures" };
 const BIG = 40;   // groups larger than this get a search box instead of one checkbox per coin
 const EMPTY: Rule = { name: "", symbols: [], categories: [], strategies: [], sessions: [], min_score: 75 };
 

@@ -21,7 +21,7 @@ export default function Signals() {
     <Card title={`Signal history · ${rows.length}`}>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
         <input placeholder="Symbol" value={f.symbol} onChange={set("symbol")} className="w-28" />
-        <select value={f.category} onChange={set("category")}>{["", "major", "minor", "exotic", "metal", "index", "crypto"].map((c) => <option key={c} value={c}>{c || "All categories"}</option>)}</select>
+        <select value={f.category} onChange={set("category")}>{["", "major", "minor", "exotic", "metal", "commodity", "index", "crypto"].map((c) => <option key={c} value={c}>{c || "All categories"}</option>)}</select>
         <select value={f.direction} onChange={set("direction")}><option value="">Both directions</option><option>BUY</option><option>SELL</option></select>
         <select value={f.status} onChange={set("status")}>{["", "pending", "triggered", "tp1", "tp2", "tp3", "stopped", "closed", "expired", "invalidated"].map((c) => <option key={c} value={c}>{c || "Any status"}</option>)}</select>
         <select value={f.session} onChange={set("session")}>{["", "Asian", "London", "New York", "Off"].map((c) => <option key={c} value={c}>{c || "Any session"}</option>)}</select>

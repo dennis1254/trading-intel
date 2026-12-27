@@ -20,7 +20,7 @@ pytest -q
 | Monitor/journal | Full TP1-TP3 win (3R), break-even after TP1, stop-first on ambiguous candles, missed entry invalidated, expiry |
 | Pipeline | Scan idempotency per hour slot, simulated data labelled and never notified, "no valid setup" message |
 | Notifications | Duplicate suppression, message format (prices, R:R, score) |
-| Registry | 7 majors, 21 crosses, 16 exotics, 5 metals, 6 indices, 5 crypto |
+| Registry | 7 majors, 21 crosses, 16 exotics, 5 metals, 10 commodities, 6 indices, 5 crypto |
 | Backtesting | No look-ahead (only candles closed before t), cost in R for EURUSD and crypto, walk-forward fold selection, metrics, end-to-end simulated run |
 | News | RSS/Atom parsing, XML entity-expansion rejected, BoE hike reads GBP bullish, admin items give no bias, rumour flagged unconfirmed, oil not used for CAD tone, priced-in detection |
 | Journal | Executed-trade R multiple |

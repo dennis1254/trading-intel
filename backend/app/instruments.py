@@ -15,6 +15,7 @@ class Category(str, Enum):
     MINOR = "minor"
     EXOTIC = "exotic"
     METAL = "metal"
+    COMMODITY = "commodity"     # energies, platinum group and base metals (gold and silver stay in METAL)
     INDEX = "index"
     CRYPTO = "crypto"
     # Exchange perpetual futures (USDT-margined), discovered at runtime from the exchanges' public APIs.
@@ -99,6 +100,21 @@ _REGISTRY += [
                {"oanda": "XAU_JPY"}),
     Instrument("XAGJPY", Category.METAL, "XAG", "JPY", 1.0, 5_000, 15.0,
                {"oanda": "XAG_JPY"}),
+    # Commodities, as offered by Exness on MT5. Contract sizes are Exness's published ones: 1,000 barrels,
+    # 10,000 MMBtu, 100 troy oz and 1 tonne. Pips are display units (like gold's 0.1), not the broker's smallest
+    # step, and max_spread_pips are starting estimates. Copper is priced per tonne here; OANDA and Twelve Data
+    # quote it per pound, so they are deliberately not mapped for it.
+    Instrument("USOIL", Category.COMMODITY, "USOIL", "USD", 0.01, 1_000, 12.0,
+               {"oanda": "WTICO_USD", "twelvedata": "WTI/USD"}),
+    Instrument("UKOIL", Category.COMMODITY, "UKOIL", "USD", 0.01, 1_000, 12.0, {"oanda": "BCO_USD"}),
+    Instrument("XNGUSD", Category.COMMODITY, "XNG", "USD", 0.001, 10_000, 30.0, {"oanda": "NATGAS_USD"}),
+    Instrument("XPTUSD", Category.COMMODITY, "XPT", "USD", 0.1, 100, 80.0, {"oanda": "XPT_USD"}),
+    Instrument("XPDUSD", Category.COMMODITY, "XPD", "USD", 0.1, 100, 150.0, {"oanda": "XPD_USD"}),
+    Instrument("XCUUSD", Category.COMMODITY, "XCU", "USD", 1.0, 1, 50.0),
+    Instrument("XALUSD", Category.COMMODITY, "XAL", "USD", 1.0, 1, 20.0),
+    Instrument("XNIUSD", Category.COMMODITY, "XNI", "USD", 1.0, 1, 100.0),
+    Instrument("XPBUSD", Category.COMMODITY, "XPB", "USD", 1.0, 1, 20.0),
+    Instrument("XZNUSD", Category.COMMODITY, "XZN", "USD", 1.0, 1, 25.0),
     # Index CFDs: 1 lot = 1 x index point value in quote currency (broker dependent).
     Instrument("NAS100", Category.INDEX, "NAS100", "USD", 1.0, 1, 4.0, {"oanda": "NAS100_USD"}),
     Instrument("US30", Category.INDEX, "US30", "USD", 1.0, 1, 6.0, {"oanda": "US30_USD"}),
@@ -119,8 +135,11 @@ _REGISTRY += [
                {"binance": "BNBUSDT", "twelvedata": "BNB/USD"}, trades_24_7=True),
 ]
 
+# Base metals follow the London Metal Exchange's electronic hours (see engine/sessions.py).
+BASE_METALS = frozenset({"XCUUSD", "XALUSD", "XNIUSD", "XPBUSD", "XZNUSD"})
+
 INSTRUMENTS: dict[str, Instrument] = {i.symbol: i for i in _REGISTRY}
-# The fixed list above (forex, metals, indices, spot crypto). Exchange futures are added to INSTRUMENTS at
+# The fixed list above (forex, metals, commodities, indices, spot crypto). Exchange futures are added to INSTRUMENTS at
 # runtime by app.data.futures and are never part of this list.
 CORE_SYMBOLS: tuple[str, ...] = tuple(i.symbol for i in _REGISTRY)
 

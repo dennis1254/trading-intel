@@ -5,7 +5,7 @@ import { useApi } from "@/lib/useApi";
 import { dirClass, fmt } from "@/lib/api";
 import { Card, Pill, State, Table } from "@/components/ui";
 
-const CATS = ["", "major", "minor", "exotic", "metal", "index", "crypto", "binance_futures", "gate_futures"];
+const CATS = ["", "major", "minor", "exotic", "metal", "commodity", "index", "crypto", "binance_futures", "gate_futures"];
 const CAT_LABEL: Record<string, string> = { "": "All categories", crypto: "crypto (spot)", binance_futures: "Binance futures", gate_futures: "Gate.io futures" };
 
 export default function Scanner() {

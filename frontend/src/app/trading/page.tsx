@@ -21,7 +21,7 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "max_entry_drift_r", label: "Max entry drift (R)", help: "Market orders are skipped if price has run this far past the entry.", step: "0.05" },
 ];
 
-const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", index: "Indices", crypto: "Crypto" };
+const CAT_LABEL: Record<string, string> = { major: "Majors", minor: "Minors (crosses)", exotic: "Exotics", metal: "Metals", commodity: "Commodities", index: "Indices", crypto: "Crypto" };
 
 function flip(list: string[], vs: string[], on: boolean) {
   return on ? Array.from(new Set([...list, ...vs])) : list.filter((x) => !vs.includes(x));
@@ -37,6 +37,9 @@ function PairPicker({ d, setD, cats }: { d: S; setD: (d: S) => void; cats: Recor
         <label className="flex items-center gap-2"><input type="radio" checked={!!d.all_symbols} onChange={() => setD({ ...d, all_symbols: true })} />Trade every pair</label>
         <label className="flex items-center gap-2"><input type="radio" checked={!d.all_symbols} onChange={() => setD({ ...d, all_symbols: false })} />Trade only the pairs ticked below</label>
       </div>
+      {d.all_symbols && (
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!d.commodities} onChange={(e) => setD({ ...d, commodities: e.target.checked })} />Include commodities (oil, gas, platinum, palladium, base metals)</label>
+      )}
       {!d.all_symbols && (
         <div className="rounded border border-zinc-800 p-3">
           <div className="font-medium">Pairs <span className="font-normal text-zinc-500">({chosen.length ? `${chosen.length} chosen` : "none ticked = nothing is auto-traded"})</span></div>
