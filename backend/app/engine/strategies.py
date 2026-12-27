@@ -388,12 +388,48 @@ BUILTIN = {
                     "not on single trades. Risk 1-2% per trade; auto-trading halves the size after 2 losses in a row "
                     "in a day (option: stop for the day).",
     },
+    "mmxm_continuation": {
+        "name": "MMXM continuation",
+        "timeframe": "H1 setup, M15 entry (H4/H1 or D1/H4 in Settings)",
+        "summary": "Market maker model continuation: after a confirmed reversal at a key level, buy the first pullback "
+                   "into the gap it left (sell the rally) when a related market disagrees there and the lower "
+                   "timeframe turns sharply. Aims for the opposite side of the range.",
+        "requires": [
+            "Reversal (setup timeframe, last 20 candles): a candle sweeps the previous candle's low and closes back "
+            "above it (mirror for sells), at a key level: an older swing low it swept, or an older fair value gap it "
+            "traded into. The low has held since.",
+            "Related markets at the reversal: at least 2 cracks in correlation. SMT: one market makes a new low and "
+            "the other does not (counted at the swept low and on the reversal candle). PSP: the two markets close "
+            "the candle in opposite directions.",
+            "Expansion: price moves at least 1x ATR away and leaves a fair value gap.",
+            "Pullback: the first return into that gap, no close through it, retracing no more than half of the move.",
+            "Related markets at the gap: at least 1 crack in correlation (SMT fill, SMT inside the gap, or PSP), on "
+            "closed candles.",
+            "V-shaped turn (entry timeframe): within 8 candles of reaching the gap, a close back above the open of the "
+            "last run of down candles, at least 1x ATR off the low. A slower turn counts as consolidation: no trade.",
+            "The opposite side of the range (the latest swing high at least 3x ATR above the reversal low) has not "
+            "been reached yet.",
+            "Related markets are listed per instrument in Settings, for example EURUSD with GBPUSD, XAUUSD with "
+            "XAGUSD, NAS100 with SPX500 and US30, BTCUSD with ETHUSD. No related market or no data for it: no trade.",
+        ],
+        "entry": "The close of the turning candle: at market if price is at or better, otherwise a limit back at it.",
+        "stop": "Beyond the pullback's low (high for sells) plus a buffer (10% of entry-timeframe ATR, at least 2x "
+                "spread). Option: beyond the reversal low.",
+        "targets": "50% at the recent high made before the pullback, the rest at the opposite side of the range. If "
+                   "the first target is under this strategy's minimum R:R (1:1.5), the whole position goes for the range.",
+        "confirmation": "Already confirmed by the closed turning candle (status actionable).",
+        "invalidation": "Price beyond the pullback's low (high for sells).",
+        "expiry": "2 hours (4 hours for H4/H1, 8 hours for D1/H4).",
+        "evidence": "Rules from 'Advanced MMXM Logic: Continuations' (Afyz, YouTube). The video gives no win rate and no "
+                    "numbers for the stop, minimum R:R or a V-shape: those defaults were chosen here. Judge it on its "
+                    "own backtest (docs/BACKTEST_RESULTS.md).",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                      "mtf_alignment", "mtf_pullback_breakdown"}
+                      "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown"}
+               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -807,15 +843,59 @@ class PullbackBreakdownParams(BaseModel):
         return self
 
 
+class MmxmParams(BaseModel):
+    preset: Literal["swing", "intraday", "scalp"] = Field(
+        "scalp", description="timeframes (setup/entry): scalp H1/M15, intraday H4/H1, swing D1/H4")
+    reversal_within_bars: int = Field(20, ge=3, le=60, description="reversal within the last N setup candles")
+    require_sweep: bool = Field(False, description="the reversal must sweep an older swing (off = an older gap also counts)")
+    reversal_cic: int = Field(2, ge=0, le=3, description="cracks in correlation needed at the reversal")
+    continuation_cic: int = Field(1, ge=0, le=3, description="cracks in correlation needed at the gap")
+    allow_psp_alone: bool = Field(True, description="accept a PSP as the only signal at the gap (the video's weakest kind)")
+    min_expansion_atr: float = Field(1.0, ge=0, le=10, description="move away from the reversal (x setup ATR)")
+    max_pullback: float = Field(0.5, gt=0, lt=1, description="deepest pullback allowed (share of the move)")
+    v_max_bars: int = Field(8, ge=1, le=48, description="turn within N entry candles of reaching the gap")
+    displacement_atr: float = Field(1.0, ge=0, le=10, description="turning move off the low (x entry ATR)")
+    require_entry_gap: bool = Field(False, description="the turn must also leave an entry-timeframe gap")
+    stop_at: Literal["pullback", "reversal"] = Field("pullback", description="stop beyond the pullback or the reversal extreme")
+    stop_buffer_atr: float = Field(0.1, ge=0, le=5, description="stop buffer (x entry ATR)")
+    targets: Literal["both", "internal", "range"] = Field("both", description="recent high then range, or only one of them")
+    tp1_close: float = Field(0.5, gt=0, lt=1, description="share closed at the first target")
+    min_rr: float = Field(1.5, ge=0.5, le=10, description="minimum R:R for this strategy")
+    min_range_atr: float = Field(3.0, ge=0, le=20, description="the range must be at least this tall (x setup ATR)")
+    peers: dict[str, str] = Field(default_factory=dict, description="your edits to the related markets, e.g. "
+                                  "{'EURUSD': 'GBPUSD, -USDCHF'}; a minus sign marks a market that moves the opposite way")
+    model_config = {"extra": "forbid"}
+
+    @field_validator("peers")
+    @classmethod
+    def _peers(cls, v):
+        from .mmxm import parse_peers
+        from ..instruments import INSTRUMENTS
+        out = {}
+        for sym, text in v.items():
+            key = sym.strip().upper()
+            pairs = parse_peers(text)
+            bad = [s for s in [key] + [s for s, _ in pairs] if s not in INSTRUMENTS]
+            if bad:
+                raise ValueError(f"related markets: unknown instruments {', '.join(bad)}")
+            if key in [s for s, _ in pairs]:
+                raise ValueError(f"related markets: {key} cannot be compared with itself")
+            if len(pairs) > 3:
+                raise ValueError(f"related markets: at most 3 for {key}")
+            out[key] = ", ".join(("-" if inv else "") + s for s, inv in pairs)
+        return out
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
                "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
-               "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams}
+               "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams,
+               "mmxm_continuation": MmxmParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
                "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2,
-               "mtf_pullback_breakdown": 4}
+               "mtf_pullback_breakdown": 4, "mmxm_continuation": 2}
 
 
 class Offsets(BaseModel):
@@ -838,7 +918,7 @@ class CustomStrategy(BaseModel):
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
                   "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
-                  "mtf_alignment", "mtf_pullback_breakdown"] | None = Field(
+                  "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -1166,7 +1246,7 @@ def duplicate_builtin(key: str, name: str, settings: dict | None = None) -> dict
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
         "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
-                                             "mtf_alignment", "mtf_pullback_breakdown") else "H1",
+                                             "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation") else "H1",
         "base": key, "base_params": settings.get("params") or BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
         "follow_exits": bool(settings.get("follow_exits")),

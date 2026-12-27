@@ -137,6 +137,7 @@ class Context:
     rules: TradeRules | None = None  # engine.trade_rules.TradeRules; None = no trade-management rules
     calendar: list[dict] | None = None  # high-impact events for the currencies, -2 h to +72 h; None = unknown
     reaction: dict | None = None    # DXY / US10Y / VIX closes from MT5 (data/reaction.py); None = not loaded
+    peers: dict | None = None       # related markets' candles {symbol: {"H1": df, "D1": df}} (MMXM continuation)
 
 
 # ------------------------------------------------------------------ helpers
@@ -1894,9 +1895,12 @@ def _pbd_finish(ctx: Context, frames, zones, z: PbdZone, direction: str, kind: s
 
 
 BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
+from .mmxm import build as _mmxm_continuation  # noqa: E402  (its own module; it imports Setup lazily)
+
+BUILDERS["mmxm_continuation"] = _mmxm_continuation
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
