@@ -70,8 +70,11 @@ Under Settings, **Minimum score per strategy** lets each strategy have its own b
 another strategy trades from 78. A strategy's own score replaces the general *Minimum score* for its signals,
 higher or lower; leave it blank to use the general one. The same score applies on every pair.
 
-Signals are only published from a score of 75 (`PUBLISH_MIN_SCORE`), or 80 for crypto
-(`PUBLISH_MIN_SCORE_CRYPTO`), so a lower value here does not add trades.
+Signals are normally published only from a score of 75 (`PUBLISH_MIN_SCORE`), or 80 for crypto
+(`PUBLISH_MIN_SCORE_CRYPTO`). A strategy with a lower score of its own is published from that score instead, so
+those signals are traded. They also appear in the app and on Telegram, marked "Below the usual minimum"; to
+keep them off Telegram, use *Alert routing* rules with a minimum score. Strategies left blank keep the
+75/80 floor even if the general minimum is lower. Exchange futures are never auto-traded, so they keep it too.
 
 ### Trading hours and no-trade times
 

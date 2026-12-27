@@ -145,7 +145,6 @@ function StrategyScores({ d, setD, opts, publish }: { d: S; setD: (d: S) => void
   };
   const known = new Set(opts.map((o) => o.key));
   const gone = Object.keys(scores).filter((k) => !known.has(k));
-  const low = publish && Object.values(scores).some((v) => v < publish.default);
   return (
     <div className="space-y-2">
       <div className="font-medium">Minimum score per strategy <span className="font-normal text-zinc-500">(blank = the general minimum score, {d.min_score})</span></div>
@@ -163,7 +162,7 @@ function StrategyScores({ d, setD, opts, publish }: { d: S; setD: (d: S) => void
             <button className="secondary !px-2 !py-0.5 text-xs" onClick={() => set(k, "")}>Remove</button></div>
         ))}
       </div>
-      {publish && <p className={`text-xs ${low ? "text-amber-300" : "text-zinc-500"}`}>Signals are only published from a score of {publish.default} ({publish.crypto} for crypto), so a lower score here does not add trades.</p>}
+      {publish && <p className="text-xs text-zinc-500">A score set here is the one that counts: that strategy is traded from it, even below {publish.default}. Its extra signals also appear in the app and on Telegram. Strategies left blank still need at least {publish.default} ({publish.crypto} for crypto).</p>}
     </div>
   );
 }

@@ -172,6 +172,21 @@ class Scanner:
     def min_score(self, inst: Instrument) -> float:
         return self.s.publish_min_score_crypto if inst.is_crypto else self.s.publish_min_score
 
+    def publish_min(self, inst: Instrument, s: Setup) -> float:
+        """The score this setup needs to be published. A minimum score set for its strategy under Auto-trading
+        lowers the usual floor, so its signals can be traded; a higher one only limits trading, and the signal is
+        still published. Exchange futures are never auto-traded, so they keep the usual floor."""
+        floor = self.min_score(inst)
+        if inst.is_exchange_futures:
+            return floor
+        return min(floor, getattr(self, "_strategy_scores", {}).get(strategies_mod.strategy_key(s.setup_type, {"strategy": s.strategy}), floor))
+
+    def _pick(self, inst: Instrument, setups: list[Setup]) -> Setup | None:
+        """One idea per instrument: the best-scoring setup that may be published, else the best one (for display).
+        Without this a 70 from a strategy that needs 75 would hide a 60 from a strategy that needs 55."""
+        ok = (s for s in setups if s.rejected_reason is None and s.score >= self.publish_min(inst, s))
+        return next(ok, setups[0] if setups else None)
+
     @staticmethod
     def _asset_diff(report: dict, inst: Instrument) -> float | None:
         """Metals/indices/crypto: a weak quote currency favours BUY."""
@@ -272,6 +287,8 @@ class Scanner:
         active = strategies_mod.load_active(self.sf)
         from . import trade_rules
         self._rules = trade_rules.load(self.sf)
+        from ..execution import load_settings
+        self._strategy_scores = load_settings(self.sf).strategy_min_scores
         # News Shock Retest's market reaction: DXY / US10Y / VIX from the MT5 broker, fetched once per scan.
         self._reaction = None
         if "news_shock_retest" in active.builtins or any(c.base == "news_shock_retest" for c in active.custom):
@@ -333,8 +350,9 @@ class Scanner:
                 log.exception("evaluation failed for %s", st.inst.symbol)
                 st.status = f"analysis_error: {exc}"[:200]
                 continue
-            for s in setups[:1]:
-                all_setups.append((st, s))
+            pick = self._pick(st.inst, setups)
+            if pick is not None:
+                all_setups.append((st, pick))
 
         published = self._select_and_persist(run_id, states, analyses, all_setups, report, now, cfg)
 
@@ -391,7 +409,7 @@ class Scanner:
             confirmed_ideas = {_idea(x) for x in open_sigs if _confirmed(x)}
 
             candidates = sorted([(st, s) for st, s in all_setups
-                                 if s.rejected_reason is None and s.score >= self.min_score(st.inst)],
+                                 if s.rejected_reason is None and s.score >= self.publish_min(st.inst, s)],
                                 key=lambda x: -x[1].score)
             for st, s in candidates:
                 if len(published) >= self.s.max_published_per_cycle:
@@ -411,6 +429,10 @@ class Scanner:
                 except ValueError as exc:
                     s.warnings.append(f"Position sizing unavailable: {exc}")
                     plan = None
+                if s.score < self.min_score(st.inst):
+                    s.classification = "Below the usual minimum"
+                    s.warnings.append(f"Score {s.score:g} is under the usual {self.min_score(st.inst):g}: published because "
+                                      f"this strategy's own minimum is {self.publish_min(st.inst, s):g}.")
                 payload = s.to_dict() | {"position": plan.to_dict() if plan else None, "correlation": corr,
                                          "levels": analyses.get(s.symbol, {}).get("levels", [])[:8],
                                          "provider": st.provider,
