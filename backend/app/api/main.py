@@ -529,6 +529,7 @@ async def exec_status():
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
             "symbol_options": _exec_symbol_options(), "strategy_options": _exec_strategy_options(),
+            "publish_min_score": {"default": rt.settings.publish_min_score, "crypto": rt.settings.publish_min_score_crypto},
             "trading_hours": _exec_trading_hours(cfg, ex)}
 
 
