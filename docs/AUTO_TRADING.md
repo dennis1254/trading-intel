@@ -32,7 +32,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Signal's strategy is allowed (Settings: *Strategies used for auto-trading* and *Per-pair strategies*) | every strategy that is switched on |
 | Inside your trading hours: a ticked session or custom window (only when *Trade only in the sessions or hours below* is on) | any time the market is open |
 | Not inside a no-trade time (weekly) or no-trade date | none |
-| Score at least | 75 |
+| Score at least (Settings: *Minimum score*, or the strategy's own under *Minimum score per strategy*) | 75 |
 | Not a BUY while H1 RSI is overbought (70+) or a SELL while it is oversold (30 or less; levels under Settings → Trade rules) (only when *Skip overbought buys and oversold sells* is on; RSI as of the scan that published the signal) | off |
 | Signal age at most | 20 min |
 | Entry confirmation has printed (the setup is not "pending confirmation") | always |
@@ -63,6 +63,15 @@ Under Settings, **Strategies used for auto-trading**:
 
 Signals from other strategies still appear in the app and on Telegram; a blocked one is logged in
 the audit log with the reason. Renaming a custom strategy carries it over in these choices.
+
+### Minimum score, per strategy
+
+Under Settings, **Minimum score per strategy** lets each strategy have its own bar, e.g. A.P.A from 85 while
+another strategy trades from 78. A strategy's own score replaces the general *Minimum score* for its signals,
+higher or lower; leave it blank to use the general one. The same score applies on every pair.
+
+Signals are only published from a score of 75 (`PUBLISH_MIN_SCORE`), or 80 for crypto
+(`PUBLISH_MIN_SCORE_CRYPTO`), so a lower value here does not add trades.
 
 ### Trading hours and no-trade times
 

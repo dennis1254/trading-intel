@@ -575,6 +575,33 @@ def test_all_strategies_keeps_the_saved_choice_and_follows_a_rename(sf):
     assert cfg.strategies == ["custom:New"] and cfg.pair_strategies == {"XAUUSD": ["custom:New", "apa"]}
 
 
+def test_minimum_score_per_strategy(sf):
+    e = make(sf, min_score=80, max_open_trades=5, max_trades_per_day=10,
+             strategy_min_scores={"apa": 90, "sweep_mss": 76, "nonsense": 10})
+    assert e.settings().strategy_min_scores == {"apa": 90, "sweep_mss": 76}
+    apa, sweep = {"payload": {"strategy": "apa"}}, {"payload": {"strategy": "sweep_mss"}}
+    # stricter than the general minimum
+    r = run(e.execute(add_signal(sf, dedupe_key="a", score=89, **apa), NOW))
+    assert r["status"] == "skipped" and "below the execution minimum 90 for A.P.A" in r["reason"]
+    assert run(e.execute(add_signal(sf, dedupe_key="b", score=90, **apa), NOW))["status"] == "open"
+    # looser than the general minimum
+    assert run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="c", score=76, **sweep), NOW))["status"] == "open"
+    # a strategy without its own score, and one that cannot be told, use the general minimum
+    for i, kw in enumerate(({"payload": {"strategy": "zone_pullback"}}, {"setup_type": "unknown"})):
+        r = run(e.execute(add_signal(sf, symbol="AUDUSD", dedupe_key=f"d{i}", score=79, **kw), NOW))
+        assert r["reason"].endswith("below the execution minimum 80")
+    e.update_settings({"strategy_min_scores": {}})          # clearing it goes back to the general minimum
+    assert run(e.execute(add_signal(sf, symbol="USDJPY", dedupe_key="e", score=80, **apa), NOW))["status"] == "open"
+
+
+def test_strategy_minimum_score_is_validated_and_follows_a_rename(sf):
+    e = make(sf, strategy_min_scores={"custom:Old": 85, "apa": 90})
+    with pytest.raises(ValueError):
+        e.update_settings({"strategy_min_scores": {"apa": 101}})
+    e.rename_strategy("custom:Old", "custom:New")
+    assert e.settings().strategy_min_scores == {"custom:New": 85, "apa": 90}
+
+
 def test_half_size_signals_and_the_loss_streak_rule(sf):
     tr = trader()
     e = make(sf, tr, risk_pct=1.0, max_open_trades=5, max_trades_per_day=10, daily_loss_pct=50)
