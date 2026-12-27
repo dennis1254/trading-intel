@@ -182,11 +182,11 @@ BUILTIN = {
         "expiry": "2 hours.",
     },
     "news_shock_retest": {
-        "name": "News Shock Retest v5.0",
+        "name": "News Shock Retest v5.2",
         "timeframe": "H1",
         "summary": "Port of your TradingView indicator. A news-sized shock candle arms a setup; enter when price "
                    "pulls back into that candle and closes back out of it. Each pair uses its own tuned shock size "
-                   "and pullback depth from the v5 table, exits in full at 2.5R (or 50% at a per-pair TP1), and "
+                   "and pullback depth from the v5.2 table, enters only on that pair's best weekdays, exits in full at 2.5R (or 50% at a per-pair TP1), and "
                    "moves the stop to break-even halfway to the target. Time stop after 24 candles.",
         "requires": [
             "Settings (v5 'per-pair table', the default): each pair loads its own shock size and pullback depth "
@@ -209,13 +209,19 @@ BUILTIN = {
             "score of +0.5 or more agrees with buys, -0.5 or less with sells. Crosses without USD have no reaction. "
             "Default: skip the trade if the reaction, the official-news verdict or (currencies) the currency-strength "
             "difference disagrees. Options: must agree, v5's rule (the reaction alone must agree), or off.",
-            "Backtest from (optional): ignore shocks before a date, to test on data the settings were not "
-            "tuned on.",
+            "Best days (v5.2, per-pair table, on by default): each pair only enters on the weekdays listed for it, "
+            "in UTC unless you pick another timezone. For example XAUUSD Tue and Thu, EURNZD Mon to Wed, SPX500 Wed "
+            "and Fri. EURUSD, EURCHF, AUDUSD, AUDNZD, NZDUSD, NZDCHF and JP225 trade every day.",
+            "Optional filters (v5.2, all off by default): a minimum shock size (x the shock threshold), a minimum "
+            "market reaction score in the trade direction, only with the H1 200-EMA trend, skip entries between "
+            "two UTC hours (22 to 6 unless changed), and skip chosen weekdays.",
+            "Backtest from: ignore shocks before a date (default 1 Jan 2015, as in the script), to test on data "
+            "the settings were not tuned on.",
         ],
         "entry": "At market on the close of the rejection candle.",
         "stop": "Beyond the shock candle (its low for buys, high for sells) plus 0.1x ATR. Moved to entry once "
                 "price is halfway to TP2 (break-even trigger, adjustable or off).",
-        "targets": "Per-pair table: the whole position closes at 2.5R. GBPUSD, AUDCAD and JP225 close 50% at 1R "
+        "targets": "Per-pair table: the whole position closes at 2.5R. GBPUSD and JP225 close 50% at 1R "
                    "and GBPAUD 50% at 2.25R first (stop to break-even), the rest at 2.5R. Manual mode: 50% at TP1, "
                    "the rest at TP2. The account's minimum R:R does not apply. Auto-trading places one "
                    "take-profit: the one chosen in the auto-trading settings, or this strategy's own (final target, "
@@ -627,6 +633,8 @@ class NsrPairRow(BaseModel):
     alt_shock: float | None = Field(None, ge=0.25, le=6, description="alternative preset: shock size")
     alt_retr: float | None = Field(None, ge=0.05, le=1.0, description="alternative preset: pullback depth")
     w: float | None = Field(None, ge=0, le=50, description="market reaction weight (empty = 2.0)")
+    days: int | None = Field(None, ge=1, le=31, description="best entry weekdays, Mon=1 Tue=2 Wed=4 Thu=8 Fri=16 "
+                                                            "added up (empty = every day)")
     model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
@@ -671,6 +679,20 @@ class NewsShockParams(BaseModel):
     align_min: float = Field(0.5, ge=0, le=5, description="reaction score that counts as agreeing (+) or disagreeing (-)")
     backtest_from: str = Field("2015-01-01", pattern=r"^(\d{4}-\d{2}-\d{2})?$",
                                description="YYYY-MM-DD: ignore shocks before this date (empty = no limit)")
+    use_days: bool = Field(True, description="per-pair table: only enter on the best days listed for each pair")
+    day_tz: Literal["UTC", "Africa/Lagos", "Europe/London", "America/New_York"] = Field(
+        "UTC", description="timezone used for weekdays")
+    f_shock_min: float = Field(0.0, ge=0, le=10, description="optional: min shock size (x the shock threshold), 0 = off")
+    f_score_min: float = Field(0.0, ge=0, le=5, description="optional: min market reaction score in the trade direction, 0 = off")
+    f_trend: bool = Field(False, description="optional: only trade with the 200-EMA trend (H1)")
+    f_hour_on: bool = Field(False, description="optional: skip entries between these UTC hours")
+    f_hour_from: int = Field(22, ge=0, le=23, description="skip from hour (UTC)")
+    f_hour_to: int = Field(6, ge=0, le=23, description="skip until hour (UTC)")
+    skip_mon: bool = False
+    skip_tue: bool = False
+    skip_wed: bool = False
+    skip_thu: bool = False
+    skip_fri: bool = False
     pair_table: dict[str, NsrPairRow] = Field(
         default_factory=dict, description="your edits to the per-pair table: a row here replaces the script's row "
                                           "for that pair, or adds a pair the script does not list")
