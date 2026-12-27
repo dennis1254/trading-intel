@@ -280,20 +280,36 @@ As written it almost never trades on crypto: the W/M shows up often (179 times o
 H1 level is usually so close that 80% of the way there is well under 1:1.5. Forex has not been
 tested here because no FX history is reachable from the test machine.
 
-### News Shock Retest v5.0
+### News Shock Retest v5.2
 
-Built-in, off by default. A port of the TradingView indicator "News Shock Retest v5.0", running on
+Built-in, off by default. A port of the TradingView indicator "News Shock Retest v5.2", running on
 closed H1 candles. All of its inputs are settings in the strategy's Settings.
 
 - **Settings mode** (new in v5):
   - **Per-pair table** (default): each pair loads its own shock size and pullback depth from the
-    table in the script (28 pairs and indices). Pairs not in the table use the manual numbers. The
+    table in the script (29 pairs and indices). Pairs not in the table use the manual numbers. The
     app's GER40 and JPN225 map to the table's DE30 and JP225.
   - **Alternative preset:** CHFJPY has a second preset (1.75x / 0.5) used when "use alternative
     preset" is ticked. Other pairs ignore the tick.
   - **Manual:** the numbers on the copy.
   - **Asset class preset:** the v4.1 presets for FX, gold, oil, crypto and indices. Copies saved
     before v5 with "auto preset" on keep using it; the others become manual, so they behave as before.
+  - **v5.2 table changes:** EURNZD pullback 0.55; AUDJPY 1.0x / 0.4; NZDCHF pullback 0.6; NZDCAD
+    1.5x / 0.4; AUDCAD 1.0x / 0.2 with no TP1 override (full exit at 2.5R); GBPNZD 1.0x / 0.4.
+- **Best days** (new in v5.2, per-pair table, on by default): each pair only enters on the weekdays
+  listed for it in the table, judged on the entry candle's open time in UTC (or the timezone you
+  pick: Lagos, London or New York). Pairs with every day listed (EURUSD, EURCHF, AUDUSD, AUDNZD,
+  NZDUSD, NZDCHF, JP225) have no day filter. The days are editable per row in Settings.
+- **Optional filters** (new in v5.2, all off by default), checked on the entry candle:
+  - minimum shock size, as a multiple of the pair's shock threshold;
+  - minimum fundamental score in the trade direction. The app's score is the market reaction
+    (DXY / US10Y / VIX x weight), since TradingView's economic data is not available;
+  - only with the 200-EMA trend on H1 (the app loads 400 to 600 H1 candles, so the EMA is close to
+    TradingView's but not identical);
+  - skip entries between two UTC hours (22:00 to 06:00 unless changed, wrapping past midnight);
+  - skip chosen weekdays (in the weekday timezone).
+- **Edge Finder** (v5.2) is a chart table that splits your TradingView results by one feature. It is
+  not ported; the app's backtest results cover the same ground.
 - **Shock candle:** range at least the shock size x ATR(14) of the previous candle, body at least 50%
   of the range, and not a gap candle (open more than 1x ATR away from the previous close). A green
   shock arms a buy and a red one arms a sell. Longs and shorts can each be switched off.
@@ -304,7 +320,7 @@ closed H1 candles. All of its inputs are settings in the strategy's Settings.
 - **Stop:** beyond the shock candle plus 0.1x ATR.
 - **Exits:**
   - Per-pair table: the whole position closes at the table TP (2.5R). Pairs with a TP1 override
-    (GBPUSD, AUDCAD and JP225 at 1R, GBPAUD at 2.25R) close 50% there, move the stop to break-even,
+    (GBPUSD and JP225 at 1R, GBPAUD at 2.25R) close 50% there, move the stop to break-even,
     and close the rest at 2.5R.
   - Manual and asset class modes: TP1 closes 50% and moves the stop to break-even, TP2 closes the rest.
   - Break-even trigger (new in v5, on by default): the stop moves to entry once price has gone half

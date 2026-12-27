@@ -751,7 +751,7 @@ def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None 
 BUILDERS["session_sweep_wm"] = _session_sweep_wm
 
 
-# ------------------------------------------------------------ News Shock Retest v5.0 (port of the Pine script)
+# ------------------------------------------------------------ News Shock Retest v5.2 (port of the Pine script)
 NSR_PRESETS = {   # "Asset class auto" mode: the v4.1 preset per asset class
     "FX": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.5, hold_bars=24),
     "GOLD": dict(shock_mult=2.0, retr=0.5, tp1_r=1.0, tp2_r=2.0, hold_bars=24),
@@ -762,18 +762,36 @@ NSR_PRESETS = {   # "Asset class auto" mode: the v4.1 preset per asset class
 # "Per-pair table" mode, copied from the v5 script: shock (x ATR), pullback depth, and optionally an
 # alternative preset (alt_shock / alt_retr) and a TP1 override (tp1: 50% off there, the rest at the table TP).
 # w: the per-pair "market reaction weight" on the DXY / US10Y / VIX reaction (2.0 where the script gives none).
+# days (v5.2): the pair's best entry weekdays as a mask, Mon=1 Tue=2 Wed=4 Thu=8 Fri=16 (missing = all, 31).
 NSR_TABLE = {
-    "EURCHF": dict(shock=1.25, retr=0.6), "EURAUD": dict(shock=1.5, retr=0.2), "NZDUSD": dict(shock=1.0, retr=0.4, w=0.5),
-    "USDCHF": dict(shock=1.0, retr=0.1), "EURJPY": dict(shock=1.5, retr=0.15),
-    "GBPAUD": dict(shock=1.25, retr=0.3, tp1=2.25, w=1.0), "GBPCHF": dict(shock=2.0, retr=0.45),
-    "AUDNZD": dict(shock=1.75, retr=0.25), "EURNZD": dict(shock=1.25, retr=1.0), "AUDJPY": dict(shock=0.75, retr=0.15),
-    "NZDCHF": dict(shock=1.5, retr=0.85), "GBPUSD": dict(shock=1.5, retr=0.8, tp1=1.0, w=0.8),
-    "CHFJPY": dict(shock=1.25, retr=0.45, alt_shock=1.75, alt_retr=0.5), "AUDUSD": dict(shock=2.25, retr=0.25),
-    "NZDCAD": dict(shock=0.75, retr=1.0), "AUDCAD": dict(shock=0.5, retr=0.6, tp1=1.0),
-    "EURUSD": dict(shock=1.75, retr=0.75), "USDCAD": dict(shock=1.0, retr=0.3), "GBPCAD": dict(shock=1.75, retr=0.45),
-    "GBPNZD": dict(shock=1.25, retr=0.6), "NZDJPY": dict(shock=1.5, retr=0.25), "USDJPY": dict(shock=1.25, retr=0.9),
-    "GBPJPY": dict(shock=1.5, retr=0.15), "XAUUSD": dict(shock=1.0, retr=0.1), "DE30": dict(shock=1.25, retr=0.35),
-    "NAS100": dict(shock=2.0, retr=0.65, w=10.0), "SPX500": dict(shock=2.0, retr=0.45), "USOIL": dict(shock=1.75, retr=0.35, w=1.4),
+    "EURCHF": dict(shock=1.25, retr=0.6),
+    "EURAUD": dict(shock=1.5, retr=0.2, days=15),
+    "NZDUSD": dict(shock=1.0, retr=0.4, w=0.5),
+    "USDCHF": dict(shock=1.0, retr=0.1, days=11),
+    "EURJPY": dict(shock=1.5, retr=0.15, days=28),
+    "GBPAUD": dict(shock=1.25, retr=0.3, tp1=2.25, w=1.0, days=30),
+    "GBPCHF": dict(shock=2.0, retr=0.45, days=27),
+    "AUDNZD": dict(shock=1.75, retr=0.25),
+    "EURNZD": dict(shock=1.25, retr=0.55, days=7),
+    "AUDJPY": dict(shock=1.0, retr=0.4, days=24),
+    "NZDCHF": dict(shock=1.5, retr=0.6),
+    "GBPUSD": dict(shock=1.5, retr=0.8, tp1=1.0, w=0.8, days=30),
+    "CHFJPY": dict(shock=1.25, retr=0.45, alt_shock=1.75, alt_retr=0.5, days=9),
+    "AUDUSD": dict(shock=2.25, retr=0.25),
+    "NZDCAD": dict(shock=1.5, retr=0.4, days=27),
+    "AUDCAD": dict(shock=1.0, retr=0.2, days=19),
+    "EURUSD": dict(shock=1.75, retr=0.75),
+    "USDCAD": dict(shock=1.0, retr=0.3, days=23),
+    "GBPCAD": dict(shock=1.75, retr=0.45, days=28),
+    "GBPNZD": dict(shock=1.0, retr=0.4, days=27),
+    "NZDJPY": dict(shock=1.5, retr=0.25, days=19),
+    "USDJPY": dict(shock=1.25, retr=0.9, days=27),
+    "GBPJPY": dict(shock=1.5, retr=0.15, days=23),
+    "XAUUSD": dict(shock=1.0, retr=0.1, days=10),
+    "DE30": dict(shock=1.25, retr=0.35, days=9),
+    "NAS100": dict(shock=2.0, retr=0.65, w=10.0, days=30),
+    "SPX500": dict(shock=2.0, retr=0.45, days=20),
+    "USOIL": dict(shock=1.75, retr=0.35, w=1.4, days=11),
     "JP225": dict(shock=1.0, retr=0.25, tp1=1.0, w=2.1),
 }
 NSR_DEFAULTS = {"timeframe": "H1", "settings_mode": "per_pair", "use_alt": False, "table_tp_r": 2.5,
@@ -781,7 +799,10 @@ NSR_DEFAULTS = {"timeframe": "H1", "settings_mode": "per_pair", "use_alt": False
                 "shock_mult": 2.0, "retr": 0.5, "tp1_r": 1.0, "tp2_r": 2.5,
                 "hold_bars": 24, "atr_len": 14, "body_min": 0.5, "ignore_gaps": True, "gap_max": 1.0, "arm_bars": 8,
                 "sl_buf": 0.1, "min_risk": 0.5, "max_risk": 3.0, "bias_filter": "not_against", "strength_min": 10.0,
-                "backtest_from": "2015-01-01", "use_reaction": True, "react_w": 2.0, "z_len": 50, "align_min": 0.5}
+                "backtest_from": "2015-01-01", "use_days": True, "day_tz": "UTC",
+                "f_shock_min": 0.0, "f_score_min": 0.0, "f_trend": False, "f_hour_on": False, "f_hour_from": 22,
+                "f_hour_to": 6, "skip_mon": False, "skip_tue": False, "skip_wed": False, "skip_thu": False,
+                "skip_fri": False, "use_reaction": True, "react_w": 2.0, "z_len": 50, "align_min": 0.5}
 NSR_TABLE_W = 2.0    # the script's reaction weight for table pairs that do not set their own
 
 
@@ -821,9 +842,63 @@ def nsr_settings(inst, params: dict | None) -> tuple[dict, str]:
         p["tp2_r"] = p["table_tp_r"]
         p["tp1_r"] = row["tp1"] if row.get("tp1") is not None else p["table_tp_r"]
         p["react_w"] = row["w"] if row.get("w") is not None else NSR_TABLE_W
+        p["day_mask"] = (row.get("days") or 31) if p["use_days"] else 31
         return p, (f"per-pair table {key}" + (" (your edited row)" if key in edits else "")
                    + (" (alternative preset)" if alt else ""))
     return p, "your manual settings"
+
+
+NSR_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
+
+
+def nsr_days_text(mask: int) -> str:
+    """The script's f_days: 31 -> "ALL", else the listed weekdays."""
+    return "ALL" if mask == 31 else " ".join(d for i, d in enumerate(NSR_DAYS) if mask >> i & 1)
+
+
+def nsr_day_ok(mask: int, t, tz: str) -> bool:
+    """v5.2 best days: is the entry candle's weekday (in tz) one of the pair's days? 31 = every day."""
+    if mask == 31:
+        return True
+    wd = pd.Timestamp(t).tz_convert(ZoneInfo(tz)).weekday()      # Mon = 0
+    return wd < 5 and bool(mask >> wd & 1)
+
+
+def _ema_pine(close, n: int):
+    """Pine's ta.ema: na for the first n-1 bars, seeded with the SMA of the first n, then alpha 2/(n+1)."""
+    import numpy as np
+    c = close.to_numpy(float)
+    out = np.full(len(c), np.nan)
+    if len(c) >= n:
+        out[n - 1] = c[:n].mean()
+        a = 2 / (n + 1)
+        for i in range(n, len(c)):
+            out[i] = a * c[i] + (1 - a) * out[i - 1]
+    return out
+
+
+def nsr_filters(ctx: Context, df, p: dict, hit: dict, sign: int) -> str | None:
+    """v5.2 'Optional filters' (all off by default), on the entry candle. Returns why it is blocked, or None."""
+    import math
+    t = pd.Timestamp(df.index[-1])
+    if p["f_shock_min"] > 0 and (hit.get("shock_raw") or 0) / p["shock_mult"] < p["f_shock_min"]:
+        return "shock smaller than the minimum"
+    if p["f_score_min"] > 0:
+        score, _ = nsr_reaction(ctx, p, df.index, df.index[-1])
+        if (score or 0.0) * sign < p["f_score_min"]:
+            return "fundamental score below the minimum"
+    if p["f_trend"]:
+        ema = _ema_pine(df["close"], 200)[-1]
+        if math.isnan(ema) or not (df["close"].iloc[-1] - ema) * sign > 0:
+            return "against the 200-EMA trend"
+    if p["f_hour_on"]:
+        hr, a, b = t.tz_convert("UTC").hour, p["f_hour_from"], p["f_hour_to"]
+        if (a <= hr < b) if a <= b else (hr >= a or hr < b):
+            return "inside the skipped UTC hours"
+    wd = t.tz_convert(ZoneInfo(p["day_tz"])).weekday()
+    if wd < 5 and p[("skip_mon", "skip_tue", "skip_wed", "skip_thu", "skip_fri")[wd]]:
+        return "a skipped weekday"
+    return None
 
 
 def nsr_class(inst) -> str:
@@ -863,7 +938,7 @@ def nsr_replay(df, p: dict) -> dict | None:
     n = len(df)
     start = max(1, n - (p["arm_bars"] + 3) * 4)
     pdir, phi, plo, plvl, pbar = 0, math.nan, math.nan, math.nan, 0
-    shock = None
+    shock, shock_raw = None, None
     for i in range(start, n):
         a, a1 = atr[i], atr[i - 1]
         if math.isnan(a) or math.isnan(a1) or a1 <= 0:
@@ -880,7 +955,7 @@ def nsr_replay(df, p: dict) -> dict | None:
             if touch and p["min_risk"] * a <= risk <= p["max_risk"] * a:
                 if i == n - 1:
                     return {"dir": pdir, "entry": float(c[i]), "stop": float(sl), "atr": float(a), "level": float(plvl),
-                            "shock_hi": float(phi), "shock_lo": float(plo), "shock_x": shock, "shock_time": df.index[pbar],
+                            "shock_hi": float(phi), "shock_lo": float(plo), "shock_x": shock, "shock_raw": shock_raw, "shock_time": df.index[pbar],
                             "bars_since": i - pbar}
                 pdir, entered = 0, True     # an earlier entry used this shock
         # 4) arm (only when no trade was opened on this bar)
@@ -890,7 +965,7 @@ def nsr_replay(df, p: dict) -> dict | None:
         gap = abs(o[i] - c[i - 1]) > p["gap_max"] * a1
         if not entered and sx >= p["shock_mult"] and body_ok and not (p["ignore_gaps"] and gap) and c[i] != o[i]:
             pdir = 1 if c[i] > o[i] else -1
-            phi, plo, pbar, shock = h[i], l[i], i, round(float(sx), 2)
+            phi, plo, pbar, shock, shock_raw = h[i], l[i], i, round(float(sx), 2), float(sx)
             plvl = h[i] - p["retr"] * rng if pdir == 1 else l[i] + p["retr"] * rng
     return None
 
@@ -950,7 +1025,7 @@ def nsr_bias(ctx: Context, direction: str, p: dict, reaction: tuple[float | None
 
 
 def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
-    """News Shock Retest v5.0: a big shock candle arms a setup; enter on the pullback into it with a rejection
+    """News Shock Retest v5.2: a big shock candle arms a setup; enter on the pullback into it with a rejection
     close. Settings come from the per-pair table (default), the asset-class preset or your own numbers. With
     TP1 below TP2, 50% closes at TP1 and the stop goes to break-even; with TP1 = TP2 the whole position closes
     there. Optionally the stop goes to break-even part-way to TP2. Time stop after N candles."""
@@ -973,6 +1048,11 @@ def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None
     st = st.to_pydatetime() if hasattr(st, "to_pydatetime") else st
     if start is not None and st < start:
         return None                           # the script only arms on shocks after "backtest from"
+    mask = p.get("day_mask", 31)
+    if not nsr_day_ok(mask, df.index[-1], p["day_tz"]):
+        return None                           # v5.2: not one of this pair's best days
+    if nsr_filters(ctx, df, p, hit, sign) is not None:
+        return None                           # v5.2 optional filters
     ok, why = nsr_bias(ctx, direction, p, nsr_reaction(ctx, p, df.index, hit["shock_time"]))
     if not ok:
         return None
@@ -1000,6 +1080,7 @@ def _news_shock_retest(ctx: Context, direction: str, frames, params: dict | None
                    f"{hit['bars_since']} candle(s) later",
                    f"Stop beyond the shock candle {'low' if sign > 0 else 'high'} + {p['sl_buf']:g}x ATR",
                    f"Settings: {src}; time stop {p['hold_bars']} {p['timeframe']} candles"
+                   + (f"; best days {nsr_days_text(mask)} ({p['day_tz']})" if mask != 31 else "")
                    + (f"; stop to break-even at +{be_r:g}R" if be_r is not None else ""), why],
         confirmation=f"Confirmed: {p['timeframe']} candle wicked into {hit['level']:.5g} and closed back "
                      f"{'above' if sign > 0 else 'below'} it.",

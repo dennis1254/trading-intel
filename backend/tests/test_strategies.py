@@ -684,6 +684,58 @@ def test_news_shock_defaults_match_the_v5_script():
     assert len(setups.NSR_TABLE) == 29 and setups.NSR_TABLE_W == 2.0
 
 
+def test_news_shock_v52_table_and_best_days():
+    import pandas as pd
+    from app.engine import setups
+    from app.instruments import INSTRUMENTS
+    T = setups.NSR_TABLE
+    assert (T["AUDCAD"]["shock"], T["AUDCAD"]["retr"], T["AUDCAD"].get("tp1")) == (1.0, 0.2, None)
+    assert (T["NZDCAD"]["shock"], T["NZDCAD"]["retr"], T["GBPNZD"]["shock"], T["EURNZD"]["retr"]) == (1.5, 0.4, 1.0, 0.55)
+    assert T["XAUUSD"]["days"] == 10 and "days" not in T["EURUSD"]
+    gold, _ = setups.nsr_settings(INSTRUMENTS["XAUUSD"], None)
+    assert gold["day_mask"] == 10 and setups.nsr_days_text(10) == "Tue Thu" and setups.nsr_days_text(31) == "ALL"
+    assert setups.nsr_settings(INSTRUMENTS["XAUUSD"], {"use_days": False})[0]["day_mask"] == 31
+    tue, wed = pd.Timestamp("2026-12-01 10:00", tz="UTC"), pd.Timestamp("2026-12-02 10:00", tz="UTC")
+    assert setups.nsr_day_ok(10, tue, "UTC") and not setups.nsr_day_ok(10, wed, "UTC")
+    # 23:30 UTC Tuesday is already Wednesday in Lagos
+    assert not setups.nsr_day_ok(10, pd.Timestamp("2026-12-01 23:30", tz="UTC"), "Africa/Lagos")
+    assert not setups.nsr_day_ok(30, pd.Timestamp("2026-12-05 10:00", tz="UTC"), "UTC")     # Saturday
+    # the entry candle in _nsr_frame opens on Thursday 3 Dec 15:00 UTC
+    df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (103.4, 103.6, 102.6, 102.8), (102.8, 103.0, 101.8, 102.6)])
+    ctx = _nsr_ctx(df)
+    row = {"shock": 2.0, "retr": 0.5}
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {"pair_table": {"EURUSD": {**row, "days": 8}}}) is not None
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df}, {"pair_table": {"EURUSD": {**row, "days": 7}}}) is None
+    assert setups._news_shock_retest(ctx, "BUY", {"H1": df},
+                                     {"use_days": False, "pair_table": {"EURUSD": {**row, "days": 7}}}) is not None
+    p = strat.NewsShockParams.model_validate({"pair_table": {"eurusd": {**row, "days": 7}}})
+    assert p.use_days and p.day_tz == "UTC" and p.pair_table["EURUSD"].days == 7
+
+
+def test_news_shock_v52_optional_filters():
+    import pandas as pd
+    from app.engine import setups
+    # entry candle opens Thursday 3 Dec 2026 15:00 UTC; shock 4.2 / ~1.0 ATR = about 4.2x against 2.0x (manual)
+    df = _nsr_frame([(104.0, 104.3, 103.2, 103.4), (103.4, 103.6, 102.6, 102.8), (102.8, 103.0, 101.8, 102.6)])
+    ctx = _nsr_ctx(df)
+
+    def go(**kw):
+        return setups._news_shock_retest(ctx, "BUY", {"H1": df}, {**MAN, **kw})
+    assert go() is not None
+    assert go(f_shock_min=1.5) is not None and go(f_shock_min=3.0) is None
+    assert go(f_score_min=0.5) is None                      # no reaction feeds: score 0, as in the script
+    assert go(f_trend=True) is None                         # fewer than 200 candles: no EMA yet
+    assert go(f_hour_on=True, f_hour_from=14, f_hour_to=16) is None
+    assert go(f_hour_on=True, f_hour_from=22, f_hour_to=6) is not None
+    assert go(f_hour_on=True, f_hour_from=22, f_hour_to=16) is None     # wraps past midnight
+    assert go(skip_thu=True) is None and go(skip_wed=True) is not None
+    assert go(skip_thu=True, day_tz="America/New_York") is None         # still Thursday 10:00 in New York
+    # 200-EMA, Pine style: SMA seed then alpha 2/201
+    up = pd.Series(range(1, 251), dtype=float)
+    ema = setups._ema_pine(up, 200)
+    assert pd.isna(ema[198]) and ema[199] == 100.5 and ema[-1] < 250
+
+
 def test_news_shock_v41_copies_keep_their_behaviour():
     p = strat.NewsShockParams.model_validate({"auto_preset": True, "shock_mult": 2.0})
     assert p.settings_mode == "asset_class"
