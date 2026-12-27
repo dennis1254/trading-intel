@@ -24,6 +24,7 @@ pytest -q
 | Backtesting | No look-ahead (only candles closed before t), cost in R for EURUSD and crypto, walk-forward fold selection, metrics, end-to-end simulated run |
 | News | RSS/Atom parsing, XML entity-expansion rejected, BoE hike reads GBP bullish, admin items give no bias, rumour flagged unconfirmed, oil not used for CAD tone, priced-in detection |
 | Journal | Executed-trade R multiple |
+| Trade insights | Cause of each result from its path, losing groups suggested with win rate and average R, profitable groups never suggested, noise rarely called strong, nearer targets that win more but earn less listed as ones to avoid, API for signals, orders and backtests |
 | Thresholds | Crypto publishes at 80, other assets at 75 |
 | MT5 provider | Bridge responses mapped to quotes/candles, 404 symbol becomes DataUnavailable |
 | MT5 bridge (`mt5bridge/tests`, fake terminal) | Exness Standard/Cent/raw symbol matching, auth, completed candles only, server-time detection and UTC conversion (incl. UTC+2/+3 DST scheme), history range |

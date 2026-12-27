@@ -3,6 +3,7 @@ import { useApi } from "@/lib/useApi";
 import { fmt, wat } from "@/lib/api";
 import { Card, State, Stat, Table } from "@/components/ui";
 import { SetupCard } from "@/components/SetupCard";
+import { TradeWhy } from "@/components/TradeWhy";
 
 export function SignalDetailView({ id }: { id: string }) {
   const { data, loading, error } = useApi<any>(`/api/signals/${id}`, 60_000);
@@ -18,6 +19,7 @@ export function SignalDetailView({ id }: { id: string }) {
             <Stat label="Best move (MFE, R)" value={data.mfe ?? "-"} />
             <Stat label="Worst move (MAE, R)" value={data.mae ?? "-"} />
           </div>
+          {data.why && <Card title={data.why.outcome === "won" ? "Why it won" : data.why.outcome === "lost" ? "Why it lost" : "What happened"}><TradeWhy why={data.why} /></Card>}
           <Card title={`Signal #${data.id}`}><SetupCard s={data.payload} /></Card>
           <Card title="Lifecycle">
             <Table head={["Time", "Event", "Price", "Note"]}>

@@ -41,6 +41,13 @@ def _rsi_points(direction: str, rsi: float | None, rules: TradeRules) -> float:
     return 3.0 if (rsi >= 45 if direction == "BUY" else rsi <= 55) else 1.0
 
 
+def market_condition(indicators: dict) -> str:
+    """The market at entry from H1 ADX and ATR: "high volatility", "trending" or "ranging"."""
+    h1 = indicators.get("H1", {})
+    return ("high volatility" if (h1.get("atr_ratio") or 1) > 1.8 else
+            "trending" if (h1.get("adx") or 0) >= 25 else "ranging")
+
+
 def classify(score: float) -> str:
     if score >= 90:
         return "Excellent"

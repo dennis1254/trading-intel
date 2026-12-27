@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useApi } from "@/lib/useApi";
 import { CATEGORY_LABEL, pct, wat } from "@/lib/api";
@@ -41,7 +42,7 @@ export default function TradeHistory({ refreshKey = 0 }: { refreshKey?: number }
   }
 
   return (
-    <Card title={`Trade history${d ? ` · ${d.total}` : ""}`}>
+    <Card title={`Trade history${d ? ` · ${d.total}` : ""}`} right={<Link className="link text-sm" href="/insights?source=auto">Why trades won or lost</Link>}>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
         <select value={f.strategy} onChange={(e) => setF({ ...f, strategy: e.target.value })}>
           <option value="">All strategies</option>
