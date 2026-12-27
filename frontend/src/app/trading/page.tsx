@@ -233,6 +233,7 @@ function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cat
   const [d, setD] = useState<S>(s);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
+  const { data: rules } = useApi<any>("/api/trade-rules");
   async function save(next: S) {
     setErr(null); setOk(false);
     try { await send("PUT", "/api/exec/settings", next); setOk(true); onSaved(); } catch (e) { setErr(String(e)); }
@@ -253,7 +254,7 @@ function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cat
         <label className="flex items-start gap-2 pt-6">
           <input type="checkbox" className="mt-1" checked={!!d.skip_stretched} onChange={(e) => setD({ ...d, skip_stretched: e.target.checked })} />
           <span>Skip overbought buys and oversold sells
-            <span className="block text-xs text-zinc-500">No BUY when H1 RSI is 70 or more, no SELL when it is 30 or less. The signals still appear in the app and on Telegram.</span></span></label>
+            <span className="block text-xs text-zinc-500">{rules ? `No BUY when H1 RSI is ${rules.rsi_overbought} or more, no SELL when it is ${rules.rsi_oversold} or less` : "Uses the H1 RSI levels"} (change the levels under Settings, Trade rules). The signals still appear in the app and on Telegram.</span></span></label>
       </div>
       <PairPicker d={d} setD={setD} cats={cats} />
       <StrategyPicker d={d} setD={setD} opts={strategies} cats={cats} />

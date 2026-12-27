@@ -216,8 +216,8 @@ have no charts: run them again.
 
 ## Trade rules (Settings page)
 
-Two rules apply to every strategy, in live scans, the signal monitor, auto-trading and backtests.
-Both start switched on; change them under **Settings → Trade rules**.
+These rules apply to every strategy, in live scans, the signal monitor, auto-trading and backtests.
+They start switched on; change them under **Settings → Trade rules**.
 
 - **Take-profit before higher-timeframe blocks.** If an unmitigated opposing order block on H4,
   daily or weekly sits between the entry and TP1, TP1 is moved just in front of it (by default 5% of
@@ -230,8 +230,12 @@ Both start switched on; change them under **Settings → Trade rules**.
   exotics) open trades are closed 15 minutes before it, unfilled orders are cancelled, and no new
   trade is opened in the last 60 minutes. In backtests the trade closes at the open of the first
   M15 candle at that time.
+- **Overbought and oversold.** H1 RSI(14) at 70 or more is overbought and at 30 or less oversold. Buying
+  overbought or selling oversold takes 5 points off the score. Both levels and the points (0 to 20) are
+  adjustable. Signals keep the state they were published with, so a change counts from the next scan.
 
-Each backtest records the rules it ran with (shown in its config).
+Each backtest records the rules it ran with (shown in its config). To compare levels, run a backtest, change
+them, then run the same backtest again; each result page shows the levels it used.
 
 ### Trend momentum pullback
 

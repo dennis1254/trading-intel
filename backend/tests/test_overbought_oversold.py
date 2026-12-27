@@ -9,14 +9,15 @@ from test_execution import FakeMD, NOW, add_signal, logs, make, run, sf, trader 
 from app.analysis.mtf import MTFResult
 from app.engine import setups
 from app.engine.risk import RiskConfig
+from app.engine.trade_rules import TradeRules
 from app.instruments import INSTRUMENTS
 
 
-def _generate(monkeypatch, direction, rsi):
+def _generate(monkeypatch, direction, rsi, rules=None):
     sign = 1 if direction == "BUY" else -1
     mtf = MTFResult(indicators={"H1": {"rsi": rsi, "atr": 0.001, "macd_hist": 0.1 * sign, "atr_ratio": 1.0}})
     ctx = setups.Context(INSTRUMENTS["EURUSD"], mtf, [], 1.1, 0.0001,
-                         datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig())
+                         datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc), "London", 1.0, None, None, RiskConfig(), rules=rules)
     s = setups.Setup("EURUSD", direction, "t", "market", "actionable", 1.1, (1.1, 1.1), 1.1 - sign * 0.002,
                      [], [], "M15", 1.1)
     monkeypatch.setattr(setups, "_candidates", lambda *a: [s])
@@ -37,6 +38,24 @@ def test_score_and_warning(monkeypatch, direction, rsi, state, points):
     assert any("RSI" in w for w in s.warnings) == (points == -5)
     d = s.to_dict()                                  # what the published signal's payload carries
     assert d["rsi_state"] == state and d["rsi_h1"] == rsi
+
+
+@pytest.mark.parametrize("direction, rsi, state, points", [
+    ("BUY", 75, "neutral", 3), ("BUY", 80, "overbought", -8), ("SELL", 25, "neutral", 3), ("SELL", 20, "oversold", -8),
+])
+def test_saved_levels_and_penalty_are_used(monkeypatch, direction, rsi, state, points):
+    rules = TradeRules(rsi_overbought=80, rsi_oversold=20, stretched_penalty=8)
+    s = _generate(monkeypatch, direction, rsi, rules)
+    assert s.rsi_state == state and s.score_breakdown["overbought_oversold"] == points
+    assert any("-8 points" in w for w in s.warnings) == (points == -8)
+
+
+def test_defaults_and_limits():
+    r = TradeRules.model_validate({"block_tp": True})      # rules saved before these settings existed
+    assert (r.rsi_overbought, r.rsi_oversold, r.stretched_penalty) == (70, 30, 5)
+    for bad in ({"rsi_overbought": 50}, {"rsi_oversold": 50}, {"stretched_penalty": -1}):
+        with pytest.raises(ValueError):
+            TradeRules(**bad)
 
 
 def test_weights_still_add_up_to_100():

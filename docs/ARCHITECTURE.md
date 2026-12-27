@@ -107,7 +107,7 @@ High-impact news in the next 2 hours downgrades an actionable setup to pending a
 | Entry confirmation | 15 | Confirmed 15, pending 6 |
 | Risk-to-reward (TP2) | 15 | ≥4R 15, ≥3R 13, ≥2.5R 11, ≥2R 9 |
 | Momentum and volatility | 7 | MACD histogram aligned 3, ATR 0.7-1.8× its median 4 |
-| Overbought / oversold | 3, down to -5 | H1 RSI(14), overbought at 70+ and oversold at 30 or less. BUY into overbought or SELL into oversold: -5 plus a warning. BUY from oversold, SELL from overbought, or RSI with room to run (BUY 45-70, SELL 30-55): 3. Otherwise 1 |
+| Overbought / oversold | 3, down to -5 | H1 RSI(14), overbought at 70+ and oversold at 30 or less (levels and penalty adjustable under Settings → Trade rules). BUY into overbought or SELL into oversold: -5 plus a warning. BUY from oversold, SELL from overbought, or RSI with room to run (BUY 45-70, SELL 30-55): 3. Otherwise 1 |
 | Fundamentals and news | 10 | Currency strength differential up to 4 (unknown 1.5); event risk 3: no high-impact event for related currencies within 2 h (unknown 1.5); news alignment 3: supports 3, neutral or none 1.5, opposes 0 plus a warning |
 
 Classification: 90+ Excellent, 80-89 High quality, 75-79 Qualified, 60-74 Moderate (not

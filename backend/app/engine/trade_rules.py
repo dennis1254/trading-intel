@@ -8,6 +8,8 @@
    time (DST-aware). Open trades on the chosen categories are closed `eod_minutes_before` minutes
    before it, unfilled orders are cancelled, and no new trade is opened in the last
    `eod_no_new_minutes` minutes.
+3. Overbought / oversold levels on H1 RSI(14), and how many score points buying overbought or
+   selling oversold costs. Auto-trading's "skip overbought buys and oversold sells" uses the same levels.
 
 The same rules apply in live scans, the signal monitor, auto-trading and backtests.
 """
@@ -34,12 +36,22 @@ class TradeRules(BaseModel):
     eod_categories: list[str] = Field(default_factory=lambda: list(FX_CATEGORIES))
     eod_minutes_before: int = Field(15, ge=0, le=240, description="close this many minutes before 17:00 New York")
     eod_no_new_minutes: int = Field(60, ge=0, le=720, description="no new trades this many minutes before the close")
+    # The limits keep both levels clear of the 45-55 band the score treats as normal for either direction.
+    rsi_overbought: float = Field(70, ge=55, le=95, description="H1 RSI at or above this is overbought")
+    rsi_oversold: float = Field(30, ge=5, le=45, description="H1 RSI at or below this is oversold")
+    stretched_penalty: float = Field(5, ge=0, le=20, description="points taken off for buying overbought or selling oversold")
     model_config = {"extra": "forbid"}
 
     def model_post_init(self, _):
         self.block_timeframes = [tf for tf in self.block_timeframes if tf in BLOCK_TFS]
         self.eod_categories = [c for c in self.eod_categories if c in ("major", "minor", "exotic", "metal", "commodity", "index", "crypto",
                                                                      "binance_futures", "gate_futures")]
+
+    def rsi_state(self, rsi: float | None) -> str | None:
+        """"overbought", "oversold" or "neutral"; None when the RSI is unknown."""
+        if rsi is None:
+            return None
+        return "overbought" if rsi >= self.rsi_overbought else "oversold" if rsi <= self.rsi_oversold else "neutral"
 
     # ------------------------------------------------------------ end of day
     def eod_applies(self, inst: Instrument) -> bool:
