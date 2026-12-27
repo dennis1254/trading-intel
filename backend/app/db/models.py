@@ -162,7 +162,7 @@ class BacktestRun(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    status: Mapped[str] = mapped_column(String(16), default="running")  # running|ok|failed
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running|ok|failed|cancelled
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[dict] = mapped_column(JSON, default=dict)   # report without the trade list
     trades: Mapped[list] = mapped_column(JSON, default=list)

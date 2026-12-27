@@ -11,6 +11,8 @@ import pytest
 
 from app.data.news import FEEDS, Feed, assess_rules, news_alignment, parse_feed
 from app.data.providers import SimulatedProvider
+from sqlalchemy import select
+
 from app.engine import backtest as bt
 from app.instruments import get
 
@@ -495,3 +497,97 @@ def test_each_backtest_trade_gets_a_chart_snapshot(monkeypatch, tmp_path):
             if t["closed"] and not ch["note"]:
                 assert datetime.fromisoformat(times[-1]) >= datetime.fromisoformat(t["closed"])
         assert c.get("/api/backtests/5/chart", params={"symbol": "EURUSD", "time": "nope"}).status_code == 404
+
+
+def _wait(cond, timeout=30.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _fresh_app(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cancel.db")
+    monkeypatch.setenv("API_TOKEN", "tok")
+    from app.config import get_settings
+    get_settings.cache_clear()
+    from app.api import main
+    return main
+
+
+def test_cancel_stops_the_worker_and_the_run_can_be_deleted(monkeypatch, tmp_path):
+    """Cancelling frees the single worker process at once, keeps the trades found so far, and leaves
+    nothing behind after a delete (SQLite then reuses the id for the next run)."""
+    import time
+    from fastapi.testclient import TestClient
+    main = _fresh_app(monkeypatch, tmp_path)
+    from app.data import history
+    from app.db.models import CacheEntry
+    sim = SimulatedProvider()
+
+    async def load(md, sf, inst, tf, s, e):
+        return (await sim.history(inst, tf, s.astimezone(timezone.utc), e.astimezone(timezone.utc))).df, "simulated", True
+
+    monkeypatch.setattr(history, "load", load)
+    h = {"X-API-Token": "tok"}
+    # Hours of simulation: it can only end by being cancelled.
+    body = {"symbols": ["EURUSD"], "start": "2026-01-01T00:00:00Z", "end": "2026-12-01T00:00:00Z"}
+    with TestClient(main.app) as c:
+        body["builtins"] = [c.get("/api/strategies").json()["builtin"][0]["key"]]
+        rid = c.post("/api/backtests", json=body, headers=h).json()["id"]
+        url = f"/api/backtests/{rid}"
+
+        def simulating():
+            p = c.get(url).json()["progress"]
+            return p and p["stage"].startswith("Simulating") and p["pct"] > 11
+        assert _wait(simulating)
+        assert c.post(f"{url}/cancel").status_code == 401
+        assert c.delete(url).status_code == 401
+        assert c.delete(url, headers=h).status_code == 409          # running: cancel it first
+        assert c.post(f"{url}/cancel", headers=h).json()["status"] == "cancelled"
+        run = c.get(url).json()
+        assert run["status"] == "cancelled" and run["finished_at"] and run["progress"] is None
+        assert c.get(f"{url}/live").json()["status"] == "cancelled"
+        assert c.post(f"{url}/cancel", headers=h).status_code == 409
+        # The worker is free again within a few seconds.
+        t0 = time.monotonic()
+        bt._executor().submit(int, 1).result(timeout=20)
+        assert time.monotonic() - t0 < 10
+        assert c.get(url).json()["status"] == "cancelled"           # not overwritten as failed or ok
+
+        with main.rt.sf() as db:
+            db.merge(CacheEntry(key=f"backtest.trades.{rid}", value={"trades": []}))
+            db.merge(CacheEntry(key=f"backtest.chart.{rid}.EURUSD.t", value={}))
+            db.merge(CacheEntry(key=f"backtest.chart.{rid}0.EURUSD.t", value={}))      # another run's chart
+            db.commit()
+        assert c.delete(url, headers=h).json() == {"deleted": rid}
+        assert c.get(url).status_code == 404 and c.delete(url, headers=h).status_code == 404
+        assert c.post(f"{url}/cancel", headers=h).status_code == 404
+        with main.rt.sf() as db:
+            left = [k for k in db.scalars(select(CacheEntry.key)) if k.startswith("backtest.")]
+        assert left == [f"backtest.chart.{rid}0.EURUSD.t"]
+
+
+def test_a_simulation_does_not_continue_under_a_reused_run_id(tmp_path):
+    from app.db.models import BacktestRun, CacheEntry, make_session_factory
+    url = f"sqlite:///{tmp_path}/reuse.db"
+    sf = make_session_factory(url)
+    with sf() as db:
+        old = BacktestRun(config={})
+        db.add(old)
+        db.commit()
+        rid, started = old.id, old.created_at
+        p = bt.Progress(url, rid, started=started)
+        assert not p.cancelled() and not p.span(0, 1, "x").cancelled()
+        db.delete(old)
+        db.commit()
+        assert p.cancelled()
+        db.add(BacktestRun(id=rid, config={}, created_at=started + timedelta(seconds=1)))
+        db.commit()
+    assert p.cancelled() and p.span(0, 1, "x").cancelled()
+    p(0.5, force=True)
+    with sf() as db:
+        assert db.get(CacheEntry, f"backtest.progress.{rid}") is None

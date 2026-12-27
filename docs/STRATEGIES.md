@@ -194,6 +194,14 @@ Change any instrument under **Best sessions per instrument** on the Strategies p
 stored in `best_session_overrides` and "Reset to default" removes them. Session hours are DST-aware
 and shown in WAT.
 
+## Cancelling and deleting backtests
+
+A running or queued backtest has a **Cancel** button in the Runs list and on its own page
+(`POST /api/backtests/{id}/cancel`). It stops within about a second and keeps the trades found so
+far, without a full report. Finished, failed and cancelled runs have a **Delete** button, and the
+Runs list can delete several at once (`DELETE /api/backtests/{id}`). Deleting removes the run, its
+trades and its charts for good; downloaded price history is kept.
+
 ## Trade charts in backtests
 
 Click any trade on a backtest page, while it runs or after it finishes, to see an M15 chart of it:

@@ -92,7 +92,7 @@ One row per backtest started from the API or dashboard.
 |---|---|---|
 | id | int | |
 | created_at, finished_at | timestamptz | |
-| status | text | running, ok, failed |
+| status | text | running, ok, failed, cancelled |
 | config | json | Request (symbols, period, threshold, folds) |
 | summary | json | Metrics, breakdowns, walk-forward, limitations |
 | trades | json | Every candidate trade with gross/cost/net R |

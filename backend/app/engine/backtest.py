@@ -19,6 +19,7 @@ import asyncio
 import logging
 import math
 import multiprocessing
+import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, field
@@ -26,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import select
 
 from ..analysis import levels as levels_mod
 from ..analysis.mtf import analyse_frames
@@ -116,6 +118,10 @@ class BTTrade:
     balance: float | None = None       # account balance after this trade closed
 
 
+def _utc(d: datetime) -> datetime:
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)     # SQLite returns naive datetimes
+
+
 def chart_key(run_id, symbol: str, time: str) -> str:
     return f"backtest.chart.{run_id}.{symbol}.{time}"
 
@@ -182,6 +188,11 @@ def simulate_trade(tr: BTTrade, order_type: str, m15_after: pd.DataFrame, t: dat
 # ------------------------------------------------------------------ progress
 _progress_sf: dict = {}
 _progress_last: dict = {}
+CANCEL_CHECK_S = 1.0     # how often a simulation looks whether its run was cancelled
+
+
+class BacktestCancelled(Exception):
+    """The run was cancelled or deleted while it was being simulated."""
 
 
 @dataclass
@@ -189,20 +200,42 @@ class Progress:
     """Reports how far a run is, into the cache table (key backtest.progress.<run_id>).
 
     Plain data, so it can be sent to the worker process, which writes its own updates.
-    lo/hi map this stage's 0-1 onto the run's overall 0-1. Writes are throttled."""
+    lo/hi map this stage's 0-1 onto the run's overall 0-1. Writes are throttled.
+    started is the run's created_at. With it set, the simulation stops once the run is no longer
+    running; SQLite can reuse a deleted run's id, so the id alone does not identify a run."""
     db_url: str | None
     run_id: int
     lo: float = 0.0
     hi: float = 1.0
     stage: str = ""
+    started: datetime | None = None
+
+    def _active(self, db) -> bool:
+        if self.started is None:
+            return True
+        from ..db.models import BacktestRun
+        row = db.execute(select(BacktestRun.status, BacktestRun.created_at)
+                         .where(BacktestRun.id == self.run_id)).first()
+        return row is not None and row.status == "running" and _utc(row.created_at) == _utc(self.started)
+
+    def cancelled(self) -> bool:
+        if not self.db_url or self.started is None:
+            return False
+        try:
+            from ..db.models import make_session_factory
+            sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
+            with sf() as db:
+                return not self._active(db)
+        except Exception:  # a failed check must never stop a run
+            log.debug("cancel check failed", exc_info=True)
+            return False
 
     def span(self, lo: float, hi: float, stage: str) -> "Progress":
-        return Progress(self.db_url, self.run_id, lo, hi, stage)
+        return Progress(self.db_url, self.run_id, lo, hi, stage, self.started)
 
     def __call__(self, frac: float, force: bool = False) -> None:
         if not self.db_url:
             return
-        import time
         pct = round(100 * (self.lo + (self.hi - self.lo) * max(0.0, min(frac, 1.0))), 1)
         last = _progress_last.get(self.run_id)
         now = time.monotonic()
@@ -213,6 +246,8 @@ class Progress:
             from ..db.models import CacheEntry, make_session_factory
             sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
             with sf() as db:
+                if not self._active(db):
+                    return
                 db.merge(CacheEntry(key=f"backtest.progress.{self.run_id}",
                                     value={"pct": pct, "stage": self.stage},
                                     updated_at=datetime.now(timezone.utc)))
@@ -228,6 +263,8 @@ class Progress:
             from ..db.models import CacheEntry, make_session_factory
             sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
             with sf() as db:
+                if not self._active(db):
+                    return
                 db.merge(CacheEntry(key=chart_key(self.run_id, tr.symbol, tr.time), value=chart,
                                     updated_at=datetime.now(timezone.utc)))
                 db.commit()
@@ -243,6 +280,8 @@ class Progress:
             sf = _progress_sf.get(self.db_url) or _progress_sf.setdefault(self.db_url, make_session_factory(self.db_url))
             key = f"backtest.trades.{self.run_id}"
             with sf() as db:
+                if not self._active(db):
+                    return
                 row = db.get(CacheEntry, key)
                 items = list((row.value or {}).get("trades", [])) if row else []
                 items.append(asdict(tr))
@@ -266,7 +305,12 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
     from .trade_rules import TradeRules
     rules = TradeRules.model_validate(cfg.rules) if cfg.rules is not None else None
     n_times = max(len(times), 1)
+    next_check = 0.0
     for k, t in enumerate(times):
+        if progress is not None and time.monotonic() >= next_check:
+            if progress.cancelled():
+                raise BacktestCancelled(f"run {progress.run_id} was cancelled")
+            next_check = time.monotonic() + CANCEL_CHECK_S
         if progress is not None and k % 10 == 0:
             progress(k / n_times)
         if not sessions.market_open(inst, t.to_pydatetime()):
