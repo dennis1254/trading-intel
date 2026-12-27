@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { post, send } from "@/lib/api";
 import { useToken } from "@/lib/useApi";
+import { confirmDialog } from "./ConfirmDialog";
 
 /** Cancel button for a running backtest, Delete button for one that has ended. */
 export function RunActions({ id, status, onCancelled, onDeleted, compact = false }: {
@@ -13,8 +14,12 @@ export function RunActions({ id, status, onCancelled, onDeleted, compact = false
   const running = status === "running";
 
   async function act() {
-    if (!window.confirm(running ? `Cancel backtest #${id}? The trades found so far are kept.`
-      : `Delete backtest #${id} with its trades and charts? This cannot be undone.`)) return;
+    const ok = await confirmDialog(running
+      ? { title: `Cancel backtest #${id}?`, message: "It stops now. The trades found so far are kept, but there is no full report.",
+          confirmLabel: "Cancel backtest", dismissLabel: "Keep running" }
+      : { title: `Delete backtest #${id}?`, message: "This removes the run with its trades and charts. This cannot be undone.",
+          confirmLabel: "Delete", danger: true });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {

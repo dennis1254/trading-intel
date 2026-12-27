@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import "./globals.css";
+import { ConfirmHost } from "@/components/ConfirmDialog";
 import { Shell } from "@/components/Shell";
 
 export const metadata: Metadata = {
@@ -15,6 +16,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <Suspense fallback={<div className="min-h-screen" />}>
           <Shell>{children}</Shell>
         </Suspense>
+        <ConfirmHost />
       </body>
     </html>
   );

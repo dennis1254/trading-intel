@@ -6,6 +6,7 @@ import { useApi, useToken } from "@/lib/useApi";
 import { money, pct, post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { ProgressBar } from "@/components/RunProgress";
+import { confirmDialog } from "@/components/ConfirmDialog";
 import { RunActions } from "@/components/RunActions";
 
 export function BacktestsView() {
@@ -33,7 +34,10 @@ export function BacktestsView() {
   const deletable: number[] = (list.data ?? []).filter((r) => r.status !== "running").map((r) => r.id);
   const selected = ticked.filter((id) => deletable.includes(id));
   async function deleteSelected() {
-    if (!window.confirm(`Delete ${selected.length} backtest${selected.length === 1 ? "" : "s"} with their trades and charts? This cannot be undone.`)) return;
+    const one = selected.length === 1;
+    if (!await confirmDialog({ title: one ? `Delete backtest #${selected[0]}?` : `Delete ${selected.length} backtests?`,
+      message: `This removes the ${one ? "run with its" : "runs with their"} trades and charts. This cannot be undone.`,
+      confirmLabel: "Delete", danger: true })) return;
     setDeleting(true);
     setDeleteError(null);
     try {

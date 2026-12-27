@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
+import { confirmDialog } from "@/components/ConfirmDialog";
 import TradeHistory from "@/components/TradeHistory";
 
 type S = Record<string, any>;
@@ -307,7 +308,8 @@ export default function Trading() {
               {st.killed
                 ? <button className="secondary" disabled={!token} onClick={() => act(() => post("/api/exec/resume"), "Kill switch released.")}>Resume</button>
                 : <button className="danger !border-rose-500 !bg-rose-600 !px-5 !py-2 font-semibold !text-white hover:!bg-rose-500" disabled={!token}
-                    onClick={() => { if (window.confirm("Kill switch: cancel every pending order and close every open position the platform opened, and stop new orders?")) act(() => post("/api/exec/kill"), "Kill switch engaged."); }}>
+                    onClick={async () => { if (await confirmDialog({ title: "Engage the kill switch?", message: "This cancels every pending order, closes every open position the platform opened, and stops new orders.",
+                      confirmLabel: "Close all and stop", dismissLabel: "Go back", danger: true })) act(() => post("/api/exec/kill"), "Kill switch engaged."); }}>
                     KILL SWITCH: close all and stop</button>}
             </div>
             <p className="mt-3 text-xs text-zinc-500">Only published signals from the hourly scan are executed (not manual scans), never from simulated data, always with a stop-loss. Trades you place yourself in MT5 are never touched.</p>
