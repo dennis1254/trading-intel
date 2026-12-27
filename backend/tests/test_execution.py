@@ -305,6 +305,17 @@ def test_all_pairs_keeps_the_saved_selection(sf):
     assert run(e.execute(add_signal(sf), NOW))["status"] == "open"
 
 
+def test_commodities_are_not_auto_traded_until_included(sf):
+    e = make(sf)                                                  # "trade every pair"
+    r = run(e.execute(add_signal(sf, symbol="USOIL"), NOW))
+    assert r["status"] == "skipped" and "Include commodities" in r["reason"]
+    assert e.settings().symbol_allowed("XAUUSD") and e.settings().symbol_allowed("EURUSD")
+    e.update_settings({"commodities": True})
+    assert e.settings().symbol_allowed("USOIL")
+    e.update_settings({"all_symbols": False, "symbols": ["XNGUSD"]})   # the ticked list decides
+    assert e.settings().symbol_allowed("XNGUSD") and not e.settings().symbol_allowed("USOIL")
+
+
 # NOW is Monday 14 Dec 2026, 10:05 UTC = 11:05 WAT: London is open, New York is not.
 def test_session_filter_only_trades_in_ticked_sessions(sf):
     e = make(sf, session_filter=True, sessions=["New York"])

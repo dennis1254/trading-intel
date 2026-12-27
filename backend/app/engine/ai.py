@@ -31,7 +31,8 @@ FACT_KEYS = ["symbol", "direction", "setup_type", "order_type", "status", "entry
 
 
 class _CcyBias(BaseModel):
-    asset: str = Field(description="Currency code (USD, EUR...) or asset (XAU, BTC, NAS100...)")
+    asset: str = Field(description="Currency code (USD, EUR...) or asset (XAU, BTC, NAS100, USOIL, UKOIL, XNG "
+                                   "natural gas, XPT, XPD, XCU copper, XAL aluminium, XNI nickel, XPB lead, XZN zinc...)")
     bias: str = Field(description="bullish or bearish")
 
 
@@ -46,7 +47,7 @@ class _NewsAssessment(BaseModel):
 
 
 NEWS_SYSTEM = (
-    "You classify financial headlines for an FX/metals/indices/crypto desk. Judge only from the headline and "
+    "You classify financial headlines for an FX/metals/commodities/indices/crypto desk. Judge only from the headline and "
     "summary given; do not add facts. List only assets whose price the item plausibly moves, with direction. "
     "Mark confirmed=false for rumours, unnamed sources or speculation. Official central-bank releases are confirmed. "
     "If the item is administrative or market-irrelevant, set relevant=false and assets=[]."

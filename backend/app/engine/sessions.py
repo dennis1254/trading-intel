@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from ..instruments import Category, Instrument
+from ..instruments import BASE_METALS, Category, Instrument
 
 WAT = ZoneInfo("Africa/Lagos")
 NY = ZoneInfo("America/New_York")
@@ -34,8 +34,10 @@ SESSIONS = [
 SESSION_AFFINITY = {
     "Sydney": {"AUD", "NZD"},
     "Asian": {"JPY", "AUD", "NZD", "CNH", "SGD", "HKD", "THB", "INR", "JPN225"},
-    "London": {"EUR", "GBP", "CHF", "NOK", "SEK", "PLN", "HUF", "ZAR", "TRY", "XAU", "XAG", "GER40", "UK100", "ILS"},
-    "New York": {"USD", "CAD", "MXN", "XAU", "XAG", "NAS100", "US30", "SPX500"},
+    "London": {"EUR", "GBP", "CHF", "NOK", "SEK", "PLN", "HUF", "ZAR", "TRY", "XAU", "XAG", "GER40", "UK100", "ILS",
+               "USOIL", "UKOIL", "XPT", "XPD", "XCU", "XAL", "XNI", "XPB", "XZN"},
+    "New York": {"USD", "CAD", "MXN", "XAU", "XAG", "NAS100", "US30", "SPX500",
+                 "USOIL", "UKOIL", "XNG", "XPT", "XPD", "XCU"},
 }
 
 
@@ -66,8 +68,12 @@ def market_open(inst: Instrument, now: datetime) -> bool:
     if not fx_market_open(now):
         return False
     ny_t = now.astimezone(NY).time()
-    # Metals and index CFDs pause for the daily 17:00-18:00 NY maintenance break.
-    if inst.category in (Category.METAL, Category.INDEX) and time(17, 0) <= ny_t < time(18, 0):
+    # Base metals: LME electronic trading, 01:00-19:00 London, Monday to Friday.
+    if inst.symbol in BASE_METALS:
+        ldn = now.astimezone(ZoneInfo("Europe/London"))
+        return ldn.weekday() < 5 and time(1, 0) <= ldn.time() < time(19, 0)
+    # Metals, commodities and index CFDs pause for the daily 17:00-18:00 NY maintenance break.
+    if inst.category in (Category.METAL, Category.COMMODITY, Category.INDEX) and time(17, 0) <= ny_t < time(18, 0):
         return False
     return True
 
@@ -127,12 +133,13 @@ BEST_SESSION_CHOICES = ("Sydney", "Asian", "London", "New York", "London/New Yor
 def default_best_sessions(inst: Instrument) -> list[str]:
     """Default sessions an instrument trades best in.
 
-    Indices: their home session only. Crypto: London and New York. Currencies and metals:
-    the sessions of their two currencies; when that is London plus New York, the New York
+    Indices and commodities: their home sessions only (the USD side is ignored). Crypto: London
+    and New York. Currencies and metals: the sessions of their two currencies; when that is London plus New York, the New York
     part is narrowed to the London/New York overlap (the most liquid window)."""
     if inst.trades_24_7:
         return ["London", "New York"]
-    names = [n for n, aff in SESSION_AFFINITY.items() if inst.base in aff] if inst.category == Category.INDEX \
+    names = [n for n, aff in SESSION_AFFINITY.items() if inst.base in aff] \
+        if inst.category in (Category.INDEX, Category.COMMODITY) \
         else [n for n, aff in SESSION_AFFINITY.items() if {inst.base, inst.quote} & aff]
     if "London" in names and "New York" in names:
         names = [n for n in names if n != "New York"] + ["London/New York overlap"]

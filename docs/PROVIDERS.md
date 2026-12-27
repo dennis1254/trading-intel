@@ -5,7 +5,7 @@ before subscribing.
 
 ## Load the platform puts on a provider
 
-Per hourly cycle: about 55 instruments × (H1 + D1 + quote) in stage 1, plus 20 shortlisted × 4
+Per hourly cycle: about 70 instruments × (H1 + D1 + quote) in stage 1, plus 20 shortlisted × 4
 timeframes in stage 2, so roughly **250 requests an hour**, bursty at the start of the hour. The
 signal monitor adds one request per live signal every 5 minutes.
 
@@ -13,8 +13,8 @@ signal monitor adds one request per live signal every 5 minutes.
 
 | Provider | Coverage relevant here | Bid/ask (real spread) | History | Limits / cost | Verdict |
 |---|---|---|---|---|---|
-| **MT5 via bridge** (e.g. Exness demo) | Whatever the broker account offers: Exness covers FX majors/crosses/exotics, XAU/XAG, index CFDs (USTEC, US30, US500, DE30, UK100, JP225) | **Yes**, broker prices | Limited by the terminal's bar history | Free with a demo login; needs a Windows PC running MT5 | **First choice where OANDA is unavailable** (e.g. Nigeria). Bridge in `mt5bridge/`. Code done, tested only against a fake terminal so far. |
-| **OANDA v20** | All FX majors, crosses and most exotics, XAU/XAG crosses, index CFDs (NAS100, US30, SPX500, DE30, UK100, JP225) | **Yes**, broker prices | Years of M5-monthly candles | Free with a demo (practice) account; generous rate limit | **Best fit** for FX, metals and indices: it is a broker feed, so entries, stops and spreads match what you'd trade. Availability depends on country: Nigeria is not on the OANDA Global Markets eligibility list, so check whether you can open a demo before relying on it. |
+| **MT5 via bridge** (e.g. Exness demo) | Whatever the broker account offers: Exness covers FX majors/crosses/exotics, XAU/XAG, oil, natural gas, platinum, palladium and base metals, index CFDs (USTEC, US30, US500, DE30, UK100, JP225) | **Yes**, broker prices | Limited by the terminal's bar history | Free with a demo login; needs a Windows PC running MT5 | **First choice where OANDA is unavailable** (e.g. Nigeria). Bridge in `mt5bridge/`. Code done, tested only against a fake terminal so far. |
+| **OANDA v20** | All FX majors, crosses and most exotics, XAU/XAG crosses, WTI, Brent, natural gas, platinum, palladium, index CFDs (NAS100, US30, SPX500, DE30, UK100, JP225) | **Yes**, broker prices | Years of M5-monthly candles | Free with a demo (practice) account; generous rate limit | **Best fit** for FX, metals and indices: it is a broker feed, so entries, stops and spreads match what you'd trade. Availability depends on country: Nigeria is not on the OANDA Global Markets eligibility list, so check whether you can open a demo before relying on it. |
 | **Twelve Data** | FX majors/crosses/exotics, metals (XAU/XAG USD/EUR), crypto; no index CFDs | No (mid only, spread unknown) | Deep | Free: 8 requests/min, 800/day. Grow from $29/month (55/min, no daily cap), Pro from $99 (610/min, WebSocket) | **Best fallback.** The free tier covers only ~3 full scans a day; Grow ($29) covers hourly scanning. Spread checks fall back to a warning. |
 | **Binance public API** | Crypto spot (USDT pairs) | **Yes** | Deep | Free, no key | **Used for crypto.** Tested live. USDT is used as a USD proxy and disclosed. |
 | Polygon.io / Massive | FX, crypto, metals | Quotes on paid plans | 2009+ | Currencies plan about $49/month; free tier discontinued | Good data, but costs more than Twelve Data Grow for less relevant coverage (no index CFDs). |

@@ -31,7 +31,7 @@ export function BestSessions() {
               <p className="text-xs text-zinc-500">Session hours today (WAT): {data.schedule.map((s: any) => `${s.session} ${s.start_wat}-${s.end_wat}`).join(" · ")}.
                 The London/New York overlap is when both are open.</p>
               <div className="flex flex-wrap gap-1">
-                {["major", "minor", "exotic", "metal", "index", "crypto"].map((c) => (
+                {["major", "minor", "exotic", "metal", "commodity", "index", "crypto"].map((c) => (
                   <button key={c} className={c === cat ? "primary" : "secondary"} onClick={() => setCat(c)}>{c}</button>
                 ))}
               </div>

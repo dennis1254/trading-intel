@@ -47,6 +47,9 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 
 ### Strategies, per pair
 
+*Trade every pair* leaves commodities out until you tick **Include commodities** beside it. With *Trade only
+the pairs ticked below*, commodities are traded only if you tick them in the list.
+
 Under Settings, **Strategies used for auto-trading**:
 
 - *Every strategy that is switched on* trades signals from any strategy enabled on the Strategies page.

@@ -32,6 +32,8 @@ NY = ZoneInfo("America/New_York")
 # account-type suffixes (Exness: "m" Standard, "c" Standard Cent, ...) are matched on top.
 ALIASES: dict[str, list[str]] = {
     "XAUUSD": ["XAUUSD", "GOLD"], "XAGUSD": ["XAGUSD", "SILVER"],
+    "USOIL": ["USOIL", "XTIUSD", "WTI", "WTIUSD"], "UKOIL": ["UKOIL", "XBRUSD", "BRENT", "BRENTUSD"],
+    "XNGUSD": ["XNGUSD", "NATGAS", "NGAS"], "XPTUSD": ["XPTUSD", "PLATINUM"], "XPDUSD": ["XPDUSD", "PALLADIUM"],
     "NAS100": ["USTEC", "NAS100", "US100", "NDX100", "NQ100"],
     "US30": ["US30", "DJ30", "WS30", "DOW30"],
     "SPX500": ["US500", "SPX500", "SP500"],

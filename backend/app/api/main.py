@@ -22,7 +22,7 @@ from ..engine import sessions
 from ..engine import strategies as strat
 from ..engine import trade_rules
 from ..engine.scanner import risk_config
-from ..instruments import INSTRUMENTS, get as get_inst
+from ..instruments import BASE_METALS, INSTRUMENTS, get as get_inst
 from ..runtime import Runtime
 
 rt: Runtime | None = None
@@ -174,6 +174,8 @@ def instrument(symbol: str):
     if inst.is_exchange_futures:   # TradingView perpetual tickers: BINANCE:BTCUSDT.P, GATEIO:BTCUSDT.P
         ex = "BINANCE" if "binance_futures" in inst.provider_symbols else "GATEIO"
         tv = f"{ex}:{next(iter(inst.provider_symbols.values())).replace('_', '')}.P"
+    elif inst.symbol in BASE_METALS:   # no TradingView symbol mapped that is priced per tonne like the broker
+        tv = None
     else:
         tv = (f"{'BINANCE' if inst.trades_24_7 else tv_prefix}:"
               f"{inst.provider_symbols.get('binance', inst.provider_symbols.get('oanda', inst.symbol)).replace('_', '')}")
@@ -266,7 +268,7 @@ def _r_summary(closed: list[dict]) -> dict:
             "total_r": round(sum(rs), 2) if closed else None, "max_drawdown_r": round(mdd, 2)}
 
 
-CATEGORY_ORDER = ["major", "minor", "exotic", "metal", "index", "crypto", "binance_futures", "gate_futures", "other"]
+CATEGORY_ORDER = ["major", "minor", "exotic", "metal", "commodity", "index", "crypto", "binance_futures", "gate_futures", "other"]
 
 
 def _category(symbol: str, fallback: str | None = None) -> str:

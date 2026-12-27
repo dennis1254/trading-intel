@@ -134,7 +134,7 @@ async function scanner() {
      <td>${r.spread_pips ?? "-"}</td><td>${(r.best_sessions||[]).join(", ")}</td><td>${r.opportunity_score ?? "-"}</td>
      <td class="muted">${r.data_status==="ok"?r.tags.join(", "):esc(r.data_status)}</td></tr>`).join("");
   $("#scanner").innerHTML = `<div class="card"><h2>Market scanner</h2>
-    <input id="q" placeholder="Search"> <select id="cat"><option value="">All</option>${["major","minor","exotic","metal","index","crypto"].map(c=>`<option>${c}</option>`).join("")}</select>
+    <input id="q" placeholder="Search"> <select id="cat"><option value="">All</option>${["major","minor","exotic","metal","commodity","index","crypto"].map(c=>`<option>${c}</option>`).join("")}</select>
     <div class="scroll"><table><thead><tr><th>Instrument</th><th>Price</th><th>Direction</th><th>Trend str.</th><th>24h %</th><th>Volatility (ATR D1)</th>
     <th>Strength diff</th><th>Spread (pips)</th><th>Best session</th><th>Opportunity</th><th>Tags / status</th></tr></thead><tbody id="rows">${render()}</tbody></table></div></div>`;
   const upd = () => { $("#rows").innerHTML = render($("#q").value, $("#cat").value); bindRows($("#scanner")); };

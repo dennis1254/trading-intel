@@ -188,6 +188,8 @@ instrument's best sessions is open (live scans and backtests). Defaults
   London/New York overlap. Examples: EURUSD and XAUUSD London + overlap, AUDJPY Sydney + Tokyo,
   USDJPY Tokyo + New York, USDCAD New York.
 - Indices: their home session (NAS100/US30/SPX500 New York, GER40/UK100 London, JPN225 Tokyo).
+- Commodities: oil, platinum, palladium and copper London + overlap, natural gas New York, aluminium,
+  nickel, lead and zinc London. Base metals are treated as closed outside 01:00-19:00 London.
 - Crypto: London and New York.
 
 Change any instrument under **Best sessions per instrument** on the Strategies page; edits are

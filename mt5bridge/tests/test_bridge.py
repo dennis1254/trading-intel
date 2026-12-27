@@ -67,6 +67,14 @@ def test_exness_standard_suffixes_resolve():
                  "SPX500": "US500m", "GER40": "DE30m", "UK100": "UK100m", "JPN225": "JP225m", "BTCUSD": "BTCUSDm"}
 
 
+def test_commodities_resolve():
+    names = ["USOILm", "UKOILm", "XNGUSDm", "XPTUSDm", "XPDUSDm", "XCUUSDm", "XALUSDm", "XNIUSDm", "XPBUSDm", "XZNUSDm"]
+    for n in names:
+        assert pick_symbol(n[:-1], names) == n
+    assert pick_symbol("USOIL", ["XTIUSD"]) == "XTIUSD" and pick_symbol("UKOIL", ["XBRUSD"]) == "XBRUSD"
+    assert pick_symbol("USOIL", ["UKOILm"]) is None
+
+
 def test_raw_and_cent_accounts_and_unknowns():
     assert pick_symbol("EURUSD", ["EURUSD", "EURUSDc"]) == "EURUSD"      # exact beats suffix
     assert pick_symbol("EURUSD", ["EURUSDc"]) == "EURUSDc"

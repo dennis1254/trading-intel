@@ -35,7 +35,7 @@ from sqlalchemy import select
 from .analysis import structure
 from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
 from .engine.strategies import strategy_key
-from .instruments import INSTRUMENTS
+from .instruments import INSTRUMENTS, Category
 
 log = logging.getLogger(__name__)
 LIVE_CONFIRMATION = "TRADE REAL MONEY"
@@ -135,10 +135,13 @@ class ExecSettings(BaseModel):
     exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
     max_signal_age_min: int = Field(20, ge=1, le=240)
     max_entry_drift_r: float = Field(0.25, ge=0, le=1)
-    # Which pairs may be auto-traded. all_symbols on = every MT5 instrument; off = only those in `symbols`.
+    # Which pairs may be auto-traded. all_symbols on = every MT5 instrument (see commodities); off = only those in `symbols`.
     # The list is kept when all_symbols is switched back on, so the choice is not lost.
     all_symbols: bool = True
     symbols: list[str] = Field(default_factory=list)
+    # With all_symbols on, commodities (oil, gas, platinum, base metals...) are still left out until this is on, so
+    # adding them to the platform never started trading them for anyone. With all_symbols off, `symbols` decides.
+    commodities: bool = False
     # Which strategies' signals may be auto-traded. all_strategies on = any strategy switched on for signals;
     # off = only those in `strategies` (built-in key or "custom:<name>"). Kept when switched back on.
     all_strategies: bool = True
@@ -200,7 +203,11 @@ class ExecSettings(BaseModel):
         return None
 
     def symbol_allowed(self, symbol: str) -> bool:
-        return self.all_symbols or symbol.upper() in self.symbols
+        symbol = symbol.upper()
+        if not self.all_symbols:
+            return symbol in self.symbols
+        inst = INSTRUMENTS.get(symbol)
+        return self.commodities or inst is None or inst.category != Category.COMMODITY
 
     def strategy_block(self, symbol: str, key: str | None) -> str | None:
         """Why a signal from strategy `key` on `symbol` may not be auto-traded, or None when it may."""
@@ -396,6 +403,8 @@ class Executor:
         if _inst is not None and _inst.is_exchange_futures:
             return skip("exchange futures signals are alerts only: auto-trading runs through your MT5 broker", symbol=sym)
         if not cfg.symbol_allowed(sym):
+            if cfg.all_symbols:
+                return skip(f"{sym} is a commodity: tick Include commodities under Settings to auto-trade it", symbol=sym)
             return skip(f"{sym} is not on the list of pairs eligible for auto-trading", symbol=sym)
         why = cfg.strategy_block(sym, data["strategy"])
         if why:

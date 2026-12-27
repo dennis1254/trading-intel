@@ -334,7 +334,9 @@ class SimulatedProvider(Provider):
     """DEVELOPMENT SIMULATION ONLY. Deterministic random walk. Never used for signals users act on."""
     name = "simulated"
     simulated = True
-    SEED_PRICES = {"JPY": 150.0, "XAU": 2650.0, "XAG": 31.0, "BTC": 95_000.0, "ETH": 3_500.0}
+    SEED_PRICES = {"JPY": 150.0, "XAU": 2650.0, "XAG": 31.0, "USOIL": 65.0, "UKOIL": 69.0, "XNG": 3.5,
+                   "XPT": 1_600.0, "XPD": 1_400.0, "XCU": 11_000.0, "XAL": 2_800.0, "XNI": 15_000.0, "XPB": 2_000.0,
+                   "XZN": 3_000.0, "BTC": 95_000.0, "ETH": 3_500.0}
 
     def supports(self, inst: Instrument) -> bool:
         return True
