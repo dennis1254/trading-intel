@@ -1,10 +1,12 @@
 "use client";
 import { Fragment, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useApi } from "@/lib/useApi";
 import { dirClass, fmt, money, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
 import { RunProgress } from "@/components/RunProgress";
+import { RunActions } from "@/components/RunActions";
 import { LiveTrades } from "@/components/LiveTrades";
 import { TradeChart } from "@/components/TradeChart";
 
@@ -19,18 +21,25 @@ export function BacktestDetailView({ id }: { id: string }) {
   const wf = s?.walk_forward;
   const acc = s?.account;
   const sized = pub.filter((t) => t.pnl != null).sort((a, b) => (a.closed ?? "9999").localeCompare(b.closed ?? "9999"));
+  const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
 
   return (
     <div className="space-y-4">
       <State loading={loading} error={error} />
+      {data && (
+        <div className="flex justify-end">
+          <RunActions id={id} status={data.status} onCancelled={reload} onDeleted={() => router.push("/backtests")} />
+        </div>
+      )}
       {data && !s && cfg && (
         <h1 className="text-lg font-semibold">Backtest #{data.id}: {cfg.symbols?.join(", ")} · {cfg.start?.slice(0, 10)} → {cfg.end?.slice(0, 10)}</h1>
       )}
       {data?.status === "running" && (
         <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">Trades show below as the backtest takes them; the full report appears when it finishes. The estimate improves as it runs.</p></Card>
       )}
-      {(data?.status === "running" || data?.status === "failed") && <LiveTrades id={id} running={data.status === "running"} />}
+      {(data?.status === "running" || data?.status === "failed" || data?.status === "cancelled") && <LiveTrades id={id} running={data.status === "running"} />}
+      {data?.status === "cancelled" && <Banner>Cancelled before it finished. The trades it found until then are shown; there is no full report.</Banner>}
       {data?.status === "failed" && <Banner tone="red">Failed: {data.error}</Banner>}
       {data?.simulated && <Banner>This run used SIMULATED development data. Its results say nothing about real markets.</Banner>}
       {s && (

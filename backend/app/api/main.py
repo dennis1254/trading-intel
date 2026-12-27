@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, or_, select, update
 
 import asyncio
 import logging
@@ -1018,29 +1018,40 @@ class BacktestRequest(BaseModel):
     risk_per_trade_pct: float | None = Field(None, gt=0, le=100)  # used when lot_size is None; None = settings
 
 
-async def _run_backtest(run_id: int, cfg: bt.BTConfig):
+def _finish_backtest(run_id: int, **values) -> bool:
+    """Close a run that is still running. False if it already ended, so a cancel is never overwritten."""
+    with rt.sf() as db:
+        res = db.execute(update(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.status == "running")
+                         .values(finished_at=datetime.now(timezone.utc), **values))
+        db.commit()
+        return res.rowcount > 0
+
+
+def _clear_backtest_cache(db, run_id: int) -> None:
+    """Remove everything saved beside a run: progress, live trade list and trade charts."""
+    db.execute(delete(CacheEntry).where(or_(
+        CacheEntry.key.in_([f"backtest.progress.{run_id}", f"backtest.trades.{run_id}"]),
+        CacheEntry.key.startswith(f"backtest.chart.{run_id}.", autoescape=True))))
+
+
+async def _run_backtest(run_id: int, cfg: bt.BTConfig, started: datetime):
     try:
         rep = await bt.run(rt.md, rt.sf, cfg, offload=True,
-                           progress=bt.Progress(rt.settings.database_url, run_id, stage="Starting"))
+                           progress=bt.Progress(rt.settings.database_url, run_id, stage="Starting", started=started))
 
-        def save():
-            with rt.sf() as db:
-                r = db.get(BacktestRun, run_id)
-                r.trades = rep.pop("trades")
-                r.summary, r.status, r.simulated = rep, "ok", rep.get("simulated", False)
-                r.finished_at = datetime.now(timezone.utc)
-                db.commit()
-        await asyncio.to_thread(save)
+        trades = rep.pop("trades")
+        await asyncio.to_thread(_finish_backtest, run_id, status="ok", trades=trades, summary=rep,
+                                simulated=rep.get("simulated", False))
+    except bt.BacktestCancelled:
+        pass        # the cancel request already closed the run
     except Exception as exc:
         logging.getLogger(__name__).exception("backtest %s failed", run_id)
-        with rt.sf() as db:
-            r = db.get(BacktestRun, run_id)
-            r.status, r.error, r.finished_at = "failed", str(exc)[:1000], datetime.now(timezone.utc)
-            db.commit()
+        _finish_backtest(run_id, status="failed", error=str(exc)[:1000])
     finally:
         with rt.sf() as db:
-            ok = db.get(BacktestRun, run_id).status == "ok"
-            # The live trade list is kept for a failed run, so what it found before failing stays visible.
+            r = db.get(BacktestRun, run_id)
+            ok = r is not None and r.status == "ok"
+            # The live trade list is kept for a failed or cancelled run, so what it found stays visible.
             for key in [f"backtest.progress.{run_id}"] + ([f"backtest.trades.{run_id}"] if ok else []):
                 row = db.get(CacheEntry, key)
                 if row:
@@ -1062,6 +1073,7 @@ def _progress(db, r: BacktestRun) -> dict | None:
 
 
 _bt_tasks: set = set()
+_bt_runs: dict[int, asyncio.Task] = {}      # run id -> its task, while it runs
 
 
 def _mark_interrupted_backtests() -> None:
@@ -1097,11 +1109,47 @@ async def start_backtest(req: BacktestRequest):
         run = BacktestRun(config=req.model_dump(mode="json"))
         db.add(run)
         db.commit()
-        run_id = run.id
-    task = asyncio.create_task(_run_backtest(run_id, cfg))
-    _bt_tasks.add(task)
-    task.add_done_callback(_bt_tasks.discard)
+        run_id, started = run.id, run.created_at
+        _clear_backtest_cache(db, run_id)       # SQLite can reuse the id of a deleted run
+        db.commit()
+    task = asyncio.create_task(_run_backtest(run_id, cfg, started))
+    _bt_runs[run_id] = task
+
+    def done(t: asyncio.Task) -> None:
+        if _bt_runs.get(run_id) is t:
+            del _bt_runs[run_id]
+    task.add_done_callback(done)
     return {"id": run_id, "status": "running"}
+
+
+@app.post("/api/backtests/{run_id}/cancel", dependencies=[Depends(require_token)])
+async def cancel_backtest(run_id: int):
+    """Stop a running or queued backtest. The trades it took so far stay visible until it is deleted."""
+    with rt.sf() as db:
+        if not db.get(BacktestRun, run_id):
+            raise HTTPException(404, "Backtest not found")
+    if not _finish_backtest(run_id, status="cancelled"):
+        raise HTTPException(409, "This backtest is not running")
+    # Ends loading and waiting at once; a simulation in the worker process sees the new status and stops itself.
+    task = _bt_runs.get(run_id)
+    if task:
+        task.cancel()
+    return {"id": run_id, "status": "cancelled"}
+
+
+@app.delete("/api/backtests/{run_id}", dependencies=[Depends(require_token)])
+def delete_backtest(run_id: int):
+    """Delete a finished, failed or cancelled backtest with its trades and charts."""
+    with rt.sf() as db:
+        r = db.get(BacktestRun, run_id)
+        if not r:
+            raise HTTPException(404, "Backtest not found")
+        if r.status == "running":
+            raise HTTPException(409, "This backtest is still running. Cancel it first.")
+        _clear_backtest_cache(db, run_id)
+        db.delete(r)
+        db.commit()
+    return {"deleted": run_id}
 
 
 @app.get("/api/backtests")

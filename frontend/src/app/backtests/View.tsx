@@ -3,9 +3,10 @@ import Link from "next/link";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useApi, useToken } from "@/lib/useApi";
-import { money, pct, post, wat } from "@/lib/api";
+import { money, pct, post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { ProgressBar } from "@/components/RunProgress";
+import { RunActions } from "@/components/RunActions";
 
 export function BacktestsView() {
   const list = useApi<any[]>("/api/backtests", 4_000);
@@ -26,6 +27,22 @@ export function BacktestsView() {
   const [f, setF] = useState({ symbols: "BTCUSD", start: "2026-06-01", end: "2026-12-01", threshold: "75", folds: "4", capital: "10000", lots: "", risk: "" });
   const [msg, setMsg] = useState<string | null>(null);
   const token = useToken();
+  const [ticked, setTicked] = useState<number[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletable: number[] = (list.data ?? []).filter((r) => r.status !== "running").map((r) => r.id);
+  const selected = ticked.filter((id) => deletable.includes(id));
+  async function deleteSelected() {
+    if (!window.confirm(`Delete ${selected.length} backtest${selected.length === 1 ? "" : "s"} with their trades and charts? This cannot be undone.`)) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      for (const id of selected) await send("DELETE", `/api/backtests/${id}`);
+      setTicked([]);
+    } catch (err) { setDeleteError(err instanceof Error ? err.message : String(err)); }
+    setDeleting(false);
+    list.reload();
+  }
   async function start(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -71,18 +88,31 @@ export function BacktestsView() {
         {msg && <p className="mt-2 text-sm text-zinc-400">{msg}</p>}
         <p className="mt-2 text-xs text-zinc-500">Uses the same setup engine as the live scanner on completed candles only, with typical spreads, slippage and commission deducted. Historical data comes from your configured providers.</p>
       </Card>
-      <Card title="Runs">
+      <Card title="Runs" right={selected.length > 0 && (
+        <button type="button" className="danger" disabled={deleting || !token} title={token ? undefined : "Set your API token on the Settings page first"} onClick={deleteSelected}>
+          {deleting ? "Deleting…" : `Delete selected (${selected.length})`}
+        </button>
+      )}>
+        {deleteError && <Banner tone="red">Could not delete: {deleteError}</Banner>}
         <State loading={list.loading} error={list.error} />
         {list.data && !list.data.length && <p className="text-sm text-zinc-500">No backtests yet.</p>}
         {list.data && list.data.length > 0 && (
-          <Table head={["#", "Started", "Instruments", "Period", "Status", "Published trades", "Win rate", "Expectancy (R)", "PF", "Capital → final"]}>
+          <Table head={[
+            <input key="all" type="checkbox" aria-label="Select all finished backtests" disabled={!deletable.length}
+              checked={deletable.length > 0 && selected.length === deletable.length}
+              onChange={(e) => setTicked(e.target.checked ? deletable : [])} />,
+            "#", "Started", "Instruments", "Period", "Status", "", "Published trades", "Win rate", "Expectancy (R)", "PF", "Capital → final"]}>
             {list.data.map((r) => (
               <tr key={r.id}>
+                <td>{r.status !== "running" && <input type="checkbox" aria-label={`Select backtest #${r.id}`} checked={ticked.includes(r.id)}
+                  onChange={(e) => setTicked(e.target.checked ? [...ticked, r.id] : ticked.filter((x) => x !== r.id))} />}</td>
                 <td><Link className="link" href={`/backtests/${r.id}`}>#{r.id}</Link></td><td>{wat(r.created_at)}</td>
                 <td>{r.config?.symbols?.join(", ")}{r.simulated && <Pill tone="amber">SIM</Pill>}</td>
                 <td>{r.config?.start?.slice(0, 10)} → {r.config?.end?.slice(0, 10)}</td>
                 <td>{r.status === "failed" ? <span className="text-rose-400" title={r.error}>failed</span>
-                  : r.status === "running" ? <ProgressBar p={r.progress} compact /> : r.status}</td>
+                  : r.status === "running" ? <ProgressBar p={r.progress} compact />
+                  : r.status === "cancelled" ? <span className="text-zinc-500">cancelled</span> : r.status}</td>
+                <td><RunActions id={r.id} status={r.status} compact onCancelled={list.reload} onDeleted={list.reload} /></td>
                 <td>{r.published?.triggered ?? "-"}</td><td>{pct(r.published?.win_rate)}</td>
                 <td className={r.published?.expectancy_r > 0 ? "text-emerald-400" : r.published?.expectancy_r < 0 ? "text-rose-400" : ""}>{r.published?.expectancy_r ?? "-"}</td>
                 <td>{r.published?.profit_factor ?? "-"}</td>
