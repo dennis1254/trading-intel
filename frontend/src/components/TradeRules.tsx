@@ -18,7 +18,7 @@ function toggle(list: string[], v: string, on: boolean) {
   return on ? Array.from(new Set([...list, v])) : list.filter((x) => x !== v);
 }
 
-/** Take-profit before H4/D1/W1 blocks, and closing currency trades before the end of the trading day. */
+/** Take-profit before H4/D1/W1 blocks, closing currency trades before the day ends, and overbought/oversold levels. */
 export function TradeRules() {
   const { data, reload } = useApi<any>("/api/trade-rules");
   const token = useToken();
@@ -59,6 +59,13 @@ export function TradeRules() {
           ))}</div>
           <div>Close {num("eod_minutes_before")} minutes before the close</div>
           <div>No new trades in the last {num("eod_no_new_minutes")} minutes</div>
+        </div>
+        <div className="space-y-2 rounded border border-zinc-800 p-3">
+          <div className="font-medium">Overbought and oversold (H1 RSI)</div>
+          <p className="text-xs text-zinc-400">Buying when overbought, or selling when oversold, takes points off the score and puts a warning on the signal. 70 and 30 are the standard levels; 80 and 20 flag only extremes. The skip setting on the Auto-trading page uses the same levels.</p>
+          <div>Overbought at {num("rsi_overbought")} or more <span className="text-xs text-zinc-500">(55 to 95)</span></div>
+          <div>Oversold at {num("rsi_oversold")} or less <span className="text-xs text-zinc-500">(5 to 45)</span></div>
+          <div>Take {num("stretched_penalty")} points off the score <span className="text-xs text-zinc-500">(0 to 20)</span></div>
         </div>
       </div>
       <div className="mt-3 flex items-center gap-3">

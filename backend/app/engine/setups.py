@@ -17,20 +17,12 @@ from ..analysis.levels import Level
 from ..analysis.mtf import MTFResult
 from ..instruments import Instrument
 from . import risk as risk_mod
+from .trade_rules import TradeRules
 
 SCORE_WEIGHTS = {
     "htf_alignment": 20, "structure": 15, "sr_liquidity": 15, "entry_confirmation": 15,
     "risk_reward": 15, "momentum_volatility": 7, "overbought_oversold": 3, "fundamental_news": 10,
 }
-RSI_OVERBOUGHT, RSI_OVERSOLD = 70.0, 30.0    # H1 RSI(14)
-STRETCHED_PENALTY = -5.0                     # buying overbought or selling oversold
-
-
-def rsi_state(rsi: float | None) -> str | None:
-    """"overbought", "oversold" or "neutral"; None when the RSI is unknown."""
-    if rsi is None:
-        return None
-    return "overbought" if rsi >= RSI_OVERBOUGHT else "oversold" if rsi <= RSI_OVERSOLD else "neutral"
 
 
 def stretched_against(direction: str, state: str | None) -> bool:
@@ -38,12 +30,12 @@ def stretched_against(direction: str, state: str | None) -> bool:
     return (direction, state) in (("BUY", "overbought"), ("SELL", "oversold"))
 
 
-def _rsi_points(direction: str, rsi: float | None) -> float:
-    state = rsi_state(rsi)
+def _rsi_points(direction: str, rsi: float | None, rules: TradeRules) -> float:
+    state = rules.rsi_state(rsi)
     if state is None:
         return 0.0
     if stretched_against(direction, state):
-        return STRETCHED_PENALTY
+        return 0.0 - rules.stretched_penalty
     if state != "neutral":                   # oversold BUY / overbought SELL: stretched in the trade's favour
         return 3.0
     return 3.0 if (rsi >= 45 if direction == "BUY" else rsi <= 55) else 1.0
@@ -135,7 +127,7 @@ class Context:
     cfg: risk_mod.RiskConfig
     simulated: bool = False
     news: dict | None = None        # news_alignment() result; None = no news data
-    rules: object | None = None     # engine.trade_rules.TradeRules; None = no trade-management rules
+    rules: TradeRules | None = None  # engine.trade_rules.TradeRules; None = no trade-management rules
     calendar: list[dict] | None = None  # high-impact events for the currencies, -2 h to +72 h; None = unknown
     reaction: dict | None = None    # DXY / US10Y / VIX closes from MT5 (data/reaction.py); None = not loaded
 
@@ -420,7 +412,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
     if ar is not None:
         mv += 4 if 0.7 <= ar <= 1.8 else 1 if ar <= 2.5 else 0
     b["momentum_volatility"] = mv
-    b["overbought_oversold"] = _rsi_points(s.direction, ind.get("rsi"))
+    b["overbought_oversold"] = _rsi_points(s.direction, ind.get("rsi"), ctx.rules or TradeRules())
 
     # Fundamentals & news (10): currency strength 4, scheduled-event risk 3, headline news 3.
     fn = 0.0
@@ -2002,10 +1994,11 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.warnings.append("Current session is not this instrument's most liquid window.")
 
         s.rsi_h1 = ctx.mtf.indicators.get("H1", {}).get("rsi")
-        s.rsi_state = rsi_state(s.rsi_h1)
+        rsi_rules = rules or TradeRules()
+        s.rsi_state = rsi_rules.rsi_state(s.rsi_h1)
         if stretched_against(direction, s.rsi_state):
-            s.warnings.append(f"H1 RSI {s.rsi_h1:.0f} is {s.rsi_state}: a {direction} here is late in the move "
-                              f"({STRETCHED_PENALTY:g} points).")
+            s.warnings.append(f"H1 RSI {s.rsi_h1:.0f} is {s.rsi_state}: a {direction} here is late in the move"
+                              + (f" (-{rsi_rules.stretched_penalty:g} points)." if rsi_rules.stretched_penalty else "."))
 
         s.score_breakdown = score(ctx, s, blocked)
         if blocked:
