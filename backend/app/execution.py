@@ -13,6 +13,8 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      These rules only stop new orders; open trades keep being managed.
   4b. Strategy: when auto-trading is limited to chosen strategies (globally or for this pair), the
      signal's strategy must be one of them.
+  4c. Overbought/oversold: when "skip overbought buys and oversold sells" is on, a BUY published while H1 RSI
+     was overbought, or a SELL while it was oversold, is not traded.
   5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry, or if the R:R from the current price is below the setup's minimum.
@@ -34,6 +36,7 @@ from sqlalchemy import select
 
 from .analysis import structure
 from .db.models import AutoTrade, ExecLog, ExecState, ExecutedTrade, Signal
+from .engine.setups import stretched_against
 from .engine.strategies import strategy_key
 from .instruments import INSTRUMENTS, Category
 
@@ -135,6 +138,7 @@ class ExecSettings(BaseModel):
     exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
     max_signal_age_min: int = Field(20, ge=1, le=240)
     max_entry_drift_r: float = Field(0.25, ge=0, le=1)
+    skip_stretched: bool = False    # don't BUY when H1 RSI is overbought or SELL when it is oversold
     # Which pairs may be auto-traded. all_symbols on = every MT5 instrument (see commodities); off = only those in `symbols`.
     # The list is kept when all_symbols is switched back on, so the choice is not lost.
     all_symbols: bool = True
@@ -379,6 +383,7 @@ class Executor:
             data["confirmed"] = pl.get("status") == "actionable"
             data["min_rr"] = pl.get("min_rr_required", pl.get("min_rr"))
             data["strategy"] = strategy_key(sig.setup_type, pl)
+            data["rsi_h1"], data["rsi_state"] = pl.get("rsi_h1"), pl.get("rsi_state")
             data["size_mult"] = float(pl.get("size_mult") or 1.0)
             data["loss_streak"] = pl.get("loss_streak")
             data["plan"] = (strategy_exits(pl, sig.entry, sig.stop, [sig.tp1, sig.tp2, sig.tp3])
@@ -421,6 +426,13 @@ class Executor:
             return skip(f"signal is {data['status']}, not {fresh}", symbol=sym)
         if data["score"] < cfg.min_score:
             return skip(f"score {data['score']} below the execution minimum {cfg.min_score}", symbol=sym)
+        if cfg.skip_stretched:
+            if data["rsi_state"] is None:
+                return skip("H1 RSI is unknown for this signal, and auto-trading skips overbought buys and "
+                            "oversold sells", symbol=sym)
+            if stretched_against(data["direction"], data["rsi_state"]):
+                return skip(f"{sym} is {data['rsi_state']} (H1 RSI {data['rsi_h1']:.0f}): auto-trading skips "
+                            f"{data['direction']} signals here", symbol=sym)
         age = now - _utc(data["created_at"])
         if age > timedelta(minutes=cfg.max_signal_age_min):
             return skip(f"signal is {int(age.total_seconds() // 60)} min old (max {cfg.max_signal_age_min})", symbol=sym)

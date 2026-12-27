@@ -33,6 +33,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Inside your trading hours: a ticked session or custom window (only when *Trade only in the sessions or hours below* is on) | any time the market is open |
 | Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least | 75 |
+| Not a BUY while H1 RSI is overbought (70+) or a SELL while it is oversold (30 or less) (only when *Skip overbought buys and oversold sells* is on; RSI as of the scan that published the signal) | off |
 | Signal age at most | 20 min |
 | Entry confirmation has printed (the setup is not "pending confirmation") | always |
 | Real market data (never simulated), not yet filled, has a stop-loss | always |

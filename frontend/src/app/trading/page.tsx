@@ -250,6 +250,10 @@ function Settings({ s, cats, strategies, hours, onSaved, disabled }: { s: S; cat
         <label className="flex items-center gap-2 self-start pt-6">
           <input type="checkbox" checked={!!d.exit_on_choch} onChange={(e) => setD({ ...d, exit_on_choch: e.target.checked })} />
           Exit on a confirmed change of direction</label>
+        <label className="flex items-start gap-2 pt-6">
+          <input type="checkbox" className="mt-1" checked={!!d.skip_stretched} onChange={(e) => setD({ ...d, skip_stretched: e.target.checked })} />
+          <span>Skip overbought buys and oversold sells
+            <span className="block text-xs text-zinc-500">No BUY when H1 RSI is 70 or more, no SELL when it is 30 or less. The signals still appear in the app and on Telegram.</span></span></label>
       </div>
       <PairPicker d={d} setD={setD} cats={cats} />
       <StrategyPicker d={d} setD={setD} opts={strategies} cats={cats} />
