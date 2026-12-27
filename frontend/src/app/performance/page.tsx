@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useApi, useToken } from "@/lib/useApi";
 import { CATEGORY_LABEL, dirClass, fmt, pct, post, wat } from "@/lib/api";
@@ -104,6 +105,7 @@ export default function Performance() {
       <Filters f={flt} setF={setFlt} options={options} />
       <h1 className="text-lg font-semibold">Theoretical signal performance</h1>
       <p className="text-sm text-zinc-400">{d?.label ?? "Hypothetical results of published signals, tracked against later candles. Not executed trades."}</p>
+      <Link className="link text-sm" href="/insights">Why trades won or lost, and what to change</Link>
       <State loading={th.loading} error={th.error} />
       {d && (
         <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-8">

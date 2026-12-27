@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useApi } from "@/lib/useApi";
 import { dirClass, fmt, money, pct } from "@/lib/api";
@@ -9,6 +10,7 @@ import { RunProgress } from "@/components/RunProgress";
 import { RunActions } from "@/components/RunActions";
 import { LiveTrades } from "@/components/LiveTrades";
 import { TradeChart } from "@/components/TradeChart";
+import { BacktestTradeWhy } from "@/components/TradeWhy";
 
 export function BacktestDetailView({ id }: { id: string }) {
   const { data, loading, error, reload } = useApi<any>(`/api/backtests/${id}?include_trades=true`);
@@ -28,7 +30,8 @@ export function BacktestDetailView({ id }: { id: string }) {
     <div className="space-y-4">
       <State loading={loading} error={error} />
       {data && (
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-4">
+          {data.status === "ok" && <Link className="link text-sm" href={`/insights?run=${id}`}>Why trades won or lost, and what to change</Link>}
           <RunActions id={id} status={data.status} onCancelled={reload} onDeleted={() => router.push("/backtests")} />
         </div>
       )}
@@ -102,16 +105,16 @@ export function BacktestDetailView({ id }: { id: string }) {
               {trades.slice(-300).reverse().map((t) => {
                 const k = `${t.symbol}-${t.time}`;
                 return (<Fragment key={k}>
-                <tr className="cursor-pointer" title="Click for the M15 chart" onClick={() => setOpen(open === k ? null : k)}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
+                <tr className="cursor-pointer" title="Click for why it won or lost, and the M15 chart" onClick={() => setOpen(open === k ? null : k)}><td>{t.time?.slice(0, 16)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
                   <td>{t.setup_type}</td><td>{t.score}</td><td>{t.published ? "yes" : ""}</td>
                   <td className="font-mono">{fmt(t.entry)}</td><td className="font-mono">{fmt(t.stop)}</td>
                   <td>{t.gross_r}</td><td>{t.cost_r}</td><td className={t.net_r > 0 ? "text-emerald-400" : "text-rose-400"}>{t.net_r}</td>
                   <td>{t.lots ?? ""}</td><td className={t.pnl > 0 ? "text-emerald-400" : t.pnl < 0 ? "text-rose-400" : ""}>{t.pnl != null ? money(t.pnl) : ""}</td><td>{t.reason}</td></tr>
-                {open === k && <tr><td colSpan={14} className="!whitespace-normal bg-zinc-900/60"><TradeChart runId={id} trade={t} /></td></tr>}
+                {open === k && <tr><td colSpan={14} className="!whitespace-normal bg-zinc-900/60"><BacktestTradeWhy runId={id} trade={t} /><TradeChart runId={id} trade={t} /></td></tr>}
                 </Fragment>);
               })}
             </Table>
-            <p className="mt-2 text-xs text-zinc-500">Click a trade to see its M15 chart with key levels, BOS and CHOCH.</p>
+            <p className="mt-2 text-xs text-zinc-500">Click a trade to see why it won or lost, and its M15 chart with key levels, BOS and CHOCH.</p>
             {trades.length > 300 && <p className="mt-2 text-xs text-zinc-500">Showing the latest 300.</p>}
           </Card>
         </>

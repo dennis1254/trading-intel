@@ -25,7 +25,7 @@ from ..instruments import INSTRUMENTS, Instrument, core_instruments, fx_pairs
 from . import risk as risk_mod
 from . import sessions, strength
 from . import strategies as strategies_mod
-from .setups import Context, Setup, generate
+from .setups import Context, Setup, generate, market_condition
 
 log = logging.getLogger(__name__)
 WAT = ZoneInfo("Africa/Lagos")
@@ -394,6 +394,8 @@ class Scanner:
                 payload = s.to_dict() | {"position": plan.to_dict() if plan else None, "correlation": corr,
                                          "levels": analyses.get(s.symbol, {}).get("levels", [])[:8],
                                          "provider": st.provider,
+                                         "market_condition": market_condition(
+                                             analyses.get(s.symbol, {}).get("indicators") or {}),
                                          "min_rr_required": s.min_rr if s.min_rr is not None else cfg.min_rr}
                 if self.ai is not None and not s.simulated:
                     payload["ai_summary"] = self.ai.summarise_sync(payload)
