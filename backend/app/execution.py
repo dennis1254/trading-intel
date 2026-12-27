@@ -156,7 +156,8 @@ class ExecSettings(BaseModel):
     # An empty list means no strategy is auto-traded on that pair.
     pair_strategies: dict[str, list[str]] = Field(default_factory=dict)
     # Minimum score per strategy, replacing min_score for its signals, e.g. {"apa": 85, "custom:Gold scalp": 78}.
-    # A strategy that is not listed uses min_score.
+    # A strategy that is not listed uses min_score. The scanner also publishes a listed strategy's signals from this
+    # score when it is below the usual publishing floor (Scanner.publish_min).
     strategy_min_scores: dict[str, Annotated[float, Field(ge=0, le=100)]] = Field(default_factory=dict)
     # When to trade. session_filter on = only inside a ticked market session or one of trade_windows.
     # Blackouts (weekly windows and one-off periods) always block new orders, filter on or off.
@@ -250,6 +251,13 @@ def _strategy_keys(keys) -> list[str]:
         if (k in BUILTIN or (k.startswith(CUSTOM_PREFIX) and len(k) > len(CUSTOM_PREFIX))) and k not in out:
             out.append(k)
     return out
+
+
+def load_settings(session_factory) -> ExecSettings:
+    """The saved auto-trading settings, read only."""
+    with session_factory() as db:
+        st = db.get(ExecState, 1)
+        return ExecSettings.model_validate({**ExecSettings().model_dump(), **((st.settings if st else None) or {})})
 
 
 class BridgeError(Exception):

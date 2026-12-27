@@ -129,3 +129,61 @@ def test_confirmed_setup_replaces_the_unconfirmed_signal(tmp_path):
         assert new.status == "triggered"
     # An unconfirmed copy of an idea that is already confirmed is not published.
     assert sc._select_and_persist(1, {}, {}, [(st, _setup("pending_confirmation", 1.1000))], {}, later, RiskConfig()) == []
+
+
+# ------------------------------------------------------------ a strategy's own minimum score
+def _scored(strategy, score, setup_type="Breakout and retest", status="actionable"):
+    s = _setup(status, 1.1002, "market")
+    s.strategy, s.score, s.setup_type = strategy, score, setup_type
+    return s
+
+
+def test_strategy_score_lowers_the_publishing_floor_for_that_strategy_only(tmp_path):
+    sc, sf, st = _scanner(tmp_path)
+    publish = lambda s: sc._select_and_persist(1, {}, {}, [(st, s)], {}, NOW, RiskConfig())   # noqa: E731
+    assert publish(_scored("news_shock_retest", 60, "News")) == []            # nothing set: 75 as before
+    sc._strategy_scores = {"news_shock_retest": 55, "apa": 90}
+    assert publish(_scored("news_shock_retest", 54.9, "News")) == []
+    assert publish(_scored("breakout_retest", 74)) == []
+    out = publish(_scored("news_shock_retest", 55, "News"))
+    assert len(out) == 1 and out[0]["classification"] == "Below the usual minimum"
+    assert any("own minimum is 55" in w for w in out[0]["warnings"])
+    assert len(publish(_scored("apa", 80, "APA"))) == 1                        # higher: still published, just not traded
+
+
+def test_strategy_score_covers_crypto_but_not_exchange_futures(tmp_path):
+    import dataclasses
+    from app.instruments import Category, get
+    sc, _, _ = _scanner(tmp_path)
+    sc._strategy_scores = {"apa": 55}
+    btc = get("BTCUSD")
+    assert sc.publish_min(btc, _scored("apa", 60)) == 55 and sc.publish_min(btc, _scored("sweep_mss", 60)) == 80
+    fut = dataclasses.replace(btc, category=Category("binance_futures"))
+    assert sc.publish_min(fut, _scored("apa", 60)) == 80
+
+
+def test_a_higher_score_that_cannot_publish_does_not_hide_one_that_can(tmp_path):
+    sc, _, _ = _scanner(tmp_path)
+    top, shock = _scored("breakout_retest", 70), _scored("news_shock_retest", 60)
+    assert sc._pick(INST, [top, shock]) is top and sc._pick(INST, []) is None
+    sc._strategy_scores = {"news_shock_retest": 55}
+    assert sc._pick(INST, [top, shock]) is shock
+    top.score = 76
+    assert sc._pick(INST, [top, shock]) is top
+
+
+def test_a_55_signal_is_published_by_a_scan_and_auto_traded(tmp_path):
+    import asyncio
+    from test_execution import FakeMD, trader
+    from app.execution import Executor, load_settings
+    sc, sf, st = _scanner(tmp_path)
+    assert load_settings(sf).strategy_min_scores == {}
+    tr = trader()
+    e = Executor(sf, tr, FakeMD())
+    e.update_settings({"enabled": True, "min_score": 70, "strategy_min_scores": {"news_shock_retest": 55}})
+    sc._strategy_scores = load_settings(sf).strategy_min_scores
+    now = datetime.now(timezone.utc)
+    s = _scored("news_shock_retest", 55, "News Shock Retest v5.2")
+    s.expiry = now + timedelta(hours=4)
+    out = sc._select_and_persist(1, {}, {}, [(st, s)], {}, now, RiskConfig())
+    assert asyncio.run(e.on_published(out, now))[0]["status"] == "open"

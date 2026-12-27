@@ -328,7 +328,8 @@ def journal_stats(strategy: str | None = None, symbol: str | None = None, catego
         "by_setup": _r_group(closed, lambda t: t["strategy"]),
         "by_strategy_symbol": _r_group(closed, lambda t: f"{t['strategy']} · {t['symbol']}"),
         "by_session": _r_group(closed, lambda t: t["session"]),
-        "by_score_band": _r_group(closed, lambda t: "90+" if t["score"] >= 90 else "80-89" if t["score"] >= 80 else "75-79"),
+        "by_score_band": _r_group(closed, lambda t: "90+" if t["score"] >= 90 else "80-89" if t["score"] >= 80
+                                   else "75-79" if t["score"] >= 75 else "below 75"),
     }
 
 
