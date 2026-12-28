@@ -183,3 +183,63 @@ def test_stop_entry_orders():
     for bad in ({**sell, "price": 1.1005}, {**buy, "price": 1.1000}):            # already through the market
         assert c.post("/trade/order", json={**bad, "client_id": "r3"}).status_code == 409
     assert len(fake.sent) == n
+
+
+SPLIT = {**BUY, "tp1": 1.10310, "tp1_pct": 50}
+
+
+def test_split_order_opens_two_positions_with_one_risk():
+    fake = FakeTradeMT5()
+    c = make(fake, MT5_TRADING="on")
+    r = c.post("/trade/order", json={**SPLIT, "tp1_pct": 40}).json()
+    assert r["volume"] == 0.25 and r["risk_money"] == 50.0 and r["split"]["volume"] == 0.1
+    main, part = fake.positions
+    assert (main.volume, main.tp, main.comment) == (0.15, 1.1041, "ti:s1")
+    assert (part.volume, part.tp, part.comment) == (0.1, 1.1031, "ti:s1:tp1")
+    assert main.sl == part.sl == 1.0981 and r["split"]["position"] == part.ticket
+    assert c.post("/trade/order", json=SPLIT).json()["status"] == "exists" and len(fake.sent) == 2
+
+
+def test_split_limit_order_places_two_orders():
+    fake = FakeTradeMT5()
+    r = make(fake, MT5_TRADING="on").post("/trade/order", json={**SPLIT, "kind": "limit", "price": 1.0995}).json()
+    assert [o.comment for o in fake.orders] == ["ti:s1", "ti:s1:tp1"] and r["split"]["order"] == fake.orders[1].ticket
+
+
+def test_split_respects_the_minimum_lot():
+    for risk, pct, lots in ((2, 50, None), (4, 10, (0.01, 0.01)), (6, 50, (0.01, 0.02)), (20, 99, (0.01, 0.09))):
+        fake = FakeTradeMT5()                                    # $200 risk per lot
+        r = make(fake, MT5_TRADING="on").post("/trade/order", json={**SPLIT, "risk_money": risk, "tp1_pct": pct}).json()
+        if lots is None:
+            assert r["split"] is None and "cannot be split" in r["split_note"]
+            assert [(p.volume, p.tp) for p in fake.positions] == [(0.01, 1.1041)]     # whole, at the further target
+        else:
+            assert tuple(p.volume for p in fake.positions) == lots
+
+
+def test_no_split_on_a_netting_account():
+    fake = FakeTradeMT5()
+    info = fake.account_info
+    fake.account_info = lambda: SimpleNamespace(**vars(info()), margin_mode=0)
+    r = make(fake, MT5_TRADING="on").post("/trade/order", json=SPLIT).json()
+    assert r["split"] is None and "nets positions" in r["split_note"] and len(fake.positions) == 1
+
+
+def test_refused_tp1_part_leaves_a_smaller_trade_and_says_so():
+    fake = FakeTradeMT5()
+    send = fake.order_send
+    fake.order_send = lambda req: SimpleNamespace(retcode=10019, comment="No money") if req["comment"].endswith("tp1") else send(req)
+    r = make(fake, MT5_TRADING="on").post("/trade/order", json=SPLIT).json()
+    assert r["status"] == "placed" and r["split"] is None and r["volume"] == 0.12 and r["risk_money"] == 24.0
+    assert "only 0.12 of 0.25 lots" in r["split_note"]
+
+
+def test_move_a_take_profit_and_keep_the_stop():
+    fake = FakeTradeMT5()
+    c = make(fake, MT5_TRADING="on")
+    c.post("/trade/order", json=SPLIT)
+    t = fake.positions[1].ticket
+    assert c.post(f"/trade/positions/{t}/modify", json={"tp": 1.1035}).status_code == 200
+    assert (fake.positions[1].tp, fake.positions[1].sl) == (1.1035, 1.0981)
+    r = c.post(f"/trade/positions/{t}/modify", json={"tp": 1.0999})
+    assert r.status_code == 409 and "already past" in r.json()["detail"]

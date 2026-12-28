@@ -29,6 +29,8 @@ class OrderIn(BaseModel):
     price: float | None = None          # required for limit and stop orders
     sl: float
     tp: float | None = None
+    tp1: float | None = None            # with tp1_pct: this share of the lots gets tp1, as a second position
+    tp1_pct: float | None = Field(None, ge=1, le=99)
     risk_money: float | None = Field(None, gt=0)    # the bridge works out the lot size from this
     volume: float | None = Field(None, gt=0)
     max_slippage_points: int = Field(20, ge=0, le=1000)
@@ -167,6 +169,18 @@ class Trader:
                                      f"{info.volume_min} would risk {abs(loss_1lot) * info.volume_min:.2f}.")
         return vol
 
+    def _split(self, info, acc, vol: float, pct: float) -> tuple[float, str | None]:
+        """Lots for the TP1 part, to the nearest lot step; both parts get at least the minimum lot. 0 with the reason
+        when the position has to stay whole."""
+        hedging = self._c("ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2)
+        if getattr(acc, "margin_mode", hedging) != hedging:
+            return 0.0, "this MT5 account nets positions, so it cannot hold two parts with their own targets"
+        step, low = info.volume_step or 0.01, info.volume_min
+        if vol < 2 * low - 1e-9:
+            return 0.0, f"{vol:g} lots cannot be split, the broker's minimum is {low:g} lots per part"
+        part = math.floor(vol * pct / 100 / step + 0.5 + 1e-9) * step
+        return round(min(max(part, low), vol - low), 8), None
+
     def order(self, o: OrderIn) -> dict:
         comment = f"ti:{o.client_id}"
         with self.b.lock:
@@ -204,8 +218,12 @@ class Trader:
                 raise HTTPException(422, "stop-loss is on the wrong side of the entry")
             if o.tp is not None and ((o.tp <= entry) if buy else (o.tp >= entry)):
                 raise HTTPException(422, "take-profit is on the wrong side of the entry")
+            if o.tp1 is not None and o.tp1_pct and (o.tp is None or not (
+                    entry < o.tp1 < o.tp if buy else entry > o.tp1 > o.tp)):
+                raise HTTPException(422, "the TP1 part's target must lie between the entry and the take-profit")
             stops = (getattr(info, "trade_stops_level", 0) or 0) * info.point
-            if abs(entry - o.sl) < stops or (o.tp is not None and abs(o.tp - entry) < stops):
+            if abs(entry - o.sl) < stops or any(
+                    x is not None and abs(x - entry) < stops for x in (o.tp, o.tp1)):
                 raise HTTPException(409, f"stop-loss or take-profit is closer than the broker minimum ({stops})")
             if o.volume:
                 vol = o.volume
@@ -232,10 +250,32 @@ class Trader:
                 req |= {"action": self._c("TRADE_ACTION_PENDING", 5), "price": round(entry, d),
                         "type": pending,
                         "type_filling": self._filling(info, True)}
+            part, note = self._split(info, acc, vol, o.tp1_pct) if o.tp1 is not None and o.tp1_pct else (0.0, None)
+            if part:
+                req["volume"] = round(vol - part, 8)
             res = self._send(req)
+            done = getattr(res, "volume", 0) or req["volume"]
+            split = None
+            if part:
+                second = {**req, "volume": part, "tp": round(o.tp1, d), "comment": f"{comment}:tp1"}
+                if o.kind == "market":
+                    tick = self.mt5.symbol_info_tick(name) or tick
+                    second["price"] = tick.ask if buy else tick.bid
+                try:
+                    r2 = self._send(second)
+                except HTTPException as exc:
+                    # The rest is in the market with its stop, so report it: the trade is just smaller than planned.
+                    note = f"MT5 refused the TP1 part ({exc.detail}), so only {done:g} of {vol:g} lots were traded"
+                    if loss is not None:
+                        loss = loss * done / vol
+                else:
+                    got = getattr(r2, "volume", 0) or part
+                    split = {"order": r2.order, "position": r2.order if o.kind == "market" else None,
+                             "volume": got, "tp": second["tp"], "price": getattr(r2, "price", 0) or entry}
+                    done = round(done + got, 8)
         return {"status": "placed", "kind": o.kind, "order": res.order, "deal": getattr(res, "deal", 0),
                 "position": getattr(res, "order", 0) if o.kind == "market" else None,
-                "volume": getattr(res, "volume", vol) or vol, "price": getattr(res, "price", 0) or entry,
+                "volume": done, "split": split, "split_note": note, "price": getattr(res, "price", 0) or entry,
                 "broker_symbol": name, "risk_money": round(abs(loss), 2) if loss is not None else None}
 
     def _own_position(self, ticket: int):
@@ -258,6 +298,8 @@ class Trader:
             tick = self.mt5.symbol_info_tick(p.symbol)
             if tick is not None and ((buy and sl >= tick.bid) or (not buy and sl <= tick.ask)):
                 raise HTTPException(409, "stop-loss would be through the current price")
+            if m.tp and tick is not None and ((buy and tp <= tick.bid) or (not buy and tp >= tick.ask)):
+                raise HTTPException(409, "price is already past that take-profit")
             self._send({"action": self._c("TRADE_ACTION_SLTP", 6), "position": ticket, "symbol": p.symbol,
                         "sl": round(sl, info.digits), "tp": round(tp, info.digits) if tp else 0.0, "magic": MAGIC})
         return {"ticket": ticket, "sl": sl, "tp": tp or None}

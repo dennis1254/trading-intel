@@ -17,6 +17,7 @@ import logging
 from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import backtest as bt
+from ..engine.exits import ExitSettings
 from ..engine import insights
 from ..engine import risk as risk_mod
 from ..engine import sessions
@@ -498,8 +499,15 @@ async def market_sentiment():
 from .. import execution as ex_mod  # noqa: E402
 
 
-def _trade_out(t) -> dict:
-    return {c: getattr(t, c) for c in ("id", "signal_id", "symbol", "direction", "kind", "account", "status",
+def _parts(db) -> dict[int, dict]:
+    """The TP1 part of every split auto-trade, by trade id."""
+    from ..db.models import AutoTradePart
+    return {p.trade_id: {c: getattr(p, c) for c in ("tp", "signal_tp", "limit_tp", "volume", "closed_at", "exit_price", "profit")}
+            for p in db.scalars(select(AutoTradePart))}
+
+
+def _trade_out(t, parts: dict[int, dict] | None = None) -> dict:
+    return {"tp1_part": (parts or {}).get(t.id)} | {c: getattr(t, c) for c in ("id", "signal_id", "symbol", "direction", "kind", "account", "status",
                                        "entry", "stop", "current_stop", "tp", "volume", "risk_money", "created_at",
                                        "opened_at", "breakeven_at", "closed_at", "exit_price", "profit",
                                        "close_reason", "error", "position_ticket", "order_ticket")}
@@ -514,7 +522,8 @@ async def exec_status():
         st = ex.state(db)
         state = {"killed": st.killed, "killed_at": st.killed_at, "live_armed": st.live_armed,
                  "live_armed_at": st.live_armed_at}
-        trades = [_trade_out(t) for t in db.scalars(select(AutoTrade).order_by(AutoTrade.id.desc()).limit(50)).all()]
+        parts = _parts(db)
+        trades = [_trade_out(t, parts) for t in db.scalars(select(AutoTrade).order_by(AutoTrade.id.desc()).limit(50)).all()]
         logs = [{"at": l.at, "action": l.action, "ok": l.ok, "symbol": l.symbol, "message": l.message,
                  "signal_id": l.signal_id, "trade_id": l.trade_id}
                 for l in db.scalars(select(ExecLog).order_by(ExecLog.id.desc()).limit(100)).all()]
@@ -532,6 +541,21 @@ async def exec_status():
             "symbol_options": _exec_symbol_options(), "strategy_options": _exec_strategy_options(),
             "publish_min_score": {"default": rt.settings.publish_min_score, "crypto": rt.settings.publish_min_score_crypto},
             "trading_hours": _exec_trading_hours(cfg, ex)}
+
+
+class Tp1In(BaseModel):
+    use: str = Field(pattern="^(signal|limit)$")
+
+
+@app.post("/api/exec/trades/{trade_id}/tp1", dependencies=[Depends(require_token)])
+async def exec_set_tp1(trade_id: int, body: Tp1In):
+    """On an open trade whose TP1 was limited, switch the TP1 part to the signal's own TP1, or back to the limit."""
+    try:
+        return {"trade_id": trade_id, "tp": await rt.executor.set_tp1(trade_id, body.use)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except (ValueError, ex_mod.BridgeError) as exc:
+        raise HTTPException(409, str(exc))
 
 
 def _exec_strategy_options() -> list[dict]:
@@ -620,9 +644,10 @@ def exec_history(strategy: str | None = None, symbol: str | None = None, categor
         q = (select(AutoTrade, Signal.setup_type).outerjoin(Signal, AutoTrade.signal_id == Signal.id)
              .where(AutoTrade.status.in_(HISTORY_STATUSES)))
         rows = db.execute(q).all()
+        parts = _parts(db)
     every = []
     for t, setup in rows:
-        d = _trade_out(t) | {"strategy": setup or "Unknown (signal deleted)", "category": _category(t.symbol)}
+        d = _trade_out(t, parts) | {"strategy": setup or "Unknown (signal deleted)", "category": _category(t.symbol)}
         d["r"] = _trade_r(d)
         every.append(d)
     options = _options(every)
@@ -1085,6 +1110,7 @@ class BacktestRequest(BaseModel):
     capital: float | None = Field(None, gt=0)          # starting balance (USD); None = account balance in settings
     lot_size: float | None = Field(None, gt=0)         # fixed lots per trade; None = risk % of balance
     risk_per_trade_pct: float | None = Field(None, gt=0, le=100)  # used when lot_size is None; None = settings
+    exits: ExitSettings | None = None      # close trades as auto-trading would; None = each strategy's own targets
 
 
 def _finish_backtest(run_id: int, **values) -> bool:
@@ -1173,7 +1199,8 @@ async def start_backtest(req: BacktestRequest):
                       risk=risk_config(rt.settings, {"risk_per_trade_pct": req.risk_per_trade_pct}
                                        if req.risk_per_trade_pct else None),
                       strategies=_backtest_strategies(req).to_config(),
-                      rules=trade_rules.load(rt.sf).model_dump(), capital=req.capital, lot_size=req.lot_size)
+                      rules=trade_rules.load(rt.sf).model_dump(), capital=req.capital, lot_size=req.lot_size,
+                      exits=req.exits.model_dump() if req.exits else None)
     with rt.sf() as db:
         run = BacktestRun(config=req.model_dump(mode="json"))
         db.add(run)

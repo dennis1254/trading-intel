@@ -10,7 +10,7 @@ import pytest
 from app import execution as ex
 from app.analysis import structure
 from app.data.base import CandleSet, Quote
-from app.db.models import AutoTrade, ExecLog, ExecutedTrade, Signal, make_session_factory
+from app.db.models import AutoTrade, AutoTradePart, ExecLog, ExecutedTrade, Signal, make_session_factory
 
 NOW = datetime(2026, 12, 14, 10, 5, tzinfo=timezone.utc)
 
@@ -22,6 +22,7 @@ class FakeTrader:
         self.demo, self.bridge_on, self.balance = demo, bridge_on, balance
         self.positions, self.orders, self.closed_info, self.calls = [], [], {}, []
         self.n = 100
+        self.can_split = True
 
     async def account(self):
         return {"demo": self.demo, "balance": self.balance, "equity": self.balance, "server": "Exness-MT5Trial9",
@@ -30,6 +31,12 @@ class FakeTrader:
     async def order(self, body):
         self.calls.append(("order", body))
         self.n += 1
+        if body.get("tp1") and self.can_split:       # the bridge places two positions or orders
+            whole = await self.order({k: v for k, v in body.items() if k not in ("tp1", "tp1_pct")})
+            self.calls.pop()
+            await self.order({**body, "tp1": None, "tp": body["tp1"], "client_id": body["client_id"] + ":tp1"})
+            self.calls.pop()
+            return whole | {"split": {"order": self.n, "volume": 0.12}, "split_note": None}
         if body["kind"] == "market":
             self.positions.append({"ticket": self.n, "symbol": body["symbol"], "side": body["side"], "volume": 0.25,
                                    "price_open": 1.1001, "sl": body["sl"], "tp": body["tp"], "price_current": 1.1001,
@@ -46,6 +53,10 @@ class FakeTrader:
             if p["ticket"] == ticket:
                 p["sl"] = sl
         return {"ticket": ticket, "sl": sl}
+
+    async def set_tp(self, ticket, tp):
+        self.calls.append(("set_tp", ticket, tp))
+        return {"ticket": ticket, "tp": tp}
 
     async def close(self, ticket):
         self.calls.append(("close", ticket))
@@ -665,3 +676,161 @@ def test_stop_entry_signal_is_sent_as_a_stop_order_and_followed(sf):
     run(e.manage(NOW + timedelta(hours=5)))                 # past expiry, never filled
     assert ("cancel", tr.fake.n) in tr.fake.calls
     assert any("stop order cancelled" in m for _, m in logs(sf))
+
+
+# ------------------------------------------------------------------ part of the profit at TP1
+SPLIT = {"partial_tp1": True, "partial_tp1_pct": 50, "take_profit": "tp2", "exit_on_choch": False}
+
+
+def open_split(sf, tr, sig=None, **settings):
+    e = make(sf, tr, **{**SPLIT, **settings})
+    r = run(e.execute(add_signal(sf, **(sig or {})), NOW))
+    return e, r
+
+
+def gone(tr, ticket, exit_price, profit):
+    """MT5 closed this position (target or stop)."""
+    tr.fake.positions[:] = [p for p in tr.fake.positions if p["ticket"] != ticket]
+    tr.fake.closed_info[ticket] = {"closed": True, "exit_price": exit_price, "profit": profit, "closed_at": NOW.isoformat()}
+
+
+def test_split_is_off_by_default_and_needs_a_further_target(sf):
+    assert ex.ExecSettings().partial_tp1 is False and ex.ExecSettings().tp1_max_r == 2
+    e = make(sf, **SPLIT)
+    with pytest.raises(ValueError, match="TP2 or TP3"):
+        e.update_settings({"take_profit": "tp1"})
+    with pytest.raises(ValueError):
+        e.update_settings({"partial_tp1_pct": 100})
+
+
+@pytest.mark.parametrize("sig, settings, part, final", [
+    ({}, {}, 1.1040, 1.1060),                                              # TP1 is exactly 2R
+    ({"tp1": 1.1030}, {}, 1.1030, 1.1060),                                 # nearer than 2R: the signal's own TP1
+    ({"tp1": 1.1050}, {"take_profit": "tp3"}, 1.1040, 1.1080),             # 2.5R: limited to 2R
+    ({"tp1": 1.1050}, {"tp1_max_r": 1.5}, 1.1030, 1.1060),
+    ({"tp1": 1.1050}, {"tp1_max_r": 0}, 1.1050, 1.1060),                   # no limit
+    ({"tp1": 1.1050, "tp2": 1.1050, "tp3": 1.1050}, {}, 1.1040, 1.1050),   # one 2.5R target (News Shock)
+    ({"tp1": 1.1040, "tp2": 1.1040, "tp3": 1.1040}, {}, None, 1.1040),     # one 2R target: nothing to split
+    ({"tp1": 1.1030, "payload": {"tp_capped": "H4 block"}}, {}, None, 1.1030),
+    ({"payload": {"follow_exits": True, "tp_weights": [0.5, 0, 0.5]}}, {}, None, 1.1080),
+    ({"direction": "SELL", "stop": 1.1020, "tp1": 1.0950, "tp2": 1.0940, "tp3": 1.0930}, {}, 1.0960, 1.0940),
+])
+def test_where_the_two_parts_close(sf, sig, settings, part, final):
+    tr = trader()
+    _, r = open_split(sf, tr, sig, **settings)
+    body = tr.fake.calls[0][1]
+    assert r["status"] == "open" and body["tp"] == pytest.approx(final)
+    assert body.get("tp1") == (pytest.approx(part) if part else None)
+    assert body.get("tp1_pct") == (50 if part else None)
+
+
+def test_tp1_part_closes_then_the_rest_is_managed_and_the_profit_is_added_up(sf):
+    tr = trader()
+    e, _ = open_split(sf, tr)
+    main, part = [p["ticket"] for p in tr.fake.positions]
+    for p in tr.fake.positions:
+        p["price_current"] = 1.1025
+    assert run(e.manage(NOW))[0]["event"] == "breakeven"                  # both halves
+    assert [c[1] for c in tr.fake.calls if c[0] == "modify"] == [main, part]
+    gone(tr, part, 1.1040, 46.8)
+    assert run(e.manage(NOW))[0]["event"] == "tp1_part"
+    assert run(e.manage(NOW)) == []                                       # told once
+    with sf() as db:
+        assert db.query(AutoTrade).one().status == "open"
+    gone(tr, main, 1.1002, 1.3)
+    run(e.manage(NOW))
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        assert t.status == "closed" and t.profit == 48.1
+        assert t.close_reason == "48% closed at TP1; the rest: stop-loss (breakeven)"
+        assert t.exit_price == pytest.approx((1.1040 * 0.12 + 1.1002 * 0.13) / 0.25, abs=1e-6)
+        assert db.get(ExecutedTrade, t.executed_id).pnl == 48.1
+
+
+def test_both_parts_stopped_together_is_one_loss(sf):
+    tr = trader()
+    e, _ = open_split(sf, tr)
+    main, part = [p["ticket"] for p in tr.fake.positions]
+    gone(tr, main, 1.0980, -26.0)
+    gone(tr, part, 1.0980, -24.0)
+    assert [x["event"] for x in run(e.manage(NOW))] == ["closed"]
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        assert t.profit == -50.0 and t.close_reason == "stop-loss" and t.exit_price == pytest.approx(1.0980)
+
+
+def test_early_exits_and_the_kill_switch_close_both_parts(sf):
+    tr = trader()
+    e, _ = open_split(sf, tr, {"payload": {"tp_capped": None}})
+    run(e.manage(NOW + timedelta(hours=13)))                              # past 17:00 New York
+    assert tr.fake.positions == []
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        assert t.status == "closed" and t.profit == 45.0 and "end of the trading day" in t.close_reason
+    e2 = make(sf, tr, **SPLIT)
+    run(e2.execute(add_signal(sf, dedupe_key="k2", symbol="GBPUSD"), NOW))
+    assert len(run(e2.kill(NOW))["closed"]) == 2 and tr.fake.positions == []
+
+
+def test_split_limit_order_fills_and_expires_as_one_trade(sf):
+    tr = trader()
+    e, r = open_split(sf, tr, {"order_type": "limit", "entry": 1.0995, "stop": 1.0975})
+    assert r["status"] == "pending" and len(tr.fake.orders) == 2
+    main, part = [o["ticket"] for o in tr.fake.orders]
+    # One half fills a moment before the other: the trade is open and the waiting half is not taken for closed.
+    fill = lambda n, c: {"ticket": n, "symbol": "EURUSD", "side": "BUY", "volume": 0.12, "price_open": 1.0995, "sl": 1.0975,  # noqa: E731
+                         "tp": 1.1, "price_current": 1.0996, "profit": 0, "swap": 0, "comment": c, "opened": NOW.isoformat()}
+    tr.fake.orders.pop()
+    tr.fake.positions.append(fill(part, "ti:s1:tp1"))
+    assert run(e.manage(NOW))[0]["event"] == "filled"
+    assert run(e.manage(NOW)) == []
+    tr.fake.orders.clear()
+    tr.fake.positions.append(fill(main, "ti:s1"))
+    assert run(e.manage(NOW)) == []
+    with sf() as db:
+        t = db.query(AutoTrade).one()
+        assert t.status == "open" and t.position_ticket == main and t.volume == 0.25
+    e.update_settings({"max_open_trades": 5})
+    run(e.execute(add_signal(sf, dedupe_key="g", symbol="GBPUSD", order_type="limit", entry=1.0995, stop=1.0975), NOW))
+    assert any(x["event"] == "expired" for x in run(e.manage(NOW + timedelta(hours=5)))) and tr.fake.orders == []
+
+
+def test_a_position_that_stays_whole_says_why(sf):
+    tr = trader()
+    tr.fake.can_split = False                                             # e.g. a bridge from before this feature
+    open_split(sf, tr)
+    assert "not split at TP1: the MT5 bridge is an older version" in logs(sf)[-1][1]
+    with sf() as db:
+        assert db.query(AutoTradePart).count() == 0
+
+
+def test_profit_taken_at_tp1_counts_towards_the_daily_limit(sf):
+    tr = trader()
+    e, _ = open_split(sf, tr, max_open_trades=5, max_trades_per_day=5)
+    gone(tr, tr.fake.positions[1]["ticket"], 1.1040, 60.0)
+    run(e.manage(NOW))
+    tr.fake.positions[0]["profit"] = -110.0                               # -110 + 60 is inside the limit of 100
+    assert run(e.execute(add_signal(sf, symbol="GBPUSD", dedupe_key="g"), NOW))["status"] == "open"
+
+
+def test_switch_a_running_trade_to_the_signals_own_tp1_and_back(sf):
+    tr = trader()
+    e, r = open_split(sf, tr, {"tp1": 1.1050})
+    part = tr.fake.positions[1]["ticket"]
+    assert run(e.set_tp1(r["trade_id"], "signal")) == 1.1050 and tr.fake.calls[-1] == ("set_tp", part, 1.1050)
+    assert run(e.set_tp1(r["trade_id"], "limit")) == pytest.approx(1.1040)
+    run(e.set_tp1(r["trade_id"], "signal"))
+    gone(tr, part, 1.1050, 58.0)
+    run(e.manage(NOW))
+    assert "TP1 reached" in logs(sf)[-1][1]
+    with pytest.raises(ValueError, match="already closed"):
+        run(e.set_tp1(r["trade_id"], "limit"))
+    with pytest.raises(LookupError):
+        run(e.set_tp1(99, "limit"))
+
+
+def test_nothing_to_switch_when_the_signals_tp1_is_inside_the_limit(sf):
+    tr = trader()
+    e, r = open_split(sf, tr, {"tp1": 1.1030})
+    with pytest.raises(ValueError, match="not limited"):
+        run(e.set_tp1(r["trade_id"], "signal"))

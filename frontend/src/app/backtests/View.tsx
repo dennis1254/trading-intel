@@ -7,11 +7,18 @@ import { money, pct, post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { ProgressBar } from "@/components/RunProgress";
 import { confirmDialog } from "@/components/ConfirmDialog";
+import { EXIT_KEYS, TakeProfitFields, type Exits } from "@/components/TakeProfit";
 import { RunActions } from "@/components/RunActions";
 
 export function BacktestsView() {
   const list = useApi<any[]>("/api/backtests", 4_000);
   const strategies = useApi<any>("/api/strategies", 60_000);
+  const exec = useApi<any>("/api/exec");
+  const [auto, setAuto] = useState(false);              // close trades with auto-trading's exits
+  const [edited, setEdited] = useState<Partial<Exits>>({});   // changes for this run only, on top of the saved settings
+  const saved = exec.data?.settings;
+  const exits = saved ? ({ ...Object.fromEntries(EXIT_KEYS.map((k) => [k, saved[k]])), ...edited } as Exits) : null;
+  const setExits = (p: Partial<Exits>) => setEdited({ ...edited, ...p });
   const preset = useSearchParams().get("custom");
   // null = not touched yet: use the strategies that are switched on (or the one passed in the link).
   const [picked, setPicked] = useState<{ builtins: string[]; custom: number[] } | null>(null);
@@ -55,6 +62,7 @@ export function BacktestsView() {
         publish_min_score: Number(f.threshold), folds: Number(f.folds),
         ...(f.capital ? { capital: Number(f.capital) } : {}),
         ...(f.lots ? { lot_size: Number(f.lots) } : f.risk ? { risk_per_trade_pct: Number(f.risk) } : {}),
+        ...(auto && exits ? { exits } : {}),
         ...(chosen ? { builtins: chosen.builtins, custom_ids: chosen.custom } : {}),
       });
       setMsg(`Started run #${r.id}. A 6-month run takes a few minutes per instrument.`);
@@ -89,6 +97,25 @@ export function BacktestsView() {
             ))}
           </div>
         )}
+        <div className="mt-3 space-y-2 text-sm">
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            <span className="text-zinc-500">Exits:</span>
+            <label className="flex items-center gap-1"><input type="radio" name="bt-exits" checked={!auto} onChange={() => setAuto(false)} />Each strategy&apos;s own (usually a third at TP1, TP2 and TP3)</label>
+            <label className="flex items-center gap-1"><input type="radio" name="bt-exits" checked={auto} disabled={!exits} onChange={() => setAuto(true)} />My auto-trading settings</label>
+          </div>
+          {auto && exits && (
+            <div className="space-y-3 rounded border border-zinc-800 p-3">
+              <TakeProfitFields d={exits} set={setExits} name="bt-tp" />
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                <label className="flex items-center gap-2">Break-even at (R) <input type="number" min={0} max={5} step="0.1" className="w-20" value={exits.breakeven_at_r} onChange={(e) => setExits({ breakeven_at_r: Number(e.target.value) })} /></label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={exits.exit_on_choch} onChange={(e) => setExits({ exit_on_choch: e.target.checked })} />Exit on a change of direction</label>
+                {exits.exit_on_choch && <label className="flex items-center gap-2">on <select value={exits.exit_tf} onChange={(e) => setExits({ exit_tf: e.target.value })}>{["M5", "M15", "M30", "H1", "H4"].map((o) => <option key={o}>{o}</option>)}</select></label>}
+              </div>
+              <p className="text-xs text-zinc-500">Filled in from your Auto-trading settings. Changes here apply to this backtest only.
+                {Object.keys(edited).length > 0 && <> <button type="button" className="link" onClick={() => setEdited({})}>Back to my settings</button></>}</p>
+            </div>
+          )}
+        </div>
         {msg && <p className="mt-2 text-sm text-zinc-400">{msg}</p>}
         <p className="mt-2 text-xs text-zinc-500">Uses the same setup engine as the live scanner on completed candles only, with typical spreads, slippage and commission deducted. Historical data comes from your configured providers.</p>
       </Card>

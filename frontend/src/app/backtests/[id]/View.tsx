@@ -7,6 +7,7 @@ import { dirClass, fmt, money, pct } from "@/lib/api";
 import { Banner, Card, State, Stat, Table } from "@/components/ui";
 import { EquityCurve, MetricsTable } from "@/components/Metrics";
 import { RunProgress } from "@/components/RunProgress";
+import { describeExits } from "@/components/TakeProfit";
 import { RunActions } from "@/components/RunActions";
 import { LiveTrades } from "@/components/LiveTrades";
 import { TradeChart } from "@/components/TradeChart";
@@ -49,6 +50,7 @@ export function BacktestDetailView({ id }: { id: string }) {
         <>
           <h1 className="text-lg font-semibold">Backtest #{data.id}: {s.config.symbols.join(", ")} · {s.config.start.slice(0, 10)} → {s.config.end.slice(0, 10)} · publish ≥ {s.config.publish_min_score}</h1>
           {s.config.strategies && <p className="text-sm text-zinc-400">Strategies: {s.config.strategies.join(", ")}</p>}
+          {s.config.exits && <p className="text-sm text-zinc-400">Exits (auto-trading settings): {describeExits(s.config.exits)}</p>}
           {s.config.trade_rules?.rsi_overbought != null && <p className="text-sm text-zinc-400">Overbought / oversold (H1 RSI): {s.config.trade_rules.rsi_overbought} / {s.config.trade_rules.rsi_oversold}, {s.config.trade_rules.stretched_penalty} points off</p>}
           <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
             <Stat label="Published setups" value={p.signals} /><Stat label="Filled" value={p.triggered} />

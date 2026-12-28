@@ -30,13 +30,17 @@ import pandas as pd
 from sqlalchemy import select
 
 from ..analysis import levels as levels_mod
+from ..analysis import structure
 from ..analysis.mtf import analyse_frames
 from ..data.base import TF_MINUTES, resample
 from ..db.models import Signal
 from ..instruments import Category, Instrument
+from . import exits as exits_mod
 from . import sessions
+from .monitor import MAX_OPEN
 from .monitor import step as monitor_step
-from .risk import RiskConfig
+from .risk import RiskConfig, rr
+from .exits import ExitSettings
 from .setups import Context, classify, generate, market_condition
 
 # Typical retail costs (round-trip spread in pips, slippage per side in pips, commission per lot
@@ -76,6 +80,10 @@ def needs_m5(strategies: dict | None) -> bool:
                for c in strategies.get("custom") or [])
 
 
+def _exit_needs_m5(exits: dict | None) -> bool:
+    return bool(exits) and exits["exit_on_choch"] and exits["exit_tf"] == "M5"
+
+
 @dataclass
 class BTConfig:
     symbols: list[str]
@@ -89,6 +97,7 @@ class BTConfig:
     cost_overrides: dict = field(default_factory=dict)  # symbol -> (spread_pips, slip_pips, commission)
     strategies: dict | None = None     # StrategySet.to_config(); None = built-in strategies only
     rules: dict | None = None          # TradeRules.model_dump(); None = no trade-management rules
+    exits: dict | None = None          # exits.ExitSettings.model_dump(); None = each strategy's own targets and shares
     capital: float | None = None       # starting balance in USD; None = the account balance in settings
     lot_size: float | None = None      # fixed lots per trade; None = size each trade by risk.risk_per_trade_pct
 
@@ -123,6 +132,7 @@ class BTTrade:
     lots: float | None = None          # position size the account simulation used (published trades only)
     pnl: float | None = None           # profit or loss in USD after costs
     balance: float | None = None       # account balance after this trade closed
+    tp1_share: float | None = None     # share closed at TP1 when auto-trading's exits split the position
 
 
 def _utc(d: datetime) -> datetime:
@@ -157,6 +167,35 @@ def _cost_r(inst: Instrument, entry: float, stop: float, cfg: BTConfig) -> float
     rate = 1.0 if inst.quote == "USD" else (1.0 / entry if inst.base == "USD" else 1.0)
     risk_per_lot_usd = risk * inst.contract_size * rate
     return price_cost / risk + (comm / risk_per_lot_usd if risk_per_lot_usd else 0)
+
+
+def auto_exits(s, cfg: ExitSettings, data: dict[str, pd.DataFrame], t: pd.Timestamp) -> tuple[list[float], dict]:
+    """(targets, extra for simulate_trade) that close setup `s` the way auto-trading would (engine/exits.py)."""
+    plan = exits_mod.strategy_exits({"tp_weights": s.tp_weights, "be_r": s.be_r}, s.entry, s.stop, s.targets) \
+        if s.follow_exits else None
+    aim = exits_mod.targets(cfg, s.direction, s.entry, s.stop, s.targets, bool(s.tp_capped), plan)
+    share = cfg.partial_tp1_pct / 100 if aim.part is not None else None
+    extra = {"tp_weights": [share, 1 - share, 0.0] if share else [1.0, 0.0, 0.0], "close_reason": s.close_reason,
+             "be_r": (plan["be_r"] if plan else cfg.breakeven_at_r) or None, "be_after_tp1": False,
+             "miss_price": s.targets[0]}
+    if cfg.exit_on_choch:
+        extra["flips"] = _flips(data, cfg.exit_tf, s.direction, t, s.expiry)
+    return [aim.part if share else aim.final, aim.final, aim.final], extra
+
+
+def _flips(data: dict[str, pd.DataFrame], tf: str, direction: str, t: pd.Timestamp,
+           expiry: datetime | None) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """(open, close) of every `tf` candle that printed a CHOCH against a trade signalled at t, while it can be open.
+    The structure engine walks candle by candle, so each event only uses candles up to its own."""
+    src = {"M30": "M15", "H4": "H1"}.get(tf, tf)
+    bar = pd.Timedelta(minutes=TF_MINUTES[tf])
+    end = max(t, pd.Timestamp(expiry) if expiry else t) + MAX_OPEN + bar
+    df = data[src].loc[t - 300 * bar:end]
+    if src != tf:
+        df = resample(df, tf, src)
+    against = "bearish" if direction == "BUY" else "bullish"
+    at = [pd.Timestamp(e.time) for e in structure.analyse(df).events if e.kind == "CHOCH" and e.direction == against]
+    return [(x, x + bar) for x in at if x >= t]
 
 
 def _signal_from(tr: BTTrade, t: datetime, expires: datetime, close_by: datetime | None = None,
@@ -316,6 +355,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
     active = StrategySet.from_config(cfg.strategies)
     from .trade_rules import TradeRules
     rules = TradeRules.model_validate(cfg.rules) if cfg.rules is not None else None
+    exit_cfg = ExitSettings.model_validate(cfg.exits) if cfg.exits is not None else None
     n_times = max(len(times), 1)
     next_check = 0.0
     for k, t in enumerate(times):
@@ -360,12 +400,16 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         tr = BTTrade(inst.symbol, t.isoformat(), s.direction, s.setup_type, s.entry_timeframe, s.session, s.score,
                      classify(s.score), s.score_breakdown, cond, s.entry, s.stop, s.targets, s.rr)
         tr.cost_r = round(_cost_r(inst, s.entry, s.stop, cfg), 3)
+        extra = {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r}
+        if exit_cfg is not None:
+            tr.targets, extra = auto_exits(s, exit_cfg, data, t)
+            tr.rr = [rr(s.entry, s.stop, x) for x in tr.targets]
+            tr.tp1_share = extra["tp_weights"][0] if extra["tp_weights"][1] else None
         published = s.score >= cfg.publish_min_score and (busy_until is None or t >= busy_until)
         tr.published = published
         after = m15.loc[t:]
         after = after[after.index >= t]
-        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by,
-                       {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r})
+        simulate_trade(tr, s.order_type, after, t.to_pydatetime(), s.expiry, s.close_by, extra)
         end_ts = pd.Timestamp(tr.closed) if tr.closed else pd.Timestamp(cfg.end)
         cand_busy = end_ts
         if published:
@@ -576,12 +620,13 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
     pub = [t for t in trades if t.published]
     capital = cfg.capital if cfg.capital is not None else cfg.risk.account_balance
     account = simulate_account(trades, capital, cfg.lot_size, cfg.risk.risk_per_trade_pct)
+    unsplit = sum(1 for t in pub if t.tp1_share and t.lots is not None and t.lots < 2 * LOT_STEP - 1e-9)
     return {
         "config": {"symbols": cfg.symbols, "start": cfg.start.isoformat(), "end": cfg.end.isoformat(),
                    "publish_min_score": cfg.publish_min_score, "record_min_score": cfg.record_min_score,
                    "min_rr": cfg.risk.min_rr, "step_hours": cfg.step_hours,
                    "strategies": _strategy_names(cfg.strategies), "trade_rules": cfg.rules,
-                   "capital": capital, "lot_size": cfg.lot_size, "risk_per_trade_pct": cfg.risk.risk_per_trade_pct},
+                   "exits": cfg.exits, "capital": capital, "lot_size": cfg.lot_size, "risk_per_trade_pct": cfg.risk.risk_per_trade_pct},
         "data": data_info,
         "limitations": [
             "No historical economic calendar: event risk scored as unknown (1.5 of 3 points).",
@@ -591,6 +636,10 @@ def report(trades: list[BTTrade], cfg: BTConfig, data_info: dict) -> dict:
             "Crypto universe is today's listed coins (survivorship bias possible).",
             "Account P&L converts non-USD quote currencies at fixed approximate rates, books each trade when it "
             "closes, and does not model margin, leverage limits or swap.",
+            *(["Auto-trading's exits: the break-even stop is the entry price, without your buffer; a change of direction "
+               "closes at the next M15 candle's open."] if cfg.exits else []),
+            *([f"{unsplit} published trades were under {2 * LOT_STEP:g} lots. MT5 cannot split those, so live they would "
+               "close whole at the second target; here they are still counted as split."] if unsplit else []),
         ],
         "account": account,
         "published": metrics(pub),
@@ -689,7 +738,7 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         load_p = progress.span(lo, lo + 0.1 * (hi - lo), f"Loading {sym} history ({i + 1}/{n})") if progress else None
         sim_p = progress.span(lo + 0.1 * (hi - lo), hi, f"Simulating {sym} ({i + 1}/{n})") if progress else None
         data, prov, sim = {}, set(), False
-        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) else ())
+        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) or _exit_needs_m5(cfg.exits) else ())
         for j, tf in enumerate(tfs):
             if load_p:
                 load_p(j / len(tfs), force=True)
