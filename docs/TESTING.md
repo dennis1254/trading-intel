@@ -18,6 +18,7 @@ pytest -q
 | Currency strength | Recovers a known GBP > EUR > USD > JPY ordering from constructed crosses; scores in 0-100 |
 | Risk | EURUSD and USDJPY lot sizes, XAUUSD never exceeding risk, correlated USD exposure flagged and offsetting exposure allowed, daily budget |
 | Auto-trading exits | TP1 split, 2R limit, both parts managed as one trade, minimum lots, switching TP1 on a running trade, the same rules in backtests |
+| Auto-trading backtest | Limits in time order across pairs, WAT day, daily loss with open trades, risk on the current balance, minimum lot, losing-streak rule, TP1 part banked, resting orders, break-even, end of day, skipped signals with reasons, API pairs and overrides |
 | Monitor/journal | Full TP1-TP3 win (3R), break-even after TP1, stop-first on ambiguous candles, missed entry invalidated, expiry |
 | Pipeline | Scan idempotency per hour slot, simulated data labelled and never notified, "no valid setup" message |
 | Notifications | Duplicate suppression, message format (prices, R:R, score) |

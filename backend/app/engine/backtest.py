@@ -32,7 +32,7 @@ from sqlalchemy import select
 from ..analysis import levels as levels_mod
 from ..analysis import structure
 from ..analysis.mtf import analyse_frames
-from ..data.base import TF_MINUTES, resample
+from ..data.base import TF_MINUTES, DataUnavailable, resample
 from ..db.models import Signal
 from ..instruments import Category, Instrument
 from . import exits as exits_mod
@@ -80,7 +80,8 @@ def needs_m5(strategies: dict | None) -> bool:
                for c in strategies.get("custom") or [])
 
 
-def _exit_needs_m5(exits: dict | None) -> bool:
+def _exit_needs_m5(cfg: "BTConfig") -> bool:
+    exits = cfg.auto["settings"] if cfg.auto else cfg.exits
     return bool(exits) and exits["exit_on_choch"] and exits["exit_tf"] == "M5"
 
 
@@ -100,6 +101,8 @@ class BTConfig:
     exits: dict | None = None          # exits.ExitSettings.model_dump(); None = each strategy's own targets and shares
     capital: float | None = None       # starting balance in USD; None = the account balance in settings
     lot_size: float | None = None      # fixed lots per trade; None = size each trade by risk.risk_per_trade_pct
+    auto: dict | None = None           # auto_backtest.AutoRun as a dict: trade as auto-trading would (exits, lot_size,
+                                       # publish_min_score and folds are then not used)
 
 
 @dataclass
@@ -133,6 +136,7 @@ class BTTrade:
     pnl: float | None = None           # profit or loss in USD after costs
     balance: float | None = None       # account balance after this trade closed
     tp1_share: float | None = None     # share closed at TP1 when auto-trading's exits split the position
+    skip: str | None = None            # auto-trading runs: why this signal was not traded; its result is then hypothetical
 
 
 def _utc(d: datetime) -> datetime:
@@ -342,6 +346,32 @@ class Progress:
             log.debug("live trade write failed", exc_info=True)
 
 
+def scan_at(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig, active, rules,
+            t: pd.Timestamp, memo: dict | None = None) -> tuple[Context, dict[str, pd.DataFrame]] | None:
+    """What the scanner would see at t: (context, frames), from candles closed by then. None = nothing to trade on
+    (too little history, or a neutral bias no active strategy trades). memo: see analyse_frames."""
+    frames = {tf: _closed_before(data[tf], tf, t, n) for tf, n in WINDOWS.items() if tf in data and tf != "H4"}
+    if len(frames.get("H1", [])) < 200 or len(frames.get("M15", [])) < 100 or len(frames.get("D1", [])) < 60:
+        return None
+    frames["H4"] = resample(frames["H1"], "H4", "H1").tail(WINDOWS["H4"])
+    mtf = analyse_frames(frames, memo)
+    if mtf.bias == "neutral" and not active.needs_neutral_bias:
+        return None
+    atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((frames["D1"]["high"] - frames["D1"]["low"]).mean())
+    lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
+    price = float(frames["M15"]["close"].iloc[-1])
+    spread_pips = _costs(inst, cfg)[0]
+    spread = (price * CRYPTO_COST_BPS / 20_000) if inst.is_crypto else spread_pips * inst.pip_size
+    ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
+                  session_label=sessions.session_label(t.to_pydatetime()),
+                  session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
+                  strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules,
+                  reaction=data.get("REACTION") or None,
+                  peers={sym: {tf: _closed_before(df, tf, t, WINDOWS[tf]) for tf, df in fr.items()}
+                         for sym, fr in (data.get("PEERS") or {}).items()} or None)
+    return ctx, frames
+
+
 def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
                progress: Progress | None = None) -> list[BTTrade]:
     trades: list[BTTrade] = []
@@ -358,6 +388,7 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
     exit_cfg = ExitSettings.model_validate(cfg.exits) if cfg.exits is not None else None
     n_times = max(len(times), 1)
     next_check = 0.0
+    memo: dict = {}
     for k, t in enumerate(times):
         if progress is not None and time.monotonic() >= next_check:
             if progress.cancelled():
@@ -369,25 +400,11 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
             continue
         if cand_busy is not None and t < cand_busy:
             continue
-        frames = {tf: _closed_before(data[tf], tf, t, n) for tf, n in WINDOWS.items() if tf in data and tf != "H4"}
-        if len(frames.get("H1", [])) < 200 or len(frames.get("M15", [])) < 100 or len(frames.get("D1", [])) < 60:
+        seen = scan_at(inst, data, cfg, active, rules, t, memo)
+        if seen is None:
             continue
-        frames["H4"] = resample(frames["H1"], "H4", "H1").tail(WINDOWS["H4"])
-        mtf = analyse_frames(frames)
-        if mtf.bias == "neutral" and not active.needs_neutral_bias:
-            continue
-        atr_d1 = mtf.indicators.get("D1", {}).get("atr") or float((frames["D1"]["high"] - frames["D1"]["low"]).mean())
-        lvls = levels_mod.detect(inst, frames, mtf.structures, atr_d1, t.to_pydatetime())
-        price = float(frames["M15"]["close"].iloc[-1])
-        spread_pips = _costs(inst, cfg)[0]
-        spread = (price * CRYPTO_COST_BPS / 20_000) if inst.is_crypto else spread_pips * inst.pip_size
-        ctx = Context(inst=inst, mtf=mtf, levels=lvls, price=price, spread=spread or None, now=t.to_pydatetime(),
-                      session_label=sessions.session_label(t.to_pydatetime()),
-                      session_score=sessions.suitability(inst, t.to_pydatetime())["score"],
-                      strength_diff=None, event_risk=None, cfg=cfg.risk, rules=rules,
-                      reaction=data.get("REACTION") or None,
-                      peers={sym: {tf: _closed_before(df, tf, t, WINDOWS[tf]) for tf, df in fr.items()}
-                             for sym, fr in (data.get("PEERS") or {}).items()} or None)
+        ctx, frames = seen
+        mtf, lvls = ctx.mtf, ctx.levels
         # Only confirmed (actionable) setups are traded. A setup that still needs confirmation is
         # re-evaluated next hour; if confirmation prints, the engine emits it as actionable then.
         setups = [s for s in generate(ctx, frames, active) if s.rejected_reason is None and s.status == "actionable"]
@@ -678,17 +695,17 @@ def shutdown_pool() -> None:
 
 
 async def _run_symbol_offloaded(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
-                                progress: Progress | None = None) -> list[BTTrade]:
+                                progress: Progress | None = None, fn=run_symbol) -> list:
     global _pool
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(_executor(), run_symbol, inst, data, cfg, progress)
+        return await loop.run_in_executor(_executor(), fn, inst, data, cfg, progress)
     except BrokenProcessPool:
         # The worker process died (e.g. killed by antivirus or out of memory): fall back to a
         # thread, which keeps the API responsive though slower than a separate process.
         log.warning("backtest process pool broke; running %s in a thread", inst.symbol)
         _pool = None
-        return await asyncio.to_thread(run_symbol, inst, data, cfg, progress)
+        return await asyncio.to_thread(fn, inst, data, cfg, progress)
 
 
 async def _peer_history(sym: str, conf: dict, cfg: BTConfig, loader, cache: dict) -> dict[str, dict]:
@@ -719,7 +736,11 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
     from ..data import history as hist
     from ..instruments import get as get_inst
     loader = history_loader or (lambda inst, tf, s, e: hist.load(md, session_factory, inst, tf, s, e))
-    all_trades: list[BTTrade] = []
+    from . import auto_backtest
+    simulate = auto_backtest.run_symbol if cfg.auto else run_symbol
+    all_trades: list = []              # BTTrade, or auto_backtest.Candidate in an auto-trading run
+    closes: dict[str, pd.Series] = {}  # M15 closes by symbol, to value open trades (auto-trading runs)
+    missing: dict[str, str] = {}       # pairs left out because their history could not be loaded (auto-trading runs)
     info = {}
     n = max(len(cfg.symbols), 1)
     feeds = {}
@@ -738,14 +759,23 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         load_p = progress.span(lo, lo + 0.1 * (hi - lo), f"Loading {sym} history ({i + 1}/{n})") if progress else None
         sim_p = progress.span(lo + 0.1 * (hi - lo), hi, f"Simulating {sym} ({i + 1}/{n})") if progress else None
         data, prov, sim = {}, set(), False
-        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) or _exit_needs_m5(cfg.exits) else ())
+        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) or _exit_needs_m5(cfg) else ())
         for j, tf in enumerate(tfs):
             if load_p:
                 load_p(j / len(tfs), force=True)
-            df, provider, simulated = await loader(inst, tf, cfg.start - WARMUP[tf], cfg.end + timedelta(days=6))
+            try:
+                df, provider, simulated = await loader(inst, tf, cfg.start - WARMUP[tf], cfg.end + timedelta(days=6))
+            except DataUnavailable as exc:
+                if not cfg.auto:
+                    raise
+                log.warning("%s left out of the backtest: %s", sym, exc)
+                missing[sym] = str(exc)
+                break
             data[tf] = df
             prov.add(provider)
             sim = sim or simulated
+        if sym in missing:
+            continue
         info[sym] = {"providers": sorted(prov), "simulated": sim,
                      "candles": {tf: len(df) for tf, df in data.items()}}
         if feeds:
@@ -759,13 +789,20 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         if sim_p:
             sim_p(0, force=True)
         if offload:
-            all_trades += await _run_symbol_offloaded(inst, data, cfg, sim_p)
+            all_trades += await _run_symbol_offloaded(inst, data, cfg, sim_p, simulate)
         else:
-            all_trades += run_symbol(inst, data, cfg, sim_p)
+            all_trades += simulate(inst, data, cfg, sim_p)
+        if cfg.auto:
+            closes[sym] = data["M15"]["close"]
+    if missing and not info:
+        raise DataUnavailable("no history for any of the pairs: " + "; ".join(missing.values())[:800])
     if progress:
         progress.span(0.98, 1.0, "Building report")(0, force=True)
-    all_trades.sort(key=lambda t: t.time)
-    rep = await asyncio.to_thread(report, all_trades, cfg, info) if offload else report(all_trades, cfg, info)
+    if cfg.auto:
+        rep = await asyncio.to_thread(auto_backtest.report, all_trades, cfg, info, closes, missing)
+    else:
+        all_trades.sort(key=lambda t: t.time)
+        rep = await asyncio.to_thread(report, all_trades, cfg, info) if offload else report(all_trades, cfg, info)
     rep["simulated"] = any(v["simulated"] for v in info.values())
     rep["generated_at"] = datetime.now(timezone.utc).isoformat()
     return rep

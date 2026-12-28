@@ -43,12 +43,17 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
     buy = sig.direction == "BUY"
     targets = [sig.tp1, sig.tp2, sig.tp3]
     be_r = (sig.payload or {}).get("be_r")
-    # Backtests with auto-trading's exits (engine/exits.py) set these; live signals never do.
+    # Backtests with auto-trading's exits (engine/exits.py) or a full auto-trading run (engine/auto_backtest.py) set
+    # these; live signals never do.
+    be_price = (sig.payload or {}).get("be_price", sig.entry)   # where the stop goes at break-even
+    # An order resting at the broker: it fills whenever price reaches it (also in the candle that goes on to the
+    # stop), nothing but its expiry cancels it, and the position has no 5-day time exit.
+    broker = (sig.payload or {}).get("broker_order", False)
     be_after_tp1 = (sig.payload or {}).get("be_after_tp1", True)
     miss = (sig.payload or {}).get("miss_price", sig.tp1)       # reaching this before the entry = setup missed
     flips = (sig.payload or {}).get("flips") or []              # changes of direction: (candle open, candle close)
     be_moved = (be_after_tp1 and sig.max_tp_hit >= 1) or (be_r is not None and sig.status == "triggered" and sig.mfe >= be_r)
-    stop_now = sig.entry if be_moved else sig.stop
+    stop_now = be_price if be_moved else sig.stop
 
     weights = (sig.payload or {}).get("tp_weights") or [1 / 3, 1 / 3, 1 / 3]
 
@@ -94,15 +99,15 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             entry_hit = (lo <= sig.entry if sig.order_type == "limit" else hi >= sig.entry) if buy else \
                         (hi >= sig.entry if sig.order_type == "limit" else lo <= sig.entry)
             tp1_first = hi >= miss if buy else lo <= miss
-            if entry_hit and not stop_breached:
+            if entry_hit and (broker or not stop_breached):
                 sig.status, sig.triggered_at = "triggered", ts
                 out.append(("triggered", sig.entry, "Entry price reached."))
-            elif stop_breached:
+            elif stop_breached and not broker:
                 sig.status, sig.closed_at = "invalidated", ts
                 sig.outcome_reason = "Price breached the invalidation level before entry."
                 out.append(("invalidated", sig.stop, sig.outcome_reason))
                 break
-            elif tp1_first:
+            elif tp1_first and not broker:
                 sig.status, sig.closed_at = "invalidated", ts
                 sig.outcome_reason = "Price reached TP1 without filling the entry: setup missed, do not chase."
                 out.append(("invalidated", miss, sig.outcome_reason))
@@ -116,7 +121,7 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             sig.mae = round(min(sig.mae, _r(sig, adv)), 3)
             if (adv <= stop_now) if buy else (adv >= stop_now):
                 sig.status = "stopped"
-                reason = (("Stopped at break-even" if stop_now == sig.entry else "Stop-loss hit")
+                reason = (("Stopped at break-even" if stop_now == be_price else "Stop-loss hit")
                           + (" after TP1." if sig.max_tp_hit else "."))
                 close("stopped", stop_now, reason, ts)
                 break
@@ -125,16 +130,16 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
                     sig.max_tp_hit = i + 1
                     out.append((f"tp{i + 1}", targets[i], f"TP{i + 1} reached."))
                     if be_after_tp1:
-                        stop_now = sig.entry
+                        stop_now = be_price
                 else:
                     break
             if be_r is not None and sig.mfe >= be_r:
-                stop_now = sig.entry          # break-even trigger: applies from the next candle (stop checked first)
+                stop_now = be_price           # break-even trigger: applies from the next candle (stop checked first)
             if sig.max_tp_hit == 3:
                 sig.status = "tp3"
                 close("tp3", sig.tp3, "All targets reached.", ts)
                 break
-            if sig.triggered_at and ts - sig.triggered_at > MAX_OPEN:
+            if sig.triggered_at and not broker and ts - sig.triggered_at > MAX_OPEN:
                 sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
                 close("expired", float(c["close"]), "Time exit after 5 days.", ts)
                 break

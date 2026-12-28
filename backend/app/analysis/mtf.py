@@ -56,14 +56,21 @@ def _ema_stack(ind: dict) -> str:
     return "mixed"
 
 
-def analyse_frames(frames: dict[str, pd.DataFrame]) -> MTFResult:
+def analyse_frames(frames: dict[str, pd.DataFrame], memo: dict | None = None) -> MTFResult:
+    """memo: kept by a backtest between hours, so W1 and D1 are analysed again only when a new candle closed. It must
+    be used with one instrument whose W1 and D1 frames are windows onto the same history."""
     res = MTFResult()
     for tf, df in frames.items():
         if df is None or len(df) < 30:
             continue
         k = 2 if tf in ("MN1", "W1") else 3
-        st = analyse(df, k=k)
-        ind = indicators.summary(df)
+        key = (len(df), df.index[0], df.index[-1]) if memo is not None and tf in ("W1", "D1") else None
+        if key and memo.get(tf, (None,))[0] == key:
+            st, ind = memo[tf][1:]
+        else:
+            st, ind = analyse(df, k=k), indicators.summary(df)
+            if key:
+                memo[tf] = (key, st, ind)
         ev = next((e for e in reversed(st.events) if e.kind in ("BOS", "CHOCH")), None)
         res.structures[tf] = st
         res.indicators[tf] = ind
