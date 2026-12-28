@@ -8,6 +8,7 @@ import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { ProgressBar } from "@/components/RunProgress";
 import { confirmDialog } from "@/components/ConfirmDialog";
 import { EXIT_KEYS, TakeProfitFields, type Exits } from "@/components/TakeProfit";
+import { AutoBacktestFields, type AutoOverrides } from "@/components/AutoBacktest";
 import { RunActions } from "@/components/RunActions";
 
 export function BacktestsView() {
@@ -19,6 +20,13 @@ export function BacktestsView() {
   const saved = exec.data?.settings;
   const exits = saved ? ({ ...Object.fromEntries(EXIT_KEYS.map((k) => [k, saved[k]])), ...edited } as Exits) : null;
   const setExits = (p: Partial<Exits>) => setEdited({ ...edited, ...p });
+  // Trade as auto-trading would: its pairs (null = all of them), strategies, limits and exits.
+  const [full, setFull] = useState(false);
+  const [pairs, setPairs] = useState<string[] | null>(null);
+  const [overrides, setOverrides] = useState<AutoOverrides>({});
+  const eligible: string[] = exec.data?.eligible_pairs ?? [];
+  const autoPairs = pairs ? pairs.filter((x) => eligible.includes(x)) : eligible;
+  const balance = exec.data?.account?.balance;
   const preset = useSearchParams().get("custom");
   // null = not touched yet: use the strategies that are switched on (or the one passed in the link).
   const [picked, setPicked] = useState<{ builtins: string[]; custom: number[] } | null>(null);
@@ -57,15 +65,15 @@ export function BacktestsView() {
   async function start(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const r = await post("/api/backtests", {
-        symbols: f.symbols.split(/[ ,]+/).filter(Boolean), start: `${f.start}T00:00:00Z`, end: `${f.end}T00:00:00Z`,
+      const period = { start: `${f.start}T00:00:00Z`, end: `${f.end}T00:00:00Z`, ...(f.capital ? { capital: Number(f.capital) } : {}) };
+      const r = await post("/api/backtests", full ? { ...period, symbols: pairs ? autoPairs : [], auto: overrides } : {
+        symbols: f.symbols.split(/[ ,]+/).filter(Boolean), ...period,
         publish_min_score: Number(f.threshold), folds: Number(f.folds),
-        ...(f.capital ? { capital: Number(f.capital) } : {}),
         ...(f.lots ? { lot_size: Number(f.lots) } : f.risk ? { risk_per_trade_pct: Number(f.risk) } : {}),
         ...(auto && exits ? { exits } : {}),
         ...(chosen ? { builtins: chosen.builtins, custom_ids: chosen.custom } : {}),
       });
-      setMsg(`Started run #${r.id}. A 6-month run takes a few minutes per instrument.`);
+      setMsg(`Started run #${r.id}. ${full && autoPairs.length > 1 ? `The ${autoPairs.length} pairs run one after another: ` : ""}6 months take a few minutes per instrument.`);
       list.reload();
     } catch (err) { setMsg(String(err)); }
   }
@@ -75,18 +83,22 @@ export function BacktestsView() {
     <div className="space-y-4">
       <Card title="New backtest">
         {!token && <Banner>Set your API token on the Settings page first; starting a run needs it.</Banner>}
+        <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={full} disabled={!saved} onChange={(e) => setFull(e.target.checked)} />
+          <span>Use my auto-trading settings <span className="text-zinc-500">(its pairs, strategies, scores, hours, limits, lot size and exits)</span></span></label>
         <form onSubmit={start} className="flex flex-wrap items-end gap-2 text-sm">
-          <label>Instruments {inp("symbols", { className: "w-64", placeholder: "EURUSD, XAUUSD" })}</label>
+          {full && saved && <div className="w-full"><AutoBacktestFields exec={exec.data} picked={pairs} setPicked={setPairs} edits={overrides} setEdits={setOverrides} /></div>}
+          {!full && <label>Instruments {inp("symbols", { className: "w-64", placeholder: "EURUSD, XAUUSD" })}</label>}
           <label>From {inp("start", { type: "date" })}</label>
           <label>To {inp("end", { type: "date" })}</label>
-          <label>Publish score ≥ {inp("threshold", { type: "number", className: "w-16" })}</label>
-          <label>Walk-forward folds {inp("folds", { type: "number", className: "w-14" })}</label>
+          {!full && <><label>Publish score ≥ {inp("threshold", { type: "number", className: "w-16" })}</label>
+          <label>Walk-forward folds {inp("folds", { type: "number", className: "w-14" })}</label></>}
           <label title="Starting balance in USD. Leave empty to use the account balance from Settings.">Capital ($) {inp("capital", { type: "number", min: 1, step: "any", className: "w-28", placeholder: "from Settings" })}</label>
-          <label title="Fixed lots on every trade. Leave empty to size each trade by risk % of the balance, like the live engine.">Lot size {inp("lots", { type: "number", min: 0.01, step: 0.01, className: "w-20", placeholder: "auto" })}</label>
-          {!f.lots && <label title="Used when lot size is empty. Leave empty to use the risk % from Settings.">Risk % per trade {inp("risk", { type: "number", min: 0.01, max: 100, step: "any", className: "w-16", placeholder: "Settings" })}</label>}
-          <button className="primary" type="submit">Run</button>
+          {full && balance > 0 && String(balance) !== f.capital && <button type="button" className="secondary" onClick={() => setF({ ...f, capital: String(balance) })}>Use my MT5 balance ({money(balance)})</button>}
+          {!full && <label title="Fixed lots on every trade. Leave empty to size each trade by risk % of the balance, like the live engine.">Lot size {inp("lots", { type: "number", min: 0.01, step: 0.01, className: "w-20", placeholder: "auto" })}</label>}
+          {!full && !f.lots && <label title="Used when lot size is empty. Leave empty to use the risk % from Settings.">Risk % per trade {inp("risk", { type: "number", min: 0.01, max: 100, step: "any", className: "w-16", placeholder: "Settings" })}</label>}
+          <button className="primary" type="submit" disabled={full && !autoPairs.length}>Run</button>
         </form>
-        {sd && chosen && (
+        {!full && sd && chosen && (
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm">
             <span className="text-zinc-500">Strategies:</span>
             {sd.builtin.map((b: any) => (
@@ -97,7 +109,7 @@ export function BacktestsView() {
             ))}
           </div>
         )}
-        <div className="mt-3 space-y-2 text-sm">
+        {!full && <div className="mt-3 space-y-2 text-sm">
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             <span className="text-zinc-500">Exits:</span>
             <label className="flex items-center gap-1"><input type="radio" name="bt-exits" checked={!auto} onChange={() => setAuto(false)} />Each strategy&apos;s own (usually a third at TP1, TP2 and TP3)</label>
@@ -115,7 +127,7 @@ export function BacktestsView() {
                 {Object.keys(edited).length > 0 && <> <button type="button" className="link" onClick={() => setEdited({})}>Back to my settings</button></>}</p>
             </div>
           )}
-        </div>
+        </div>}
         {msg && <p className="mt-2 text-sm text-zinc-400">{msg}</p>}
         <p className="mt-2 text-xs text-zinc-500">Uses the same setup engine as the live scanner on completed candles only, with typical spreads, slippage and commission deducted. Historical data comes from your configured providers.</p>
       </Card>
@@ -138,7 +150,7 @@ export function BacktestsView() {
                 <td>{r.status !== "running" && <input type="checkbox" aria-label={`Select backtest #${r.id}`} checked={ticked.includes(r.id)}
                   onChange={(e) => setTicked(e.target.checked ? [...ticked, r.id] : ticked.filter((x) => x !== r.id))} />}</td>
                 <td><Link className="link" href={`/backtests/${r.id}`}>#{r.id}</Link></td><td>{wat(r.created_at)}</td>
-                <td>{r.config?.symbols?.join(", ")}{r.simulated && <Pill tone="amber">SIM</Pill>}</td>
+                <td title={r.config?.symbols?.join(", ")}>{r.config?.symbols?.slice(0, 4).join(", ")}{r.config?.symbols?.length > 4 && ` +${r.config.symbols.length - 4} more`} {r.config?.auto && <Pill tone="blue">auto-trading</Pill>}{r.simulated && <Pill tone="amber">SIM</Pill>}</td>
                 <td>{r.config?.start?.slice(0, 10)} → {r.config?.end?.slice(0, 10)}</td>
                 <td>{r.status === "failed" ? <span className="text-rose-400" title={r.error}>failed</span>
                   : r.status === "running" ? <ProgressBar p={r.progress} compact />

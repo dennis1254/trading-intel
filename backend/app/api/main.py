@@ -12,10 +12,12 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, desc, or_, select, update
 
 import asyncio
+import dataclasses
 import logging
 
 from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
 from ..config import get_settings
+from ..engine import auto_backtest as auto_bt
 from ..engine import backtest as bt
 from ..engine.exits import ExitSettings
 from ..engine import insights
@@ -24,7 +26,7 @@ from ..engine import sessions
 from ..engine import strategies as strat
 from ..engine import trade_rules
 from ..engine.scanner import risk_config
-from ..instruments import BASE_METALS, INSTRUMENTS, get as get_inst
+from ..instruments import BASE_METALS, CORE_SYMBOLS, INSTRUMENTS, get as get_inst
 from ..runtime import Runtime
 
 rt: Runtime | None = None
@@ -538,7 +540,7 @@ async def exec_status():
         bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
     return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
-            "symbol_options": _exec_symbol_options(), "strategy_options": _exec_strategy_options(),
+            "symbol_options": _exec_symbol_options(), "eligible_pairs": _eligible_pairs(cfg), "strategy_options": _exec_strategy_options(),
             "publish_min_score": {"default": rt.settings.publish_min_score, "crypto": rt.settings.publish_min_score_crypto},
             "trading_hours": _exec_trading_hours(cfg, ex)}
 
@@ -1099,7 +1101,7 @@ def _backtest_strategies(req) -> strat.StrategySet:
 
 # ------------------------------------------------------------------ backtests
 class BacktestRequest(BaseModel):
-    symbols: list[str]
+    symbols: list[str] = Field(default_factory=list)       # may be empty only with `auto`: every eligible pair
     start: datetime
     end: datetime
     publish_min_score: float = 75
@@ -1111,6 +1113,38 @@ class BacktestRequest(BaseModel):
     lot_size: float | None = Field(None, gt=0)         # fixed lots per trade; None = risk % of balance
     risk_per_trade_pct: float | None = Field(None, gt=0, le=100)  # used when lot_size is None; None = settings
     exits: ExitSettings | None = None      # close trades as auto-trading would; None = each strategy's own targets
+    # Trade as auto-trading would: the saved auto-trading settings, with these changes for this run only ({} = none).
+    # Strategies are the ones switched on. Scores, sizing and exits come from the settings, so publish_min_score,
+    # builtins, custom_ids, lot_size, risk_per_trade_pct, exits and folds are not used.
+    auto: dict | None = None
+
+
+def _eligible_pairs(cfg: ex_mod.ExecSettings, active: strat.StrategySet | None = None) -> list[str]:
+    """The pairs auto-trading may trade with these settings and the strategies switched on."""
+    active = active or strat.load_active(rt.sf)
+    keys = [*active.builtins, *(strat.CUSTOM_PREFIX + c.name for c in active.custom)]
+    return auto_bt.eligible_pairs(cfg, CORE_SYMBOLS, keys)
+
+
+def _auto_backtest(req: BacktestRequest) -> tuple[dict, list[str], strat.StrategySet]:
+    """(BTConfig.auto, pairs, strategies) of a backtest of the auto-trading settings."""
+    try:
+        cfg = ex_mod.ExecSettings.model_validate({**rt.executor.settings().model_dump(), **req.auto})
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    active = strat.load_active(rt.sf)
+    eligible = _eligible_pairs(cfg, active)
+    if not eligible:
+        raise HTTPException(422, "No pair can be traded with your auto-trading settings: check the pairs and "
+                                 "strategies chosen there, and that those strategies are switched on.")
+    pairs = list(dict.fromkeys(s.upper() for s in req.symbols)) or eligible
+    bad = [s for s in pairs if s not in eligible]
+    if bad:
+        raise HTTPException(422, f"not traded with your auto-trading settings: {', '.join(bad)}")
+    s = rt.settings
+    run = auto_bt.AutoRun(settings=cfg.model_dump(), tz=s.timezone, publish_min=s.publish_min_score,
+                          publish_min_crypto=s.publish_min_score_crypto, max_per_scan=s.max_published_per_cycle)
+    return dataclasses.asdict(run), pairs, active
 
 
 def _finish_backtest(run_id: int, **values) -> bool:
@@ -1194,15 +1228,20 @@ async def start_backtest(req: BacktestRequest):
         raise HTTPException(422, "end must be after start")
     start = req.start if req.start.tzinfo else req.start.replace(tzinfo=timezone.utc)
     end = req.end if req.end.tzinfo else req.end.replace(tzinfo=timezone.utc)
-    cfg = bt.BTConfig(symbols=[s.upper() for s in req.symbols], start=start, end=end,
+    auto, symbols, active = None, [s.upper() for s in req.symbols], None
+    if req.auto is not None:
+        auto, symbols, active = _auto_backtest(req)
+    elif not symbols:
+        raise HTTPException(422, "choose at least one instrument")
+    cfg = bt.BTConfig(symbols=symbols, start=start, end=end,
                       publish_min_score=req.publish_min_score, step_hours=req.step_hours, folds=req.folds,
                       risk=risk_config(rt.settings, {"risk_per_trade_pct": req.risk_per_trade_pct}
                                        if req.risk_per_trade_pct else None),
-                      strategies=_backtest_strategies(req).to_config(),
+                      strategies=(active or _backtest_strategies(req)).to_config(), auto=auto,
                       rules=trade_rules.load(rt.sf).model_dump(), capital=req.capital, lot_size=req.lot_size,
-                      exits=req.exits.model_dump() if req.exits else None)
+                      exits=req.exits.model_dump() if req.exits and auto is None else None)
     with rt.sf() as db:
-        run = BacktestRun(config=req.model_dump(mode="json"))
+        run = BacktestRun(config=req.model_dump(mode="json") | {"symbols": symbols})
         db.add(run)
         db.commit()
         run_id, started = run.id, run.created_at
