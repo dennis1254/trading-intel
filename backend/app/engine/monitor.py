@@ -25,7 +25,7 @@ from sqlalchemy import select
 from ..data.base import DataUnavailable
 from ..data.service import MarketData
 from ..db.models import Signal, SignalEvent
-from ..instruments import get as get_inst
+from ..instruments import INSTRUMENTS
 
 log = logging.getLogger(__name__)
 MAX_OPEN = timedelta(days=5)
@@ -147,42 +147,61 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
 
 
 async def run_monitor(md: MarketData, session_factory, notifier=None, account_risk: float = 50.0) -> list[dict]:
+    """Advance every open signal. Each signal is saved on its own, so one that fails cannot undo or stop the others,
+    and candles are fetched with no transaction open: SQLite allows one writer at a time, and a lock held while
+    waiting for the broker makes the hourly scan fail with "database is locked"."""
     now = datetime.now(timezone.utc)
     results = []
     with session_factory() as db:
-        sigs = list(db.scalars(select(Signal).where(Signal.status.in_(["pending", "triggered"]))))
-        for sig in sigs:
-            inst = get_inst(sig.symbol)
-            age = now - sig.created_at.replace(tzinfo=sig.created_at.tzinfo or timezone.utc)
-            tf, count = ("M5", 300) if age < timedelta(hours=24) else ("M15", 500) if age < timedelta(days=5) else ("H1", 200)
-            try:
-                cs = await md.candles(inst, tf, count)
-            except DataUnavailable as exc:
-                log.warning("monitor: no data for %s: %s", sig.symbol, exc)
-                continue
-            last = (sig.payload or {}).get("monitor_last_ts")
-            start = pd.Timestamp(last) if last else pd.Timestamp(sig.created_at)
-            if start.tzinfo is None:
-                start = start.tz_localize("UTC")
-            new = cs.df[cs.df.index > start]
-            if new.empty:
-                continue
-            # make stored datetimes tz-aware for comparisons
-            for attr in ("expires_at", "triggered_at", "created_at"):
-                v = getattr(sig, attr)
-                if v is not None and v.tzinfo is None:
-                    setattr(sig, attr, v.replace(tzinfo=timezone.utc))
-            events = step(sig, new, now)
-            sig.payload = {**(sig.payload or {}), "monitor_last_ts": new.index[-1].isoformat()}
-            if sig.outcome_r is not None:
-                sig.outcome_pnl = round(sig.outcome_r * account_risk, 2)
-            for kind, price, note in events:
-                sig.events.append(SignalEvent(kind=kind, price=price, note=note))
-                db.flush()
-                if notifier and not sig.simulated:
-                    notifier.queue(sig.id, kind)
-                results.append({"signal_id": sig.id, "symbol": sig.symbol, "event": kind, "price": price})
-        db.commit()
+        sigs = list(db.scalars(select(Signal).where(Signal.status.in_(["pending", "triggered"])).order_by(Signal.id)))
+    for sig in sigs:
+        try:
+            results += await _advance(md, session_factory, sig, now, notifier, account_risk)
+        except DataUnavailable as exc:
+            log.warning("monitor: no data for %s: %s", sig.symbol, exc)
+        except Exception:
+            log.exception("monitor: signal %s (%s) failed", sig.id, sig.symbol)
     if notifier:
         await notifier.flush(session_factory)
     return results
+
+
+async def _advance(md: MarketData, session_factory, seen: Signal, now: datetime, notifier, account_risk: float) -> list[dict]:
+    inst = INSTRUMENTS.get(seen.symbol)
+    if inst is None:      # e.g. a futures contract the exchange has delisted
+        log.warning("monitor: %s (signal %s) is no longer listed; skipped", seen.symbol, seen.id)
+        return []
+    age = now - seen.created_at.replace(tzinfo=seen.created_at.tzinfo or timezone.utc)
+    hours = int(age.total_seconds() // 3600) + 2
+    tf, count = ("M5", 300) if age < timedelta(hours=24) else ("M15", 500) if age < timedelta(days=5) \
+        else ("H1", min(max(hours, 200), 1000))
+    cs = await md.candles(inst, tf, count)
+
+    # No await below: the write transaction is as short as it can be.
+    with session_factory() as db:
+        sig = db.get(Signal, seen.id)
+        if sig is None or sig.status not in ("pending", "triggered"):
+            return []     # replaced by a confirmed setup while the candles were loading
+        last = (sig.payload or {}).get("monitor_last_ts")
+        start = pd.Timestamp(last) if last else pd.Timestamp(sig.created_at)
+        if start.tzinfo is None:
+            start = start.tz_localize("UTC")
+        new = cs.df[cs.df.index > start]
+        if new.empty:
+            return []
+        # make stored datetimes tz-aware for comparisons
+        for attr in ("expires_at", "triggered_at", "created_at"):
+            v = getattr(sig, attr)
+            if v is not None and v.tzinfo is None:
+                setattr(sig, attr, v.replace(tzinfo=timezone.utc))
+        events = step(sig, new, now)
+        sig.payload = {**(sig.payload or {}), "monitor_last_ts": new.index[-1].isoformat()}
+        if sig.outcome_r is not None:
+            sig.outcome_pnl = round(sig.outcome_r * account_risk, 2)
+        for kind, price, note in events:
+            sig.events.append(SignalEvent(kind=kind, price=price, note=note))
+        db.commit()
+        if notifier and not sig.simulated:
+            for kind, _, _ in events:
+                notifier.queue(sig.id, kind)
+        return [{"signal_id": sig.id, "symbol": sig.symbol, "event": kind, "price": price} for kind, price, _ in events]
