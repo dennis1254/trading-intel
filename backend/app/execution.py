@@ -16,7 +16,7 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      signal's strategy must be one of them.
   4c. Overbought/oversold: when "skip overbought buys and oversold sells" is on, a BUY published while H1 RSI
      was overbought, or a SELL while it was oversold, is not traded.
-  5. Risk caps: trades per day, open trades, one trade per instrument, daily loss limit.
+  5. Risk caps: money at risk per trade (risk_pct of the balance, at most max_risk_amount), trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry, or if the R:R from the current price is below the setup's minimum.
 With "take part of the profit at TP1" on, the bridge places the trade as two MT5 positions with the same stop: a part
@@ -135,6 +135,7 @@ class ExecSettings(ExitSettings):     # take-profit, TP1 split, break-even and c
     enabled: bool = False
     min_score: float = Field(75, ge=0, le=100)
     risk_pct: float = Field(1.0, gt=0, le=20.0)
+    max_risk_amount: float = Field(0.0, ge=0)   # most one trade may lose at its stop, in account currency; 0 = no limit
     max_trades_per_day: int = Field(2, ge=1, le=10)
     max_open_trades: int = Field(2, ge=1, le=10)
     daily_loss_pct: float = Field(2.0, gt=0, le=100)
@@ -185,6 +186,14 @@ class ExecSettings(ExitSettings):     # take-profit, TP1 split, break-even and c
                 pairs[sym] = _strategy_keys(keys)
         self.pair_strategies = dict(sorted(pairs.items()))
         self.strategy_min_scores = {k: self.strategy_min_scores[k] for k in _strategy_keys(self.strategy_min_scores)}
+
+    def risk_money(self, balance: float, size: float = 1.0) -> float:
+        """Money to risk on one trade: risk_pct of the balance, at most max_risk_amount. `size` (0 to 1) is the
+        strategy's or loss-streak rule's smaller size, taken from the limited amount so it still halves it."""
+        money = balance * self.risk_pct / 100
+        if self.max_risk_amount:
+            money = min(money, self.max_risk_amount)
+        return round(money * size, 2)
 
     @field_validator("sessions")
     @classmethod
@@ -506,7 +515,7 @@ class Executor:
                 if rule["action"] == "stop":
                     return skip(f"{streak} losses in a row today: this strategy stops for the day", symbol=sym)
                 size *= 0.5
-        risk_money = round(acc["balance"] * cfg.risk_pct / 100 * size, 2)
+        risk_money = cfg.risk_money(acc["balance"], size)
         client_id = f"s{signal_id}"
         with self.sf() as db:
             t = AutoTrade(signal_id=signal_id, client_id=client_id, created_at=now, symbol=sym, direction=d["direction"], kind=kind,
@@ -517,6 +526,8 @@ class Executor:
             tid = t.id
         body = {"symbol": sym, "side": d["direction"], "kind": kind, "sl": d["stop"], "tp": tp,
                 "risk_money": risk_money, "client_id": client_id}
+        if cfg.max_risk_amount:
+            body["max_risk_money"] = cfg.max_risk_amount
         if kind != "market":
             body["price"] = d["entry"]
         if aim.part is not None:
