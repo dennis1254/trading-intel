@@ -6,6 +6,8 @@ Safeguards enforced here, independent of the backend:
   * Real-money accounts are refused unless MT5_ALLOW_LIVE=yes is also set.
   * Every new order must carry a stop-loss on the correct side of the entry.
   * The loss at the stop-loss may not exceed MT5_MAX_RISK_PCT of the balance (default 20%).
+  * With max_risk_money on the request, the lots are cut so that the loss at the stop-loss stays within that
+    amount, even if a market order fills at the worst slippage it allows.
   * Only positions and orders carrying this bridge's magic number are listed, changed or closed,
     so trades you place by hand in MT5 are never touched.
   * A client_id (kept in the order comment) makes a repeated request return the existing order
@@ -33,6 +35,7 @@ class OrderIn(BaseModel):
     tp1_pct: float | None = Field(None, ge=1, le=99)
     risk_money: float | None = Field(None, gt=0)    # the bridge works out the lot size from this
     volume: float | None = Field(None, gt=0)
+    max_risk_money: float | None = Field(None, gt=0)    # the loss at the stop may not exceed this, however it is sized
     max_slippage_points: int = Field(20, ge=0, le=1000)
     client_id: str = Field(min_length=1, max_length=20)
 
@@ -231,6 +234,10 @@ class Trader:
                 vol = self._volume(info, o.side, name, entry, o.sl, o.risk_money)
             else:
                 raise HTTPException(422, "give risk_money or volume")
+            if o.max_risk_money:
+                slip = o.max_slippage_points * info.point if o.kind == "market" else 0.0
+                worst = entry + slip if buy else entry - slip
+                vol = min(vol, self._volume(info, o.side, name, worst, o.sl, o.max_risk_money))
             otype = self._c("ORDER_TYPE_BUY", 0) if buy else self._c("ORDER_TYPE_SELL", 1)
             loss = self.mt5.order_calc_profit(otype, name, vol, entry, o.sl)
             if loss is not None and abs(loss) > acc.balance * self.max_risk_pct / 100 + 1e-6:

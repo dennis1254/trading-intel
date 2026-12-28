@@ -834,3 +834,18 @@ def test_nothing_to_switch_when_the_signals_tp1_is_inside_the_limit(sf):
     e, r = open_split(sf, tr, {"tp1": 1.1030})
     with pytest.raises(ValueError, match="not limited"):
         run(e.set_tp1(r["trade_id"], "signal"))
+
+
+def test_max_risk_amount_limits_the_money_at_risk(sf):
+    tr = trader(balance=200.0)
+    e = make(sf, tr, risk_pct=20, max_risk_amount=30)
+    run(e.execute(add_signal(sf), NOW))
+    body = tr.fake.calls[0][1]
+    assert body["risk_money"] == 30.0 and body["max_risk_money"] == 30.0
+    cfg = e.settings()
+    assert cfg.risk_money(100) == 20.0                      # 20% is below the maximum, so the percentage applies
+    assert cfg.risk_money(200, 0.5) == 15.0                 # half size halves the limited amount
+    e.update_settings({"max_risk_amount": 0})
+    assert e.settings().risk_money(200) == 40.0             # 0 = no limit
+    with pytest.raises(ValueError):
+        e.update_settings({"max_risk_amount": -1})

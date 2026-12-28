@@ -44,7 +44,22 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Market entry: price no further past the planned entry than | 0.25 R |
 | Market entry: TP1 R:R from the fill price (ask/bid) still at least the setup's minimum | always |
 | Risk per trade (lot size from the stop distance, via MT5's own profit calculation) | 1% (max 20%) |
+| Maximum risk per trade, an amount in the account's currency (see below) | no limit (0) |
 | Take-profit placed on the order (or part at TP1 and the rest at TP2/TP3, see below) | whole position at TP2 |
+
+### Maximum amount risked per trade
+
+**Maximum risk per trade (amount)** caps what *Risk per trade (%)* works out to. With a balance of 200, 20% risk and a
+maximum of 30, a trade risks 30, not 40. Once 20% of the balance is below 30, the percentage applies again.
+
+- Lots are rounded down, so the loss at the stop is at or under the maximum. When a trade is split at TP1, both
+  parts together stay within it.
+- Market orders leave room for the 20 points of entry slippage they allow, so they risk slightly less.
+- If the broker's minimum lot would lose more than the maximum, the order is refused and the reason is logged.
+- A strategy's smaller size, or half size after losses, is taken from the limited amount (30 becomes 15).
+
+The maximum covers the planned loss at the stop, spread included. It does not cover commission, swap, or price
+jumping past the stop (news, weekend gaps), when MT5 closes at the next available price.
 
 ### Strategies, per pair
 

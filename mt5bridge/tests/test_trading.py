@@ -243,3 +243,26 @@ def test_move_a_take_profit_and_keep_the_stop():
     assert (fake.positions[1].tp, fake.positions[1].sl) == (1.1035, 1.0981)
     r = c.post(f"/trade/positions/{t}/modify", json={"tp": 1.0999})
     assert r.status_code == 409 and "already past" in r.json()["detail"]
+
+
+def test_max_risk_money_limits_the_lots():
+    fake = FakeTradeMT5()                                   # ask 1.10010, so BUY's stop is 20 pips = $200 per lot
+    c = make(fake, MT5_TRADING="on")
+
+    def place(n, **kw):
+        return c.post("/trade/order", json={**BUY, "client_id": f"m{n}", **kw})
+    # A market order may fill up to 20 points worse: 22 pips = $220 per lot.
+    r = place(1, risk_money=40, max_risk_money=30).json()
+    assert r["volume"] == 0.13 and r["volume"] * 220 <= 30
+    assert place(2, risk_money=None, volume=1.0, max_risk_money=30).json()["volume"] == 0.13     # fixed lots too
+    assert place(3, risk_money=10, max_risk_money=30).json()["volume"] == 0.05                   # already below it
+    # A limit order fills at its price or better, so it can use the whole amount.
+    lim = place(4, kind="limit", price=1.0998, sl=1.0968, risk_money=40, max_risk_money=30).json()
+    assert lim["volume"] == 0.1 and lim["risk_money"] == 30.0
+    # Split at TP1: both parts together stay within it.
+    sent = len(fake.sent)
+    r = place(5, risk_money=40, max_risk_money=30, tp1=1.1021, tp1_pct=50).json()
+    assert r["split"] and round(sum(q["volume"] for q in fake.sent[sent:]), 2) == 0.13
+    sent = len(fake.sent)
+    small = place(6, risk_money=40, max_risk_money=2)                                            # 0.01 lots lose $2.20
+    assert small.status_code == 409 and "minimum lot" in small.json()["detail"] and len(fake.sent) == sent
