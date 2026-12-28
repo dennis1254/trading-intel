@@ -151,6 +151,24 @@ at the second target.
 from your saved settings and can be changed for that run. They cover the take-profit, the TP1 limit, break-even and the
 change-of-direction exit. The other choice is each strategy's own targets, as before.
 
+## Backtesting these settings
+
+On the Backtests page tick **Use my auto-trading settings**, then run *All my auto-trading pairs* or *Only the pairs I
+pick*. The list holds the pairs these settings can trade: eligible, with at least one allowed strategy that is switched
+on. Risk, minimum score, trades per day, open trades and the daily loss limit can be changed for that run; the saved
+settings stay as they are.
+
+The run looks for signals every hour like the scanner, then goes through the signals of all pairs in time order on one
+account, with the checks in *What gets executed* and the exits above: per-pair strategies, scores, trading hours and
+no-trade times, overbought/oversold, limits per day and at once, daily loss limit, risk per trade on the balance at that
+moment, minimum lot, the TP1 split, break-even with spread and buffer, change of direction and the end-of-day close.
+The report lists the signals that were not traded by reason, with what they would have made.
+
+It cannot reproduce: high-impact news holding a setup back, currency strength and news in the score, your broker's exact
+spread and swap, and the scanner's hourly shortlist (a backtest checks every pair every hour, so it finds more signals
+when many pairs run). *Max signal age*, the kill switch and live arming have no effect. Pairs run one after another, about
+two minutes each for six months, more on a slow PC. A pair without price history is left out and named in the report.
+
 ## Managing open trades (every minute)
 
 - **Breakeven:** once price is `breakeven_at_r` R in profit (default 1R), the stop moves to the

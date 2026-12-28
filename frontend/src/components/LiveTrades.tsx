@@ -61,7 +61,7 @@ export function LiveTrades({ id, running }: { id: string | number; running: bool
                 </Fragment>
               ))}
             </Table>
-            <p className="mt-2 text-xs text-zinc-500">Newest first. Click a row for details and its M15 chart. {running && "Final statistics, walk-forward and breakdowns appear when the run finishes."}</p>
+            <p className="mt-2 text-xs text-zinc-500">Newest first. Click a row for details and its M15 chart. {running && "In a run with your auto-trading settings, the limits across pairs (trades per day, open trades, daily loss) are applied at the end. Final statistics, walk-forward and breakdowns appear when the run finishes."}</p>
           </>
         )}
       </Card>
