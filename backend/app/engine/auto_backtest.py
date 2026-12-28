@@ -33,6 +33,7 @@ from .risk import rr
 from .setups import classify, generate, market_condition, stretched_against
 
 BAR = pd.Timedelta(minutes=15)
+SLIP_PIPS = 2.0     # entry slippage a market order allows (20 points): room the bridge leaves under max_risk_amount
 
 # Why a signal was not traded, in the order the executor checks.
 STRATEGY = "Strategy not chosen for this pair"
@@ -87,6 +88,7 @@ class Candidate:
     order_block: str | None = None      # the bridge would refuse the order
     size_mult: float = 1.0
     loss_streak: dict | None = None
+    slip: float = 0.0                   # price distance a market order may slip at the entry; 0 for limit and stop orders
 
 
 # ------------------------------------------------------------------ step 1: one pair
@@ -139,7 +141,8 @@ def simulate(s, cfg: ExecSettings, rules, inst: Instrument, tr: bt.BTTrade, afte
     part = _leg(tr, aim.part, s.order_type, after, now, s.expiry, close_by, extra)[0] if aim.part is not None else None
     for k in ("triggered", "filled", "mfe", "mae"):
         setattr(tr, k, getattr(whole, k))
-    c = Candidate(tr, rest, part, size_mult=min(max(s.size_mult or 1.0, 0.0), 1.0), loss_streak=s.loss_streak)
+    c = Candidate(tr, rest, part, size_mult=min(max(s.size_mult or 1.0, 0.0), 1.0), loss_streak=s.loss_streak,
+                  slip=0.0 if s.order_type in ("limit", "stop") else SLIP_PIPS * inst.pip_size)
     if part is None:
         tr.targets = [aim.final] * 3
     else:
@@ -373,8 +376,13 @@ def trade_account(cands: list[Candidate], ex: ExecSettings, capital: float, clos
         if tr.skip:
             continue
         size = c.size_mult * (0.5 if on_streak and rule.get("action") == "half_size" else 1.0)
-        per_lot = abs(tr.entry - tr.stop) * bt.usd_per_price_unit(get_inst(tr.symbol), tr.entry)
-        lots = math.floor(acc.balance * ex.risk_pct / 100 * size / per_lot / bt.LOT_STEP + 1e-6) * bt.LOT_STEP
+        unit = bt.usd_per_price_unit(get_inst(tr.symbol), tr.entry)
+        dist = abs(tr.entry - tr.stop)
+        per_lot = dist * unit
+        raw = ex.risk_money(acc.balance, size) / per_lot
+        if ex.max_risk_amount:
+            raw = min(raw, ex.max_risk_amount / ((dist + c.slip) * unit))
+        lots = math.floor(raw / bt.LOT_STEP + 1e-6) * bt.LOT_STEP
         if lots <= 0:
             tr.skip = TOO_SMALL
             continue
@@ -389,7 +397,8 @@ def trade_account(cands: list[Candidate], ex: ExecSettings, capital: float, clos
     filled = [p for p in acc.done if p.c.trade.triggered]
     pnls = [p.profit for p in filled]
     return {
-        "starting_capital": round(capital, 2), "currency": "USD", "sizing": f"{ex.risk_pct:g}% of balance per trade",
+        "starting_capital": round(capital, 2), "currency": "USD", "sizing": f"{ex.risk_pct:g}% of balance per trade"
+        + (f", at most {ex.max_risk_amount:g}" if ex.max_risk_amount else ""),
         "lot_size": None, "risk_per_trade_pct": ex.risk_pct, "trades": len(filled),
         "skipped_too_small": sum(1 for c in cands if c.trade.skip == TOO_SMALL), "unsplit": unsplit,
         "blown": acc.balance <= 0, "final_balance": round(acc.balance, 2),

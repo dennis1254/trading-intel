@@ -89,6 +89,21 @@ def test_a_risk_below_the_minimum_lot_is_refused_and_does_not_use_up_the_day():
     assert skips == [ab.TOO_SMALL, None] and acc["skipped_too_small"] == 1
 
 
+def test_max_risk_amount_limits_the_planned_loss():
+    def lots(slip=0.0, capital=200, **kw):
+        c = cand(slip=slip, **kw)
+        acc, _ = trade([c], capital=capital, risk_pct=20, max_risk_amount=30)
+        per_lot = abs(c.trade.entry - c.trade.stop) * 100_000
+        assert "at most 30" in acc["sizing"] and c.trade.lots * per_lot <= 30 + 1e-6
+        return c.trade.lots, per_lot
+    n, per_lot = lots()
+    assert (n + 0.01) * per_lot > 30                        # the largest lot size that stays within 30, not 40
+    slipped, _ = lots(slip=0.0002)                          # a market order leaves room for its entry slippage
+    assert slipped < n and slipped * (per_lot + 20) <= 30 + 1e-6
+    assert lots(size_mult=0.5)[0] * per_lot <= 15 + 1e-6
+    assert lots(capital=100)[0] * per_lot <= 20 + 1e-6      # below the maximum the percentage applies
+
+
 def test_losing_streak_rule():
     def run(action):
         cs = [cand("EURUSD", T), cand("GBPUSD", T + 2 * H, loss_streak={"after": 1, "action": action})]
