@@ -61,6 +61,9 @@ maximum of 30, a trade risks 30, not 40. Once 20% of the balance is below 30, th
 The maximum covers the planned loss at the stop, spread included. It does not cover commission, swap, or price
 jumping past the stop (news, weekend gaps), when MT5 closes at the next available price.
 
+Backtests of these settings apply the same maximum, in USD. Their results also deduct typical costs, so a losing trade
+can show slightly more than the maximum.
+
 ### Strategies, per pair
 
 *Trade every pair* leaves commodities out until you tick **Include commodities** beside it. With *Trade only
@@ -170,7 +173,7 @@ change-of-direction exit. The other choice is each strategy's own targets, as be
 
 On the Backtests page tick **Use my auto-trading settings**, then run *All my auto-trading pairs* or *Only the pairs I
 pick*. The list holds the pairs these settings can trade: eligible, with at least one allowed strategy that is switched
-on. Risk, minimum score, trades per day, open trades and the daily loss limit can be changed for that run; the saved
+on. Risk, the maximum risk per trade, minimum score, trades per day, open trades and the daily loss limit can be changed for that run; the saved
 settings stay as they are.
 
 The run looks for signals every hour like the scanner, then goes through the signals of all pairs in time order on one

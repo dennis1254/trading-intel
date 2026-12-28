@@ -4,8 +4,9 @@ import { describeExits, type Exits } from "./TakeProfit";
 
 export type AutoOverrides = Record<string, number | boolean>;
 
-const FIELDS: { k: string; label: string; step: string; min: number; max: number }[] = [
+const FIELDS: { k: string; label: string; step: string; min: number; max?: number }[] = [
   { k: "risk_pct", label: "Risk per trade (%)", step: "0.1", min: 0.1, max: 20 },
+  { k: "max_risk_amount", label: "Max risk (amount, 0 = none)", step: "any", min: 0 },
   { k: "min_score", label: "Minimum score", step: "1", min: 0, max: 100 },
   { k: "max_trades_per_day", label: "Trades per day", step: "1", min: 1, max: 10 },
   { k: "max_open_trades", label: "Open trades at once", step: "1", min: 1, max: 10 },
@@ -30,7 +31,7 @@ export function describeAuto(s: any, label: (k: string) => string = (k) => k): [
       + pairs.map(([sym, ks]) => `; ${sym}: ${names(ks, label)}`).join("")],
     ["Minimum score", `${s.min_score}${scores.map(([k, v]) => `; ${label(k)}: ${v}`).join("")}`],
     ["Trading hours (WAT)", hours + (off ? `. No trades: ${off}` : "")],
-    ["Limits", `${s.risk_pct}% risk per trade, ${s.max_trades_per_day} trades a day, ${s.max_open_trades} open at once, stop for the day at a ${s.daily_loss_pct}% loss`],
+    ["Limits", `${s.risk_pct}% risk per trade${s.max_risk_amount ? ` (at most ${s.max_risk_amount})` : ""}, ${s.max_trades_per_day} trades a day, ${s.max_open_trades} open at once, stop for the day at a ${s.daily_loss_pct}% loss`],
     ["Exits", describeExits(s as Exits)],
     ["Overbought buys and oversold sells", s.skip_stretched ? "skipped" : "traded"],
   ];
