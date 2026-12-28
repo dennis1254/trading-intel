@@ -73,7 +73,7 @@ export function BacktestsView() {
         ...(auto && exits ? { exits } : {}),
         ...(chosen ? { builtins: chosen.builtins, custom_ids: chosen.custom } : {}),
       });
-      setMsg(`Started run #${r.id}. ${full && autoPairs.length > 1 ? `The ${autoPairs.length} pairs run one after another: ` : ""}6 months take a few minutes per instrument.`);
+      setMsg(`Started run #${r.id}. ${full && autoPairs.length > 1 ? `The ${autoPairs.length} pairs run one after another: ` : ""}6 months can take 2 to 10 minutes per instrument, depending on your PC and strategies.`);
       list.reload();
     } catch (err) { setMsg(String(err)); }
   }
