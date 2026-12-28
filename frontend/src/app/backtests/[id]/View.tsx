@@ -44,9 +44,9 @@ export function BacktestDetailView({ id }: { id: string }) {
         <h1 className="text-lg font-semibold">Backtest #{data.id}: {cfg.symbols?.join(", ")} · {cfg.start?.slice(0, 10)} → {cfg.end?.slice(0, 10)}</h1>
       )}
       {data?.status === "running" && (
-        <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">Trades show below as the backtest takes them; the full report appears when it finishes. The estimate improves as it runs.</p></Card>
+        <Card title="Running"><RunProgress id={id} onFinished={reload} /><p className="mt-2 text-xs text-zinc-500">{cfg?.auto != null ? "Signals show below as the backtest finds them" : "Trades show below as the backtest takes them"}; the full report appears when it finishes. The estimate improves as it runs.</p></Card>
       )}
-      {(data?.status === "running" || data?.status === "failed" || data?.status === "cancelled") && <LiveTrades id={id} running={data.status === "running"} />}
+      {(data?.status === "running" || data?.status === "failed" || data?.status === "cancelled") && <LiveTrades id={id} running={data.status === "running"} auto={cfg?.auto != null} />}
       {data?.status === "cancelled" && <Banner>Cancelled before it finished. The trades it found until then are shown; there is no full report.</Banner>}
       {data?.status === "failed" && <Banner tone="red">Failed: {data.error}</Banner>}
       {data?.simulated && <Banner>This run used SIMULATED development data. Its results say nothing about real markets.</Banner>}

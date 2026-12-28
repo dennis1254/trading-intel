@@ -184,8 +184,9 @@ The report lists the signals that were not traded by reason, with what they woul
 
 It cannot reproduce: high-impact news holding a setup back, currency strength and news in the score, your broker's exact
 spread and swap, and the scanner's hourly shortlist (a backtest checks every pair every hour, so it finds more signals
-when many pairs run). *Max signal age*, the kill switch and live arming have no effect. Pairs run one after another, about
-two minutes each for six months, more on a slow PC. A pair without price history is left out and named in the report.
+when many pairs run). *Max signal age*, the kill switch and live arming have no effect. Pairs run one after another, two to
+ten minutes each for six months, depending on the PC and strategies. While it runs, the page shows signals before the
+limits across pairs; which ones are traded is decided when the last pair is done. A pair without price history is left out and named in the report.
 
 ## Managing open trades (every minute)
 
