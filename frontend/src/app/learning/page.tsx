@@ -64,7 +64,7 @@ function Replay() {
             none: "No suggestion would have come up in this period, so nothing would have changed.",
             helped: `It skipped ${d.skipped} trades and halved ${d.halved}. Those trades lost more than chance explains, so adapting helped on this history.`,
             hurt: `It skipped ${d.skipped} trades and halved ${d.halved}. Those trades went on to make money, so adapting would have cost you on this history.`,
-            unclear: `It skipped ${d.skipped} trades and halved ${d.halved}. The difference (${signed(d.gain_r, 1)}R) is small enough to be luck, so this history does not show that adapting helps.`,
+            unclear: `It skipped ${d.skipped} trades and halved ${d.halved}. ${d.gain_r < 0 ? `The result was ${Math.abs(d.gain_r).toFixed(1)}R worse. That can be luck, but be careful with approving: on this history adapting did not help.` : `The result was ${d.gain_r.toFixed(1)}R better, which can be luck, so this does not yet show that adapting helps.`}`,
           }[d.verdict as string]}</p>
         </div>
       ))}
@@ -126,6 +126,8 @@ export default function Learning() {
         )}
       </Card>
 
+      <Replay key={version} />
+
       <Card title={`In force (${d.active.length})`}>
         {!d.active.length ? <p className="text-sm text-zinc-400">No learned changes are in force. Auto-trading follows your own settings.</p> : (
           <RuleList rules={d.active}>{(r) => (
@@ -166,12 +168,10 @@ export default function Learning() {
             <Table head={["Strategy", ...sessions]}>
               {names.map(([s, name]) => <tr key={s}><td>{name}</td>{sessions.map((v) => <Cell key={v} g={find(s, "session", v)} min={d.min_trades} />)}</tr>)}
             </Table>
-            <p className="max-w-prose text-xs text-zinc-500">Average result per trade after costs, recent trades counting more. A label needs {d.min_trades} trades and a result that chance would rarely give. With many boxes, one or two can still be luck, which is why a suggestion needs stronger evidence than a label.</p>
+            <p className="max-w-prose text-xs text-zinc-500">Average result per trade after costs, recent trades counting more. A label needs {d.min_trades} trades and a result that chance would rarely give. With this many boxes, one or two can still be luck.</p>
           </div>
         )}
       </Card>
-
-      <Replay key={version} />
 
       <Card title="What it learns from">
         <div className="space-y-4 text-sm">

@@ -1,5 +1,26 @@
 # Backtest results and score calibration
 
+## Does learning from results help? (December 2026)
+
+**Answer:** not shown. The Learning page's replay (`engine/adaptive.py`) went through one year of trades week by week, as if
+every suggestion had been approved, learning only from trades that had already closed.
+
+- **Data:** Binance spot BTC, ETH, SOL, XRP and BNB, 1 December 2025 - 30 November 2026, after costs, with the strategies on by
+  default (liquidity sweep, trend pullback, breakout and retest). One market type only: no currency pairs, metals or indices.
+- The suggestion rules were set before this run and were not tuned on it.
+
+| Trades | How fast it adapts | Skipped / halved | Without adapting | With adapting |
+|---|---|---:|---:|---:|
+| Published (615) | Fast (2 months) | 264 / 113 | -58.7R | -90.7R |
+| Published (615) | Normal (6 months) | 105 / 221 | -58.7R | -108.7R |
+| Published (615) | Slow (1 year) | 103 / 219 | -58.7R | -112.6R |
+| Every candidate from 55 (1,165) | Fast | 399 / 296 | -114.6R | -111.4R |
+| Every candidate from 55 (1,165) | Normal | 333 / 511 | -114.6R | -100.2R |
+| Every candidate from 55 (1,165) | Slow | 993 / 47 | -114.6R | -51.3R |
+
+None of the differences is larger than chance explains. A group that has been losing often recovers just after it is cut.
+So treat a suggestion as something to check, not as an improvement by itself, and read the replay for your own trades first.
+
 ## Trend pullback to demand / supply: old rules and new (December 2026)
 
 **Old:** H1 zones, confirmed by an M15 CHOCH. **New:** H4, H1, M30 and M15 zones (highest first), confirmed by a closed
