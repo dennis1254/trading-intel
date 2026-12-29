@@ -106,3 +106,81 @@ def test_live_feeds_from_the_mt5_bridge():
     got = asyncio.run(rx.live(MD()))
     assert sorted(got) == ["DXY", "US10Y"]
     assert asyncio.run(rx.live(type("NoMT5", (), {"providers": {}})())) == {}
+
+
+# ------------------------------------------------- Yahoo fallback for feeds the broker lacks
+def _yahoo_json(ts, closes):
+    return {"chart": {"result": [{"timestamp": ts, "indicators": {"quote": [
+        {"open": closes, "high": closes, "low": closes, "close": closes, "volume": [None] * len(ts)}]}}]}}
+
+
+def test_parse_yahoo_drops_gaps_and_the_forming_bar():
+    t0 = int(datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc).timestamp())
+    data = _yahoo_json([t0, t0 + 3600, t0 + 7200, t0 + 10800], [20.0, None, 21.0, 22.0])
+    df = rx._parse_yahoo(data, datetime(2026, 12, 28, 18, 0, tzinfo=timezone.utc))
+    assert list(df["close"]) == [20.0, 21.0]                       # null dropped, 17:30 bar still forming
+    assert df.index[0] == pd.Timestamp("2026-12-28 14:30", tz="UTC") and (df["volume"] == 0).all()
+    assert rx._parse_yahoo({"chart": {"result": None}}, datetime.now(timezone.utc)).empty
+
+
+def test_yahoo_candles_request(monkeypatch):
+    import httpx
+    seen = []
+
+    def handler(req):
+        seen.append(req.url)
+        if "VIX" in str(req.url):
+            return httpx.Response(200, json=_yahoo_json([1_700_000_000], [15.0]))
+        return httpx.Response(404, json={})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    df = asyncio.run(rx.yahoo_candles("VIX", client=client))
+    assert len(df) == 1 and seen[0].path == "/v8/finance/chart/^VIX"
+    assert seen[0].params["interval"] == "60m" and seen[0].params["range"] == "3mo"
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    asyncio.run(rx.yahoo_candles("VIX", old, datetime.now(timezone.utc), client=client))
+    start = int(seen[1].params["period1"])
+    assert start > (datetime.now(timezone.utc) - rx.YAHOO_MAX_AGE).timestamp() - 60     # clipped to Yahoo's 730 days
+    with pytest.raises(DataUnavailable):
+        asyncio.run(rx.yahoo_candles("US10Y", client=client))                          # ^TNX -> 404 here
+
+
+def _fake_yahoo(calls):
+    async def fake(name, start=None, end=None, client=None):
+        calls.append((name, start))
+        idx = _idx(5)
+        return pd.DataFrame({"open": 2.0, "high": 2.0, "low": 2.0, "close": 2.0, "volume": 0.0}, index=idx)
+    return fake
+
+
+def test_live_falls_back_to_yahoo_for_missing_feeds(monkeypatch):
+    class FakeMT5:
+        async def candles(self, inst, tf, count):
+            if inst.symbol != "DXY":
+                raise DataUnavailable("not offered by this MT5 account")
+            return CandleSet(inst.symbol, tf, pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
+                                                            "volume": 1.0}, index=_idx(5)), "mt5")
+    calls = []
+    monkeypatch.setattr(rx, "yahoo_candles", _fake_yahoo(calls))
+
+    def md(fallback, mt5=True):
+        return type("MD", (), {"providers": {"mt5": FakeMT5()} if mt5 else {},
+                               "settings": type("S", (), {"reaction_fallback": fallback})()})()
+    got = asyncio.run(rx.live(md("yahoo")))
+    assert sorted(got) == ["DXY", "US10Y", "VIX"] and got["DXY"].iloc[0] == 1.0 and got["VIX"].iloc[0] == 2.0
+    assert sorted(n for n, _ in calls) == ["US10Y", "VIX"]          # DXY came from MT5
+    assert sorted(asyncio.run(rx.live(md("off")))) == ["DXY"]
+    assert sorted(asyncio.run(rx.live(md("yahoo", mt5=False)))) == ["DXY", "US10Y", "VIX"]   # no bridge at all
+
+
+def test_history_falls_back_to_yahoo_and_stores(monkeypatch):
+    from app.data import history as hist
+    stored = {}
+    monkeypatch.setattr(hist, "_read", lambda sf, name, tf, a, b: pd.DataFrame(columns=["close"]))
+    monkeypatch.setattr(hist, "_store", lambda sf, name, tf, df, provider: stored.update({name: provider}))
+    calls = []
+    monkeypatch.setattr(rx, "yahoo_candles", _fake_yahoo(calls))
+    md = type("MD", (), {"providers": {}, "settings": type("S", (), {"reaction_fallback": "yahoo"})()})()
+    a, b = datetime(2026, 11, 1, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc)
+    got = asyncio.run(rx.history(md, None, a, b))
+    assert sorted(got) == ["DXY", "US10Y", "VIX"] and stored == {"DXY": "yahoo", "US10Y": "yahoo", "VIX": "yahoo"}
+    assert all(s == a for _, s in calls)

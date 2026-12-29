@@ -348,8 +348,12 @@ closed H1 candles. All of its inputs are settings in the strategy's Settings.
 - **Fundamental filter:** TradingView's economic data (`request.economic`) is not available in the app.
   The **market reaction** is: DXY, US10Y and VIX are read from your MT5 broker through the bridge
   (`/candles/DXY` etc.; the bridge adds the broker's suffix, and `MT5_SYMBOL_MAP` can point a feed at
-  another name, e.g. `{"VIX": "VIX.f"}`). A feed the broker does not offer counts as 0, as the script does
-  with an invalid symbol. As in v5: each H1 candle's change is turned into a z-score (standard deviation
+  another name, e.g. `{"VIX": "VIX.f"}`). A feed the broker does not offer (Exness has DXY but no VIX or
+  bonds) is read from Yahoo Finance's public hourly chart data instead: `^VIX`, `^TNX` (the 10-year yield
+  x10, which gives the same z-scores) and `DX-Y.NYB`. No key is needed; `REACTION_FALLBACK=off` in
+  `backend/.env` turns it off. Yahoo keeps about two years of hourly bars, so older backtest periods have
+  the feed only where it reaches. A feed neither source has counts as 0, as the script does with an
+  invalid symbol. These prices are used only for this filter, never for trading. As in v5: each H1 candle's change is turned into a z-score (standard deviation
   over 50 candles), summed over 6 candles / sqrt(6), mixed per asset class (USD-quoted pairs -zDXY,
   USD-based +zDXY, crosses 0; gold -0.6 zDXY -0.6 zUS10Y +0.3 zVIX; oil -0.5 zVIX -0.5 zDXY; crypto
   -0.6 zVIX -0.4 zDXY; indices -0.7 zVIX -0.3 zUS10Y), read at the shock candle and multiplied by the
@@ -361,7 +365,7 @@ closed H1 candles. All of its inputs are settings in the strategy's Settings.
   - "Market reaction must agree (v5 rule)" uses the reaction score alone, as the script does without
     economic data.
   - "Off" disables the filter.
-  - Backtests load DXY / US10Y / VIX history from MT5 too (stored like other candles); news and
+  - Backtests load DXY / US10Y / VIX history from MT5, or Yahoo (stored like other candles); news and
     strength are not available there.
 - **Costs:** the app's own cost model is used (spread, slippage and commission per instrument),
   not the indicator's flat 0.05x ATR.

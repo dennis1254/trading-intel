@@ -202,8 +202,8 @@ BUILTIN = {
             "Entry candle: wicks into the pullback level and closes back on the trade's side of it. The stop "
             "has to be between 0.5x and 3x ATR away, or the trade is skipped.",
             "Fundamental filter (the indicator's 'shock must agree'): TradingView's economic data is not available here. "
-            "The market reaction is: DXY, US10Y and VIX come from your MT5 broker (any the broker lacks count as 0, as "
-            "in the script), each candle's change as a z-score over 50 candles, summed over 6, mixed per asset class "
+            "The market reaction is: DXY, US10Y and VIX come from your MT5 broker, or from Yahoo Finance's public "
+            "hourly data when the broker lacks them (any neither has count as 0, as in the script), each candle's change as a z-score over 50 candles, summed over 6, mixed per asset class "
             "(USD pairs: DXY; gold: DXY, US10Y, VIX; indices: VIX, US10Y) and multiplied by the pair's reaction weight "
             "from the table (2.0 unless set; NZDUSD 0.5, GBPUSD 0.8, GBPAUD 1.0, USOIL 1.4, JP225 2.1, NAS100 10). A "
             "score of +0.5 or more agrees with buys, -0.5 or less with sells. Crosses without USD have no reaction. "
