@@ -5,6 +5,7 @@ import { post, send, wat } from "@/lib/api";
 import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
 import { confirmDialog } from "@/components/ConfirmDialog";
 import { TakeProfitFields, type Exits } from "@/components/TakeProfit";
+import { ClaudePresetInfo } from "@/components/ClaudePreset";
 import TradeHistory from "@/components/TradeHistory";
 
 type S = Record<string, any>;
@@ -306,6 +307,32 @@ function Settings({ s, cats, strategies, publish, hours, onSaved, disabled }: { 
   );
 }
 
+// Claude's strategies and settings in place of your own, which are kept and come back when this is switched off.
+function ClaudePreset({ s, claude, strategies, disabled, act }: { s: S; claude: any; strategies: StratOpt[]; disabled: boolean; act: (f: () => Promise<any>, done?: string) => void }) {
+  const [risk, setRisk] = useState(String(s.claude_risk_pct));
+  const on = !!s.claude_preset;
+  const valid = Number(risk) >= 0.1 && Number(risk) <= 5;
+  async function toggle() {
+    if (!on && !await confirmDialog({ title: "Use Claude's strategy and settings?", confirmLabel: "Use them", dismissLabel: "Keep mine",
+      message: `Auto-trading will buy index dips and gold breakouts only, risking ${risk}% per trade. Your own strategies, pairs, scores and limits stop applying until you untick this; they are kept.` })) return;
+    act(() => send("PUT", "/api/exec/settings", { claude_preset: !on, ...(on ? {} : { claude_risk_pct: Number(risk) }) }), on ? "Back to your own settings." : "Auto-trading now uses Claude's strategy and settings.");
+  }
+  return (
+    <div className="mb-4 space-y-3 rounded border border-zinc-700 p-3 text-sm">
+      <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={on} disabled={disabled || (!on && !valid)} onChange={toggle} />Use Claude&apos;s strategy and settings</label>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1">Risk per trade with these (%)
+          <input type="number" min={0.1} max={5} step="0.1" className="w-24" value={risk} onChange={(e) => setRisk(e.target.value)} /></label>
+        {on && Number(risk) !== s.claude_risk_pct && <button className="secondary" disabled={disabled || !valid}
+          onClick={() => act(() => send("PUT", "/api/exec/settings", { claude_risk_pct: Number(risk) }), "Saved.")}>Save risk</button>}
+        <span className="text-xs text-zinc-500">0.1 to 5. Tested at 1.{s.max_risk_amount > 0 && ` Your maximum of ${s.max_risk_amount} per trade still applies.`}</span>
+      </div>
+      <ClaudePresetInfo claude={claude} settings={{ ...claude.settings, risk_pct: s.claude_risk_pct }} label={(k) => strategies.find((o) => o.key === k)?.name ?? k} />
+      <p className="text-xs text-zinc-500">Ticking this does not switch auto-execution on or arm live trading.</p>
+    </div>
+  );
+}
+
 // Where an open trade closes. A TP1 held at the R limit can be switched to the signal's own TP1 while it is open, and back.
 function Targets({ t, disabled, act }: { t: any; disabled: boolean; act: (f: () => Promise<any>, done?: string) => void }) {
   const p = t.tp1_part;
@@ -353,8 +380,8 @@ export default function Trading() {
           {live && !st.live_armed && <Banner tone="red">This MT5 login is a real-money account. Orders are blocked until you arm live trading below.</Banner>}
 
           <div className="grid gap-4 md:grid-cols-4">
-            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)
-              + (s.all_strategies === false ? ` · ${s.strategies.length} strateg${s.strategies.length === 1 ? "y" : "ies"}` : "")}
+            <Stat label="Auto-execution" value={(st.killed ? "Stopped (kill switch)" : s.enabled ? "On" : "Off") + (s.claude_preset ? " · Claude's settings" : s.all_symbols ? "" : ` · ${s.symbols.length} pair${s.symbols.length === 1 ? "" : "s"}`)
+              + (!s.claude_preset && s.all_strategies === false ? ` · ${s.strategies.length} strateg${s.strategies.length === 1 ? "y" : "ies"}` : "")}
               tone={st.killed ? "text-rose-400" : s.enabled ? "text-emerald-400" : "text-zinc-400"} />
             <Stat label="Account" value={acc ? `${acc.demo ? "Demo" : "LIVE"} · ${acc.server}` : "not connected"} tone={live ? "text-rose-400" : undefined} />
             <Stat label="Balance / equity" value={acc ? `${acc.balance.toFixed(2)} / ${acc.equity.toFixed(2)} ${acc.currency}` : "—"} />
@@ -407,7 +434,9 @@ export default function Trading() {
             )}
           </Card>
 
-          <Card title="Settings">{s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} strategies={data.strategy_options ?? []} publish={data.publish_min_score} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
+          <Card title="Settings">{s && data.claude && <ClaudePreset key={`${s.claude_preset}-${s.claude_risk_pct}`} s={s} claude={data.claude} strategies={data.strategy_options ?? []} disabled={!token} act={act} />}
+            {s?.claude_preset && <p className="mb-3 text-sm text-amber-300">The settings below are your own. While Claude&apos;s are on, only your maximum risk amount, signal age, entry drift and no-trade times are used; the rest is saved for later.</p>}
+            {s && <Settings key={JSON.stringify(s)} s={s} cats={data.symbol_options ?? {}} strategies={data.strategy_options ?? []} publish={data.publish_min_score} hours={data.trading_hours} onSaved={reload} disabled={!token} />}</Card>
 
           <TradeHistory />
 

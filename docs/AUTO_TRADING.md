@@ -169,6 +169,17 @@ at the second target.
 from your saved settings and can be changed for that run. They cover the take-profit, the TP1 limit, break-even and the
 change-of-direction exit. The other choice is each strategy's own targets, as before.
 
+## Claude's strategy and settings
+
+Tick **Use Claude's strategy and settings** at the top of *Settings* to trade only Index dip and Gold breakout
+([rules](STRATEGIES.md), [results and risks](BACKTEST_RESULTS.md)) with the settings they were tested with: 1% risk per
+trade (0.1 to 5%), at most 3 trades a day and 3 open, one target, no breakeven, no change-of-direction exit. Your maximum
+risk amount, signal age, entry drift and no-trade times still apply. Your other settings are kept and come back when you
+untick it. Trades already open keep the exits they started with. Ticking it does not switch execution on or arm live
+trading.
+
+The Backtests page has the same checkbox, for that run only.
+
 ## Backtesting these settings
 
 On the Backtests page tick **Use my auto-trading settings**, then run *All my auto-trading pairs* or *Only the pairs I

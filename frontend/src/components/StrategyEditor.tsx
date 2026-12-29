@@ -105,6 +105,8 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     f_hour_from: "Skip from hour (UTC)", f_hour_to: "Skip until hour (UTC)", skip_mon: "Skip Monday entries",
     skip_tue: "Skip Tuesday entries", skip_wed: "Skip Wednesday entries", skip_thu: "Skip Thursday entries",
     skip_fri: "Skip Friday entries" },
+  index_dip: { down_days: "Lower daily closes in a row", trend_ema: "Above the daily EMA (period)", stop_atr: "Stop (× daily ATR)", max_days: "Close after (trading days)" },
+  gold_breakout: { breakout_days: "Close above the highest high of (days)", trend_ema: "Above the daily EMA (period)", stop_atr: "Stop (× daily ATR)", target_r: "Take-profit (R)", max_days: "Close after (trading days)" },
   apa: APA_LABEL, apa_ltf: APA_LABEL, apa_mtf: APA_LABEL,
   trend_momentum: { momentum_days: "Daily momentum: close vs (days ago)", trend_ema: "Beyond the daily EMA (period)",
     pullback_bars: "H1 pullback within the last (candles)", rsi_pullback: "H1 RSI dips to (buys; 100 minus for sells)",

@@ -281,7 +281,7 @@ def test_new_builtin_starts_switched_off(monkeypatch, tmp_path):
                      "h4_choch_quick_tp": False, "trend_momentum": False, "session_sweep_wm": False,
                      "news_shock_retest": False, "apa": False, "apa_ltf": False, "apa_mtf": False,
                      "mtf_alignment": False, "mtf_pullback_breakdown": False,
-                     "mmxm_continuation": False}
+                     "mmxm_continuation": False, "index_dip": False, "gold_breakout": False}
         assert "h4_trend_choch" not in strat.load_active(main.rt.sf).builtins
         c.put("/api/strategies/builtin/h4_trend_choch", headers={"X-API-Token": "tok"}, json={"enabled": True})
         active = strat.load_active(main.rt.sf)

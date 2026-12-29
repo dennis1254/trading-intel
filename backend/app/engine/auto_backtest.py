@@ -28,7 +28,7 @@ from ..execution import ExecSettings
 from ..instruments import Instrument
 from ..instruments import get as get_inst
 from . import backtest as bt
-from . import exits, sessions
+from . import claude_picks, exits, sessions
 from .risk import rr
 from .setups import classify, generate, market_condition, stretched_against
 
@@ -114,15 +114,16 @@ def _leg(tr: bt.BTTrade, target: float, order_type: str, after: pd.DataFrame, t:
 
 
 def simulate(s, cfg: ExecSettings, rules, inst: Instrument, tr: bt.BTTrade, after: pd.DataFrame, t: pd.Timestamp,
-             spread: float, flips: dict[str, list[pd.Timestamp]]) -> Candidate:
-    """Close setup `s` the way the executor would, as the MT5 positions it would place."""
+             spread: float, flips: dict[str, list[pd.Timestamp]], own: dict | None = None) -> Candidate:
+    """Close setup `s` the way the executor would, as the MT5 positions it would place.
+    own: claude_picks.backtest_exits(), for a strategy that closes only by its own rules."""
     now, sign = t.to_pydatetime(), 1 if s.direction == "BUY" else -1
     risk = abs(s.entry - s.stop)
     plan = exits.strategy_exits({"tp_weights": s.tp_weights, "be_r": s.be_r, "close_by": s.close_by,
                                  "close_reason": s.close_reason}, s.entry, s.stop, s.targets) if s.follow_exits else None
     aim = exits.targets(cfg, s.direction, s.entry, s.stop, s.targets, bool(s.tp_capped), plan)
     # The executor closes at the end of the trading day, and at the strategy's own time only when it follows its exits.
-    close_by, why = rules.close_by(inst, now) if rules else None, None
+    close_by, why = rules.close_by(inst, now) if rules and not s.fixed_exits else None, None
     if plan and plan["close_by"] is not None and (close_by is None or plan["close_by"] < close_by):
         close_by, why = plan["close_by"], plan["close_reason"]
     extra = {"broker_order": True, "be_after_tp1": False, "close_reason": why}
@@ -131,7 +132,9 @@ def simulate(s, cfg: ExecSettings, rules, inst: Instrument, tr: bt.BTTrade, afte
         gap = spread + cfg.breakeven_buffer_pips * inst.pip_size
         # MT5 refuses a stop beyond the price, so the move waits until price is past the new stop.
         extra |= {"be_price": s.entry + sign * gap, "be_r": max(be, gap / risk)}
-    if cfg.exit_on_choch:
+    if s.fixed_exits:
+        extra |= own or {}
+    elif cfg.exit_on_choch:
         bar = pd.Timedelta(minutes=TF_MINUTES[cfg.exit_tf])
         against = [x for x in flips[s.direction] if x >= t]
         # Any of them can close the trade while the order may still be waiting; after expiry only the next one can.
@@ -229,12 +232,13 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: bt.BTConfig
                         s.targets, s.rr)
         # How long the published signal itself stays open, by its own targets.
         sig = replace(tr)
+        own = claude_picks.backtest_exits(s, data, t)
         bt.simulate_trade(sig, s.order_type, after, now, s.expiry, s.close_by,
-                          {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r})
+                          {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r, **own})
         live[key] = pd.Timestamp(sig.closed) + BAR if sig.closed else None
 
         tr.cost_r = round(bt._cost_r(inst, s.entry, s.stop, cfg), 3)
-        c = simulate(s, ex, rules, inst, tr, after, t, spread, flips)
+        c = simulate(s, ex, rules, inst, tr, after, t, spread, flips, own)
         if ex.strategy_block(inst.symbol, s.strategy):
             tr.skip = STRATEGY
         elif ex.time_block(now + timedelta(minutes=1), tz):         # the scan runs a minute past the hour

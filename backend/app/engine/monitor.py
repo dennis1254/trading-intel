@@ -26,6 +26,7 @@ from ..data.base import DataUnavailable
 from ..data.service import MarketData
 from ..db.models import Signal, SignalEvent
 from ..instruments import INSTRUMENTS
+from . import claude_picks
 
 log = logging.getLogger(__name__)
 MAX_OPEN = timedelta(days=5)
@@ -52,6 +53,9 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
     be_after_tp1 = (sig.payload or {}).get("be_after_tp1", True)
     miss = (sig.payload or {}).get("miss_price", sig.tp1)       # reaching this before the entry = setup missed
     flips = (sig.payload or {}).get("flips") or []              # changes of direction: (candle open, candle close)
+    flip_reason = (sig.payload or {}).get("flip_reason") or "Closed early on a change of direction (CHOCH)."
+    # A strategy with its own time stop in days (engine/claude_picks.py) is not cut at five.
+    no_time_exit = broker or (sig.payload or {}).get("fixed_exits", False)
     be_moved = (be_after_tp1 and sig.max_tp_hit >= 1) or (be_r is not None and sig.status == "triggered" and sig.mfe >= be_r)
     stop_now = be_price if be_moved else sig.stop
 
@@ -87,7 +91,7 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
             break
         if sig.status == "triggered" and any(seen >= sig.triggered_at and done <= ts for seen, done in flips):
             sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
-            close("expired", float(c["open"]), "Closed early on a change of direction (CHOCH).", ts)
+            close("expired", float(c["open"]), flip_reason, ts)
             break
         if sig.status == "pending":
             if ts >= sig.expires_at:
@@ -139,7 +143,7 @@ def step(sig: Signal, candles: pd.DataFrame, now: datetime) -> list[tuple[str, f
                 sig.status = "tp3"
                 close("tp3", sig.tp3, "All targets reached.", ts)
                 break
-            if sig.triggered_at and not broker and ts - sig.triggered_at > MAX_OPEN:
+            if sig.triggered_at and not no_time_exit and ts - sig.triggered_at > MAX_OPEN:
                 sig.status = f"tp{sig.max_tp_hit}" if sig.max_tp_hit else "closed"
                 close("expired", float(c["close"]), "Time exit after 5 days.", ts)
                 break
@@ -176,6 +180,12 @@ async def _advance(md: MarketData, session_factory, seen: Signal, now: datetime,
     tf, count = ("M5", 300) if age < timedelta(hours=24) else ("M15", 500) if age < timedelta(days=5) \
         else ("H1", min(max(hours, 200), 1000))
     cs = await md.candles(inst, tf, count)
+    exits = {}
+    if (seen.payload or {}).get("exit_rule") == claude_picks.EXIT_RULE:
+        d1 = await md.candles(inst, "D1", 40)
+        created = pd.Timestamp(seen.created_at.replace(tzinfo=seen.created_at.tzinfo or timezone.utc))
+        exits = {"flips": [(x, x) for x in claude_picks.rule_exits(d1.df) if x > created],
+                 "flip_reason": claude_picks.EXIT_REASON}
 
     # No await below: the write transaction is as short as it can be.
     with session_factory() as db:
@@ -194,8 +204,10 @@ async def _advance(md: MarketData, session_factory, seen: Signal, now: datetime,
             v = getattr(sig, attr)
             if v is not None and v.tzinfo is None:
                 setattr(sig, attr, v.replace(tzinfo=timezone.utc))
+        own = sig.payload or {}
+        sig.payload = {**own, **exits}
         events = step(sig, new, now)
-        sig.payload = {**(sig.payload or {}), "monitor_last_ts": new.index[-1].isoformat()}
+        sig.payload = {**own, "monitor_last_ts": new.index[-1].isoformat()}
         if sig.outcome_r is not None:
             sig.outcome_pnl = round(sig.outcome_r * account_risk, 2)
         for kind, price, note in events:

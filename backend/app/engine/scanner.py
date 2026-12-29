@@ -22,6 +22,7 @@ from ..data.news import news_alignment
 from ..data.service import MarketData, check_fresh, check_quote
 from ..db.models import InstrumentSnapshot, ScanRun, Signal, SignalEvent
 from ..instruments import INSTRUMENTS, Instrument, core_instruments, fx_pairs
+from . import claude_picks
 from . import risk as risk_mod
 from . import sessions, strength
 from . import strategies as strategies_mod
@@ -184,8 +185,10 @@ class Scanner:
     def _pick(self, inst: Instrument, setups: list[Setup]) -> Setup | None:
         """One idea per instrument: the best-scoring setup that may be published, else the best one (for display).
         Without this a 70 from a strategy that needs 75 would hide a 60 from a strategy that needs 55."""
-        ok = (s for s in setups if s.rejected_reason is None and s.score >= self.publish_min(inst, s))
-        return next(ok, setups[0] if setups else None)
+        ok = [s for s in setups if s.rejected_reason is None and s.score >= self.publish_min(inst, s)]
+        if getattr(self, "_claude", False):     # auto-trading uses only Claude's strategies: never hide one of theirs
+            ok.sort(key=lambda s: s.strategy not in claude_picks.KEYS)
+        return ok[0] if ok else setups[0] if setups else None
 
     @staticmethod
     def _asset_diff(report: dict, inst: Instrument) -> float | None:
@@ -288,7 +291,8 @@ class Scanner:
         from . import trade_rules
         self._rules = trade_rules.load(self.sf)
         from ..execution import load_settings
-        self._strategy_scores = load_settings(self.sf).strategy_min_scores
+        trading = load_settings(self.sf)
+        self._strategy_scores, self._claude = trading.strategy_min_scores, trading.claude_preset
         # News Shock Retest's market reaction: DXY / US10Y / VIX from the MT5 broker, fetched once per scan.
         self._reaction = None
         if "news_shock_retest" in active.builtins or any(c.base == "news_shock_retest" for c in active.custom):
@@ -333,6 +337,9 @@ class Scanner:
         # Exchange futures get their own shortlist, so hundreds of coins never crowd forex out of deep analysis.
         ranked = sorted((v for v in ok.values() if not v.inst.is_exchange_futures), key=lambda s: -s.row["pre_score"])
         shortlist = ranked[: self.s.shortlist_size] + [ok[c] for c in combos if ok[c] not in ranked[: self.s.shortlist_size]]
+        # Daily strategies trade a few fixed instruments, which need not be among the hour's strongest.
+        fixed = {sym for k in claude_picks.KEYS if k in active.builtins for sym in claude_picks.SYMBOLS[k]}
+        shortlist += [ok[c] for c in claude_picks.ALL_SYMBOLS if c in fixed and c in ok and ok[c] not in shortlist]
         fut_n = fut_cfg.shortlist_size if fut_cfg is not None else 10
         shortlist += sorted((v for v in ok.values() if v.inst.is_exchange_futures),
                             key=lambda s: -s.row["pre_score"])[:fut_n]

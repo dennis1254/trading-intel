@@ -18,6 +18,8 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from . import claude_picks
+
 TIMEFRAMES = ("W1", "D1", "H4", "H1", "M30", "M15", "M5")
 BACKTEST_TIMEFRAMES = ("W1", "D1", "H4", "H1", "M15")
 TF = Literal["W1", "D1", "H4", "H1", "M30", "M15", "M5"]
@@ -424,12 +426,53 @@ BUILTIN = {
                     "numbers for the stop, minimum R:R or a V-shape: those defaults were chosen here. Judge it on its "
                     "own backtest (docs/BACKTEST_RESULTS.md).",
     },
+    "index_dip": {
+        "name": "Index dip",
+        "timeframe": "D1",
+        "summary": "Claude's pick for indices: buy a three-day dip in a daily uptrend, sell when it recovers.",
+        "requires": [
+            "An index: NAS100, US30, SPX500, GER40, UK100 or JPN225. Buys only.",
+            "The last daily close is above the 200-day EMA.",
+            "Three lower daily closes in a row.",
+            "Within the first 6 hours of the next trading day (UTC days; Sunday evening counts as Monday).",
+        ],
+        "entry": "At market, at the start of the next trading day.",
+        "stop": "2 daily ATRs below the entry.",
+        "targets": "No price target in normal use: the trade is sold on the first daily close above the previous day's "
+                   "high. A safety target sits at 3R.",
+        "confirmation": "Already confirmed by the third lower daily close (status actionable).",
+        "invalidation": "The stop, or 10 trading days without the exit.",
+        "expiry": "1 hour.",
+        "evidence": "Chosen on 2000-2020 daily data and checked on 2021-2026, which was not used to choose it: 366 trades, "
+                    "67% won, +0.07R on average after costs, profit factor 1.28. A small edge: expect long flat periods. "
+                    "Its trades stay open for days and are closed only by these rules.",
+    },
+    "gold_breakout": {
+        "name": "Gold breakout",
+        "timeframe": "D1",
+        "summary": "Claude's pick for gold: buy a daily close above the 55-day high in an uptrend and let it run.",
+        "requires": [
+            "XAUUSD only. Buys only.",
+            "The last daily close is above the highest high of the 55 days before it.",
+            "That close is above the 200-day EMA.",
+            "Within the first 6 hours of the next trading day (UTC days; Sunday evening counts as Monday).",
+        ],
+        "entry": "At market, at the start of the next trading day.",
+        "stop": "2 daily ATRs below the entry (wide: about 180 dollars an ounce in December 2026).",
+        "targets": "One take-profit at 5R for the whole position.",
+        "confirmation": "Already confirmed by the daily close (status actionable).",
+        "invalidation": "The stop, or 20 trading days.",
+        "expiry": "1 hour.",
+        "evidence": "Chosen on 2000-2020 daily data and checked on 2021-2026: only 24 trades, +0.60R on average after costs, "
+                    "during a strong rise in gold. Too few to be sure of. Its trades stay open for days and are closed "
+                    "only by these rules.",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                      "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+                      "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", *claude_picks.KEYS}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", *claude_picks.KEYS}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -891,11 +934,12 @@ BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "break
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
                "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
                "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams,
-               "mmxm_continuation": MmxmParams}
+               "mmxm_continuation": MmxmParams, "index_dip": claude_picks.IndexDipParams,
+               "gold_breakout": claude_picks.GoldBreakoutParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
                "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2,
-               "mtf_pullback_breakdown": 4, "mmxm_continuation": 2}
+               "mtf_pullback_breakdown": 4, "mmxm_continuation": 2, "index_dip": 1, "gold_breakout": 1}
 
 
 class Offsets(BaseModel):
@@ -918,7 +962,8 @@ class CustomStrategy(BaseModel):
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
                   "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
-                  "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"] | None = Field(
+                  "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", "index_dip",
+                  "gold_breakout"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
@@ -1246,7 +1291,8 @@ def duplicate_builtin(key: str, name: str, settings: dict | None = None) -> dict
         # A self-directed built-in picks its own side, so its copy offers both and lets the rules decide.
         "direction": "both" if key in SELF_DIRECTED_KEYS else "with_bias",
         "entry_timeframe": "M15" if key in ("sweep_mss", "h4_trend_choch", "h4_choch_quick_tp", "session_sweep_wm",
-                                             "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation") else "H1",
+                                             "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation")
+        else "D1" if key in claude_picks.KEYS else "H1",
         "base": key, "base_params": settings.get("params") or BASE_PARAMS[key]().model_dump(), "conditions": [],
         "targets": {"type": "levels"}, "expiry_hours": BASE_EXPIRY[key],
         "follow_exits": bool(settings.get("follow_exits")),
@@ -1285,8 +1331,14 @@ class StrategySet:
         return any(c.direction != "with_bias" for c in self.custom) or bool(SELF_DIRECTED_KEYS & set(self.builtins))
 
 
+def claude_set() -> StrategySet:
+    """Claude's strategies as they were tested: your edits to their settings do not apply."""
+    return StrategySet(list(claude_picks.KEYS), [])
+
+
 def load_active(session_factory) -> StrategySet:
-    """Enabled built-ins and custom strategies, read fresh (API and worker are separate processes)."""
+    """Enabled built-ins and custom strategies, read fresh (API and worker are separate processes). While auto-trading
+    uses Claude's preset, its strategies are on too, with the settings they were tested with."""
     from sqlalchemy import select
     from ..db.models import CustomStrategyRow, StrategyToggle
     best = load_best_sessions(session_factory)
@@ -1300,6 +1352,10 @@ def load_active(session_factory) -> StrategySet:
         except Exception:  # an invalid stored definition is skipped, never half-applied
             continue
     edits = load_builtin_settings(session_factory)
+    from ..execution import load_settings
+    if load_settings(session_factory).claude_preset:
+        toggles |= {k: True for k in claude_picks.KEYS}
+        edits = {k: v for k, v in edits.items() if k not in claude_picks.KEYS}
     return StrategySet([k for k in BUILTIN if builtin_enabled(k, toggles)], custom, best,
                        {k: v["params"] for k, v in edits.items()},
                        [k for k, v in edits.items() if v["follow_exits"]])

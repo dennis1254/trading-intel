@@ -1,5 +1,55 @@
 # Backtest results and score calibration
 
+## Claude's strategy search (December 2026)
+
+**Question:** is there a strategy with settings that makes money on major and minor currency pairs, XAUUSD, USOIL and
+indices? **Answer:** a small edge on indices and gold, nothing on currency pairs or oil. Past results do not guarantee
+future profit.
+
+- **Data:** Yahoo Finance daily candles from 2000-2003 to December 2026 (28 currency pairs, gold and oil futures, six
+  indices) and hourly candles for 2025-2026. These are not Exness prices.
+- **Method:** about 300 rule and setting combinations were compared on data up to 2015 and again on 2016-2020. Those that
+  held up were frozen and then checked on 2021-2026.
+- **Costs per trade:** majors 2.3 pips, minors 3.8 pips, gold and indices 2 bps, oil 10 bps, plus overnight financing of
+  2% a year (currencies) or 5% (the rest).
+
+| Strategy | 2000-2020 (chosen on) | 2021-2026 (unseen) |
+|---|---|---|
+| Index dip | 915 trades, 71% won, +0.10R, profit factor 1.48 | 366 trades, 67% won, +0.07R, profit factor 1.28 |
+| Gold breakout | 84 trades, 42% won, +0.38R, profit factor 1.60 | 24 trades, 54% won, +0.60R, profit factor 2.67 |
+
+Both are uncertain: on 2021-2026 the 90% range of the average is 0.00 to 0.14R for the dip and 0.09 to 1.17R for gold, and
+gold's 24 trades fell in a strong rise. By index the dip made +0.18R (SPX500), +0.12R (NAS100), +0.08R (GER40), +0.03R
+(JPN225) and +0.01R (US30, UK100).
+
+**Both together, 2021-2026, at most 3 open trades**
+
+| Risk per trade | Growth a year | Worst fall |
+|---|---|---|
+| 1% | about 5% | 11% |
+| 2% | about 9.5% | 20% |
+| 5% | | 46% |
+| 15% | | about 90% |
+
+2022 and 2023 were flat; most of the gain came from 2024 on.
+
+**What failed**
+
+- *Currency pairs:* breakouts, trend following, pullbacks, dips, mean reversion, currency-strength momentum and reversal,
+  and hourly London/New York open and trend-dip rules. None was positive after costs in both choosing periods.
+- *Oil:* the best breakout made +0.06R, +0.28R, then +0.01R on 2021-2026.
+
+**In this app's own backtest** (auto-trading engine, Yahoo hourly candles, 20 January 2025 - 24 December 2026): on the
+same signals it matches the research within 0.04R per trade. 87 trades on $10,000 at 1% made +24% with a 3.9% worst fall.
+That was a good stretch, not a typical one. GER40 and UK100 had no trades there because Yahoo has no hourly candles for
+them at 00:00-06:00 UTC, when the strategy enters.
+
+**On stored Exness candles, 1 June - 1 December 2026:** GER40 5 trades, -1.6R in total; XAUUSD 1 trade, -1R. Too few to
+judge either way, but not a confirmation. Exness history for the other indices was not available.
+
+**Small accounts:** stops are 2 daily ATRs. At 0.01 lots and December 2026 prices that is about $180 on gold and up to $15
+on an index (using this app's contract sizes; check your broker's minimum lots). Trades above your risk are refused.
+
 ## Run: crypto, 1 Jun - 1 Dec 2026
 
 - **Data:** live Binance spot history (W1, D1, H1, M15), downloaded through the platform's history
