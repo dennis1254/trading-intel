@@ -174,3 +174,11 @@ def test_api_reports_signals_orders_and_backtests(monkeypatch, tmp_path):
         assert c.get(f"/api/signals/{sid}").json()["why"]["cause"] == "gave_back"
         assert c.get(f"/api/signals/{wid}").json()["why"] is None
     get_settings.cache_clear()
+
+
+def test_unconfirmed_setups_suggestion_points_to_its_switch():
+    ts = [trade(i=i, breakdown={"entry_confirmation": 6.0}) if i % 2 else
+          (win if i % 4 else trade)(i=i, breakdown={"entry_confirmation": 15.0}) for i in range(60)]
+    top = next(x for x in ins.suggest(ts)["suggestions"] if x["key"] == "component:entry_confirmation")
+    assert top["link"] == "/settings" and "Only publish confirmed setups" in top["action"]
+    assert top["backtestable"] is False and top["removed"]["trades"] == 30

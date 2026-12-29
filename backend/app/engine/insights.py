@@ -341,7 +341,14 @@ def _filters(trades: list[dict]) -> list[dict]:
             lambda t, step=step: t["score"] is not None and t["score"] < step)
     add("stretched", "Skip buying overbought and selling oversold",
         "Auto-trading: turn on “skip overbought buys and oversold sells”.", "/trading", _stretched)
+    # Unconfirmed setups score 6 of 15 here and confirmed ones 15, so "under half" means "not confirmed yet".
+    add("component:entry_confirmation", "Skip setups still waiting for their entry confirmation",
+        "Settings, Trade rules: turn on “Only publish confirmed setups”. It applies to new signals. Auto-trading and "
+        "backtests already skip unconfirmed setups, so a backtest cannot test this one.", "/settings",
+        lambda t: t["breakdown"].get("entry_confirmation", 15) < SCORE_WEIGHTS["entry_confirmation"] / 2)
     for key, (name, _) in COMPONENTS.items():
+        if key == "entry_confirmation":
+            continue
         add(f"component:{key}", f"Skip setups that score under half on {name}",
             "There is no switch for this yet. Check the score breakdown on the signal before taking it.", None,
             lambda t, key=key: t["breakdown"].get(key) is not None and t["breakdown"][key] < SCORE_WEIGHTS[key] / 2)
@@ -421,7 +428,8 @@ def _analyse(trades: list[dict]) -> tuple[np.ndarray, list[dict], list[dict]]:
 
 def _idea(i: dict, before: dict, after: dict, **extra) -> dict:
     return {"key": i["key"], "title": i["title"], "action": i["action"], "link": i["link"],
-            "before": before, "after": after, "evidence": "strong" if i["q"] <= Q_STRONG else "possible", **extra}
+            "before": before, "after": after, "evidence": "strong" if i["q"] <= Q_STRONG else "possible",
+            "backtestable": i["key"] != "component:entry_confirmation", **extra}
 
 
 def suggest(trades: list[dict]) -> dict:

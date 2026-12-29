@@ -11,6 +11,10 @@
 3. Overbought / oversold levels on H1 RSI(14), and how many score points buying overbought or
    selling oversold costs. Auto-trading's "skip overbought buys and oversold sells" uses the same levels.
 
+4. Confirmed setups only (off by default). A setup still waiting for its entry confirmation, or held back by
+   high-impact news in the next 2 hours, is not published as a signal. A later scan publishes it if it is
+   confirmed by then. Auto-trading and backtests never trade unconfirmed setups, with this on or off.
+
 The same rules apply in live scans, the signal monitor, auto-trading and backtests.
 """
 from __future__ import annotations
@@ -40,6 +44,7 @@ class TradeRules(BaseModel):
     rsi_overbought: float = Field(70, ge=55, le=95, description="H1 RSI at or above this is overbought")
     rsi_oversold: float = Field(30, ge=5, le=45, description="H1 RSI at or below this is oversold")
     stretched_penalty: float = Field(5, ge=0, le=20, description="points taken off for buying overbought or selling oversold")
+    confirmed_only: bool = Field(False, description="publish a setup only once its entry confirmation has printed")
     model_config = {"extra": "forbid"}
 
     def model_post_init(self, _):
