@@ -136,7 +136,7 @@ class Context:
     news: dict | None = None        # news_alignment() result; None = no news data
     rules: TradeRules | None = None  # engine.trade_rules.TradeRules; None = no trade-management rules
     calendar: list[dict] | None = None  # high-impact events for the currencies, -2 h to +72 h; None = unknown
-    reaction: dict | None = None    # DXY / US10Y / VIX closes from MT5 (data/reaction.py); None = not loaded
+    reaction: dict | None = None    # DXY / US10Y / VIX closes from MT5 or Yahoo (data/reaction.py); None = not loaded
     peers: dict | None = None       # related markets' candles {symbol: {"H1": df, "D1": df}} (MMXM continuation)
 
 
@@ -994,7 +994,7 @@ def nsr_replay(df, p: dict) -> dict | None:
 
 def nsr_reaction(ctx: Context, p: dict, index, at) -> tuple[float | None, str]:
     """The v5 market reaction score at the shock candle: react x the pair's reaction weight. None when the
-    instrument's reaction feeds are not available from MT5 (or the reaction is switched off)."""
+    instrument's reaction feeds are not available from MT5 or Yahoo (or the reaction is switched off)."""
     from ..data import reaction as rx
     if not p.get("use_reaction", True):
         return None, "market reaction off"
@@ -1005,7 +1005,7 @@ def nsr_reaction(ctx: Context, p: dict, index, at) -> tuple[float | None, str]:
     need = rx.USED[cls]
     have = [f for f in need if f in feeds]
     if not have:
-        return None, f"no {'/'.join(need)} from MT5"
+        return None, f"no {'/'.join(need)} from MT5 or Yahoo"
     z = {}
     for f in have:
         zs = rx.z_sum(feeds[f], index, int(p.get("z_len", 50)))
@@ -1014,7 +1014,7 @@ def nsr_reaction(ctx: Context, p: dict, index, at) -> tuple[float | None, str]:
     missing = [f for f in need if f not in feeds]
     desc = (f"market reaction {score:+.2f} (weight {p.get('react_w', 2.0):g}; "
             + ", ".join(f"z{f} {v:+.2f}" for f, v in z.items())
-            + (f"; {'/'.join(missing)} not on MT5, counted as 0" if missing else "") + ")")
+            + (f"; {'/'.join(missing)} not available from MT5 or Yahoo, counted as 0" if missing else "") + ")")
     return score, desc
 
 

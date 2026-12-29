@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     oanda_environment: str = "practice"  # practice | live
     twelvedata_api_key: str | None = None
     twelvedata_requests_per_minute: int = 8  # free plan; raise on paid plans
+    # News Shock Retest market reaction: read DXY / US10Y / VIX from Yahoo Finance when MT5 lacks them
+    reaction_fallback: str = "yahoo"         # yahoo | off
     binance_base_url: str = "https://data-api.binance.vision"
     binance_futures_base_url: str = "https://fapi.binance.com"
     binance_futures_weight_per_minute: int = 1800   # Binance allows 2400/min per IP; keep headroom
