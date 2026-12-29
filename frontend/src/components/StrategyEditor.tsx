@@ -68,7 +68,7 @@ function CondRow({ c, set, del }: { c: Def; set: (c: Def) => void; del: () => vo
   );
 }
 
-const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", entry_tf: "CHOCH and entry on", zone: "Zone type", discount_only: "Buys in discount, sells in premium only",
+const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", zone: "Zone type", discount_only: "Buys in discount, sells in premium only",
     max_atr_distance: "Price within (× POI-timeframe ATR of the zone)", tap_within_bars: "POI tapped within the last (entry candles)",
     choch_within_bars: "CHOCH within the last (entry candles)", require_sweep: "Also require a liquidity sweep before the CHOCH",
     stop_at: "Stop beyond" };
@@ -84,7 +84,7 @@ const PARAM_LABEL: Record<string, Record<string, string>> = {
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on", tp_pips: "Take-profit (pips, or next major level if nearer)",
     min_rr: "Minimum R:R (nearer levels skipped)" },
   session_sweep_wm: { sweep_within_bars: "Sweep on the last (M15 candles)", zone_atr: "Support/resistance range (× M15 ATR)",
-    pattern_tfs: "W/M formation on", pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
+    pattern_within_bars: "Neckline break on the last (candles)", equal_tol_atr: "Second bottom/top within (× ATR)",
     swing_k: "Candles each side of a swing", entry: "Enter", tp_fraction: "Take-profit (share of the way to the next H1+ level)", min_rr: "Minimum R:R",
     skip_near_levels: "If the next H1+ level is too close, aim for the one after", trend_tf: "Only with the trend on" },
   news_shock_retest: { settings_mode: "Settings mode",
@@ -145,10 +145,10 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeer
   { base: string; params: Def; defaults?: Def; set: (p: Def) => void; nsrTable?: Record<string, Def>; mmxmPeers?: Record<string, string> }) {
   return (
     <div className="flex flex-wrap gap-4">
-                  {Object.keys(params).filter((k) => k !== "pair_table" && k !== "peers").map((k) => (
+                  {Object.keys(params).filter((k) => !["pair_table", "peers", "entry_tf", "pattern_tfs"].includes(k)).map((k) => (
                     <label key={k} className="flex flex-col gap-1">{(base === "mmxm_continuation" ? MMXM_LABEL[k] : PARAM_LABEL[base]?.[k]) ?? k}
                       {Array.isArray(params[k]) ? (
-                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : k === "zone_tfs" ? ["H4", "H1", "M30", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
+                        <span className="flex gap-2">{(k === "zone_tfs" ? ["H4", "H1", "M30", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
                           <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
                             onChange={(e) => set({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
                         ))}</span>
@@ -168,8 +168,6 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeer
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "poi_tf" ? <Sel v={params[k]} opts={["M15", "H1", "H4", "D1"]}
                           on={(x) => set({ ...params, [k]: x })} />
-                        : k === "entry_tf" ? <Sel v={params[k]} opts={["M15", "M5"]}
-                          on={(x) => set({ ...params, [k]: x })} />
                         : k === "stop_at" && base === "mmxm_continuation" ? <Sel v={params[k]} opts={["pullback", "reversal"]}
                           labels={{ pullback: "the pullback low / high", reversal: "the reversal low / high (wider)" }}
                           on={(x) => set({ ...params, [k]: x })} />
@@ -185,8 +183,8 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeer
                         : k === "trend_tf" ? <Sel v={params[k]} opts={["H1", "H4", "D1", "off"]}
                           labels={{ H1: "H1", H4: "H4", D1: "D1", off: "off (any direction)" }}
                           on={(x) => set({ ...params, [k]: x })} />
-                        : k === "preset" ? <Sel v={params[k]} opts={["intraday", "swing", "scalp"]}
-                          labels={{ intraday: "intraday: H4 → H1 → M15", swing: "swing: W1 → D1 → H4", scalp: "scalp: H1 → M15 → M5" }}
+                        : k === "preset" ? <Sel v={params[k]} opts={["intraday", "swing"]}
+                          labels={{ intraday: "intraday: H4 → H1 → M15", swing: "swing: W1 → D1 → H4" }}
                           on={(x) => set({ ...params, [k]: x })} />
                         : k === "trigger" ? <Sel v={params[k]} opts={["either", "choch", "engulfing"]}
                           labels={{ either: "CHOCH or engulfing candle", choch: "CHOCH only", engulfing: "engulfing candle only" }}

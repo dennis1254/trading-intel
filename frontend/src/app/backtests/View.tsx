@@ -131,7 +131,7 @@ export function BacktestsView() {
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <label className="flex items-center gap-2">Break-even at (R) <input type="number" min={0} max={5} step="0.1" className="w-20" value={exits.breakeven_at_r} onChange={(e) => setExits({ breakeven_at_r: Number(e.target.value) })} /></label>
                 <label className="flex items-center gap-2"><input type="checkbox" checked={exits.exit_on_choch} onChange={(e) => setExits({ exit_on_choch: e.target.checked })} />Exit on a change of direction</label>
-                {exits.exit_on_choch && <label className="flex items-center gap-2">on <select value={exits.exit_tf} onChange={(e) => setExits({ exit_tf: e.target.value })}>{["M5", "M15", "M30", "H1", "H4"].map((o) => <option key={o}>{o}</option>)}</select></label>}
+                {exits.exit_on_choch && <label className="flex items-center gap-2">on <select value={exits.exit_tf} onChange={(e) => setExits({ exit_tf: e.target.value })}>{["M15", "M30", "H1", "H4"].map((o) => <option key={o}>{o}</option>)}</select></label>}
               </div>
               <p className="text-xs text-zinc-500">Filled in from your Auto-trading settings. Changes here apply to this backtest only.
                 {Object.keys(edited).length > 0 && <> <button type="button" className="link" onClick={() => setEdited({})}>Back to my settings</button></>}</p>

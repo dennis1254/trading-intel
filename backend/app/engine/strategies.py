@@ -160,7 +160,7 @@ BUILTIN = {
     },
     "session_sweep_wm": {
         "name": "Session sweep + W/M reversal",
-        "timeframe": "M5/M15 entry",
+        "timeframe": "M15 entry",
         "summary": "With the H4 trend: buy after the previous session's low is swept and price reclaims it with a W (double "
                    "bottom); sell after the previous session's high is swept and price falls back with an M "
                    "(double top). One take-profit at 80% of the way to the next H1-or-higher level.",
@@ -170,7 +170,7 @@ BUILTIN = {
             "A sweep: one of the last 8 M15 candles since that session ended traded beyond that low (high).",
             "The latest M15 candle closed back above the low (below the high), or within 0.3x M15 ATR of it: "
             "the 'support (resistance) range'.",
-            "A W (buys) or M (sells) on M5 or M15: two swing lows (highs), the second no more than 0.5x ATR "
+            "A W (buys) or M (sells) on M15: two swing lows (highs), the second no more than 0.5x ATR "
             "beyond the first, one of them at or beyond the swept level, and a close through the neckline "
             "(the swing between them) on one of the last 6 candles.",
             "With the trend: H4 market structure is bullish for buys, bearish for sells (choose H1, D1 or "
@@ -264,29 +264,29 @@ BUILTIN = {
         "expiry": "6 hours.",
     },
     "apa_ltf": {
-        "name": "A.P.A LTF (H1 POI, M5 entry)",
-        "timeframe": "H1 point of interest, M5 entry",
-        "summary": "The lower-timeframe version of A.P.A: the same Analysis, Point of interest, Action steps one "
-                   "level down. Buy a return to an H1 order block or FVG in the discount half of the H1 range (sell "
-                   "in the premium half) after an M5 change of character. Faster, tighter-stop setups.",
+        "name": "A.P.A LTF (H1 POI, M15 entry)",
+        "timeframe": "H1 point of interest, M15 entry",
+        "summary": "The quick version of A.P.A MTF: the same H1 zone and M15 entry, but the tap and the change of "
+                   "character must be more recent. Buy a return to an H1 order block or FVG in the discount half of the H1 range (sell "
+                   "in the premium half) after an M15 change of character.",
         "requires": [
             "Analysis: higher-timeframe bias is bullish (for buys) or bearish (for sells).",
             "Analysis: the point of interest sits in the discount half of the H1 dealing range for buys (premium "
             "half for sells), from the last H1 swing low to the last H1 swing high.",
             "Point of interest: an unmitigated H1 order block or FVG in the bias direction, with price inside it or "
             "within 1x H1 ATR of it.",
-            "Action: price left the zone and came back into it within the last 36 M5 candles (3 hours), then "
-            "printed an M5 CHOCH in the trade direction within the last 12 M5 candles (1 hour). Optionally, a "
+            "Action: price left the zone and came back into it within the last 12 M15 candles (3 hours), then "
+            "printed an M15 CHOCH in the trade direction within the last 4 M15 candles (1 hour). Optionally, a "
             "liquidity sweep before the CHOCH.",
         ],
-        "entry": "Limit at the newest unmitigated M5 FVG or order block left by the CHOCH move; if there is none, at "
-                 "the broken M5 structure level. At market if price is already back there.",
-        "stop": "Beyond the tap extreme plus a buffer (10% of M5 ATR, at least 2x spread). Option: beyond the far "
+        "entry": "Limit at the newest unmitigated M15 FVG or order block left by the CHOCH move; if there is none, at "
+                 "the broken M15 structure level. At market if price is already back there.",
+        "stop": "Beyond the tap extreme plus a buffer (10% of M15 ATR, at least 2x spread). Option: beyond the far "
                 "side of the H1 zone instead.",
         "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
-        "confirmation": "The M5 CHOCH after the tap. Before it prints, the setup is 'pending confirmation' and is not "
+        "confirmation": "The M15 CHOCH after the tap. Before it prints, the setup is 'pending confirmation' and is not "
                         "published or traded.",
-        "invalidation": "M5 close beyond the stop reference; an H1 close through the far side of the zone cancels the "
+        "invalidation": "M15 close beyond the stop reference; an H1 close through the far side of the zone cancels the "
                         "point of interest.",
         "expiry": "2 hours.",
     },
@@ -294,8 +294,8 @@ BUILTIN = {
         "name": "A.P.A MTF (H1 POI, M15 entry)",
         "timeframe": "H1 point of interest, M15 entry",
         "summary": "A.P.A between the original and the LTF version: a return to an H1 order block or FVG in the "
-                   "discount half of the H1 range (premium for sells), then an M15 change of character. Less noise "
-                   "than M5 entries, more setups than H4 zones.",
+                   "discount half of the H1 range (premium for sells), then an M15 change of character. More "
+                   "setups than H4 zones.",
         "requires": [
             "Analysis: higher-timeframe bias is bullish (for buys) or bearish (for sells).",
             "Analysis: the point of interest sits in the discount half of the H1 dealing range for buys (premium "
@@ -319,7 +319,7 @@ BUILTIN = {
     },
     "mtf_alignment": {
         "name": "Timeframe alignment",
-        "timeframe": "H4 bias, H1 pullback, M15 entry (swing W1/D1/H4 or scalp H1/M15/M5 in Settings)",
+        "timeframe": "H4 bias, H1 pullback, M15 entry (or swing W1/D1/H4 in Settings)",
         "summary": "Top-down multi-timeframe confluence: the higher timeframe sets the direction, the middle "
                    "timeframe pulls back to value, and the lower timeframe times the entry. Trade only when all "
                    "three agree; buy dips in an uptrend, sell rallies in a downtrend, never chase.",
@@ -344,7 +344,7 @@ BUILTIN = {
                    "targets.",
         "confirmation": "Already confirmed by the closed trigger candle (status actionable).",
         "invalidation": "M15 close beyond the stop's swing; an H4 close beyond the last H4 swing cancels the bias.",
-        "expiry": "2 hours (1 hour for scalp, 8 hours for swing).",
+        "expiry": "2 hours (8 hours for swing).",
         "evidence": "Alignment improves the odds but guarantees nothing. Size positions at a fixed 1-2% risk and "
                     "judge it on its own backtest before trading it live.",
     },
@@ -488,7 +488,7 @@ CUSTOM_PREFIX = "custom:"
 # setup_type -> built-in key, for signals published before setups carried their strategy.
 _SETUP_TYPE_KEYS = {"News shock retest": "news_shock_retest", "Trend pullback to demand": "zone_pullback",
                     "MTF trend pullback": "mtf_pullback_breakdown", "MTF breakdown retest": "mtf_pullback_breakdown",
-                    "Trend pullback to supply": "zone_pullback"}
+                    "Trend pullback to supply": "zone_pullback", "A.P.A LTF (H1 POI, M5 entry)": "apa_ltf"}
 # Deleted built-ins. Old signals and trades still carry these keys, so they keep a readable name.
 RETIRED = {"bos_choch_pullback": "BOS + CHOCH pullback", "bos_choch_reverse": "BOS + CHOCH reverse"}
 
@@ -700,7 +700,7 @@ class TrendMomentumParams(BaseModel):
 class SessionSweepWMParams(BaseModel):
     sweep_within_bars: int = Field(8, ge=1, le=48, description="sweep on one of the last N M15 candles")
     zone_atr: float = Field(0.3, ge=0, le=3, description="support/resistance range around the level (x M15 ATR)")
-    pattern_tfs: list[Literal["M5", "M15"]] = Field(default_factory=lambda: ["M5", "M15"])
+    pattern_tfs: list[Literal["M15"]] = Field(default_factory=lambda: ["M15"], min_length=1)
     pattern_within_bars: int = Field(6, ge=1, le=48, description="neckline break on one of the last N candles")
     equal_tol_atr: float = Field(0.5, ge=0, le=3, description="second bottom/top within this many ATRs of the first")
     swing_k: int = Field(2, ge=1, le=5, description="candles each side for a swing point")
@@ -710,6 +710,12 @@ class SessionSweepWMParams(BaseModel):
     trend_tf: Literal["H1", "H4", "D1", "off"] = Field("H4", description="only trade with this timeframe's trend")
     skip_near_levels: bool = Field(False, description="if the next H1+ level is too close for the minimum R:R, aim for the one after it")
     model_config = {"extra": "forbid"}
+
+    @field_validator("pattern_tfs", mode="before")
+    @classmethod
+    def _no_m5(cls, v):
+        """M5 patterns were removed: settings saved with them now use M15."""
+        return ["M15"] if isinstance(v, list) and (not v or "M5" in v) else v
 
 
 class NsrPairRow(BaseModel):
@@ -819,7 +825,7 @@ class NewsShockParams(BaseModel):
 
 class ApaParams(BaseModel):
     poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H4", description="timeframe of the point of interest")
-    entry_tf: Literal["M15", "M5"] = Field("M15", description="timeframe of the change of character and entry")
+    entry_tf: Literal["M15"] = Field("M15", description="timeframe of the change of character and entry")
     zone: Literal["any", "order_block", "fvg"] = "any"
     discount_only: bool = Field(True, description="buy only in the discount half, sell only in the premium half of the range")
     max_atr_distance: float = Field(1.0, ge=0, le=5, description="price within this many POI-timeframe ATRs of the zone")
@@ -829,13 +835,24 @@ class ApaParams(BaseModel):
     stop_at: Literal["tap", "poi"] = Field("tap", description="stop beyond the tap extreme or beyond the whole zone")
     model_config = {"extra": "forbid"}
 
+    @model_validator(mode="before")
+    @classmethod
+    def _no_m5(cls, v):
+        """M5 entries were removed: settings saved with them move to M15, with windows that last as long as before."""
+        if not isinstance(v, dict) or v.get("entry_tf") != "M5":
+            return v
+        out = {**v, "entry_tf": "M15"}
+        for k in ("tap_within_bars", "choch_within_bars"):
+            if isinstance(out.get(k), int):
+                out[k] = -(-out[k] // 3)
+        return out
+
 
 
 class ApaLtfParams(ApaParams):
     poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H1", description="timeframe of the point of interest")
-    entry_tf: Literal["M15", "M5"] = Field("M5", description="timeframe of the change of character and entry")
-    tap_within_bars: int = Field(36, ge=1, le=200, description="price tapped the POI within the last N entry candles")
-    choch_within_bars: int = Field(12, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
+    tap_within_bars: int = Field(12, ge=1, le=200, description="price tapped the POI within the last N entry candles")
+    choch_within_bars: int = Field(4, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
 
 
 
@@ -846,8 +863,8 @@ class ApaMtfParams(ApaParams):
 
 
 class MtfAlignmentParams(BaseModel):
-    preset: Literal["intraday", "swing", "scalp"] = Field(
-        "intraday", description="timeframes: intraday H4/H1/M15, swing W1/D1/H4, scalp H1/M15/M5")
+    preset: Literal["intraday", "swing"] = Field(
+        "intraday", description="timeframes: intraday H4/H1/M15, swing W1/D1/H4")
     htf_ema: int = Field(50, ge=10, le=250, description="higher-timeframe close must be beyond this EMA")
     require_ema: bool = Field(True, description="also require the higher-timeframe close beyond its EMA")
     require_pullback: bool = Field(True, description="require a middle-timeframe pullback to value (off = HTF bias + LTF trigger)")
@@ -861,6 +878,12 @@ class MtfAlignmentParams(BaseModel):
     targets: Literal["htf_levels", "all_levels"] = Field("htf_levels", description="aim at higher-timeframe levels or all levels")
     news_blackout: bool = Field(True, description="stand aside when high-impact news is due within 2 hours")
     model_config = {"extra": "forbid"}
+
+    @field_validator("preset", mode="before")
+    @classmethod
+    def _no_scalp(cls, v):
+        """The scalp preset (H1/M15/M5) was removed: settings saved with it use intraday, whose entry is on M15."""
+        return "intraday" if v == "scalp" else v
 
 
 class PullbackBreakdownParams(BaseModel):

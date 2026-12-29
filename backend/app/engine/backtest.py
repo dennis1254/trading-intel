@@ -60,35 +60,13 @@ SYMBOL_COSTS = {
 }
 CRYPTO_COST_BPS = 12.0  # spread + taker fees + slippage, round trip, in basis points of price
 
-WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300, "M5": 300}
-WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5),
-          "M5": timedelta(days=2)}
-M5_STRATEGIES = {"session_sweep_wm", "apa_ltf"}     # only these need M5 history (it is large, so it is loaded only for them)
-
-
-def needs_m5(strategies: dict | None) -> bool:
-    if not strategies:
-        return False
-    if M5_STRATEGIES & set(strategies.get("builtins") or []):
-        return True
-    edits = strategies.get("builtin_params") or {}
-    if any(k in edits and ((edits[k] or {}).get("entry_tf") == "M5"
-                           or (k == "mtf_alignment" and (edits[k] or {}).get("preset") == "scalp"))
-           for k in strategies.get("builtins") or []):
-        return True
-    return any((c.get("base") in M5_STRATEGIES) or (c.get("base_params") or {}).get("entry_tf") == "M5"
-               or (c.get("base") == "mtf_alignment" and (c.get("base_params") or {}).get("preset") == "scalp")
-               for c in strategies.get("custom") or [])
+WINDOWS = {"W1": 150, "D1": 300, "H4": 300, "H1": 400, "M15": 300}
+WARMUP = {"W1": timedelta(weeks=160), "D1": timedelta(days=420), "H1": timedelta(days=45), "M15": timedelta(days=5)}
 
 
 def _needs_m30(active) -> bool:
     """Trend pullback looks for M30 zones and candles; others skip M30, which keeps their backtests fast."""
     return "zone_pullback" in active.builtins or any(c.base == "zone_pullback" for c in active.custom)
-
-
-def _exit_needs_m5(cfg: "BTConfig") -> bool:
-    exits = cfg.auto["settings"] if cfg.auto else cfg.exits
-    return bool(exits) and exits["exit_on_choch"] and exits["exit_tf"] == "M5"
 
 
 @dataclass
@@ -770,7 +748,7 @@ async def run(md, session_factory, cfg: BTConfig, history_loader=None, offload: 
         load_p = progress.span(lo, lo + 0.1 * (hi - lo), f"Loading {sym} history ({i + 1}/{n})") if progress else None
         sim_p = progress.span(lo + 0.1 * (hi - lo), hi, f"Simulating {sym} ({i + 1}/{n})") if progress else None
         data, prov, sim = {}, set(), False
-        tfs = ("W1", "D1", "H1", "M15") + (("M5",) if needs_m5(cfg.strategies) or _exit_needs_m5(cfg) else ())
+        tfs = ("W1", "D1", "H1", "M15")
         for j, tf in enumerate(tfs):
             if load_p:
                 load_p(j / len(tfs), force=True)

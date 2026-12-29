@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -487,18 +489,14 @@ def test_session_sweep_needs_a_level_and_a_sweep():
     m15 = _sweep_frames(1)
     assert setups._session_sweep_wm(_sweep_ctx(1, []), "BUY", {"M15": m15}, {"pattern_tfs": ["M15"]}) is None
     ctx = _sweep_ctx(1, [_lvl(102.0, "resistance", "H1 swing high")])
-    assert setups._session_sweep_wm(ctx, "BUY", {"M15": m15}, {"pattern_tfs": ["M5"]}) is None   # no M5 data
     assert setups._session_sweep_wm(ctx, "BUY", {"M15": m15.iloc[:-12]}, {"pattern_tfs": ["M15"]}) is None
 
 
 def test_session_sweep_is_a_switched_off_builtin_with_params():
-    from app.engine.backtest import needs_m5
     d = strat.duplicate_builtin("session_sweep_wm", "Sweep copy")
     assert d["base_params"]["entry"] == "close" and d["base_params"]["tp_fraction"] == 0.8
-    assert d["base_params"]["pattern_tfs"] == ["M5", "M15"]
+    assert d["base_params"]["pattern_tfs"] == ["M15"]
     assert "session_sweep_wm" in strat.DEFAULT_OFF
-    assert needs_m5({"builtins": ["session_sweep_wm"]}) and not needs_m5({"builtins": ["h4_trend_choch"]})
-    assert needs_m5({"custom": [{"base": "session_sweep_wm"}]})
 
 
 def test_session_sweep_skip_near_levels():
@@ -833,34 +831,48 @@ def test_apa_is_a_switched_off_builtin_with_params():
         strat.CustomStrategy.model_validate({**d, "base_params": {"poi_tf": "M5"}})
 
 
-def test_apa_ltf_uses_an_h1_poi_and_an_m5_choch():
-    setups, ctx, frames = _apa_case(tf="H1", etf="M5")
-    s = setups._apa_ltf(ctx, "BUY", frames)
-    assert s.status == "actionable" and s.entry_timeframe == "M5" and s.entry == pytest.approx(99.68)
-    assert s.stop == pytest.approx(99.50 - 0.005) and s.expiry == ctx.now + timedelta(hours=2)
-    assert any("H1 order block" in x for x in s.technical) and "M5" in s.confirmation
-    assert setups._apa(ctx, "BUY", frames) is None                # the H4/M15 version has no data here
-    assert setups._apa(ctx, "BUY", frames, {"poi_tf": "H1", "entry_tf": "M5"}).entry == s.entry
-
-
-def test_apa_ltf_is_a_switched_off_builtin_that_loads_m5():
-    from app.engine.backtest import needs_m5
+def test_apa_ltf_uses_an_h1_poi_and_a_recent_m15_choch():
+    setups, ctx, frames = _apa_case(tf="H1", etf="M15")
+    s = setups._apa_ltf(ctx, "BUY", frames, {"choch_within_bars": 12})
+    assert s.status == "actionable" and s.entry_timeframe == "M15" and s.entry == pytest.approx(99.68)
+    assert s.expiry == ctx.now + timedelta(hours=2) and any("H1 order block" in x for x in s.technical)
+    p = strat.BASE_PARAMS["apa_ltf"]().model_dump()
+    assert (p["entry_tf"], p["tap_within_bars"], p["choch_within_bars"]) == ("M15", 12, 4)
     assert "apa_ltf" in strat.DEFAULT_OFF and "apa_ltf" in BUILDERS
-    assert strat.BASE_PARAMS["apa_ltf"]().model_dump()["entry_tf"] == "M5"
-    assert needs_m5({"builtins": ["apa_ltf"]}) and not needs_m5({"builtins": ["apa"]})
-    d = strat.duplicate_builtin("apa", "APA on M5")
-    assert needs_m5({"custom": [{**d, "base_params": {**d["base_params"], "entry_tf": "M5"}}]})
+
+
+def test_no_strategy_or_exit_goes_below_m15():
+    from app.engine import setups
+    from app.engine.exits import ExitSettings
+    from app.notify.alert_rules import AlertRules
+    for key, model in strat.BASE_PARAMS.items():
+        assert "M5" not in str(model.model_json_schema()["properties"]) and "M5" not in str(model().model_dump()), key
+        assert not re.search(r"\bM5\b", str(strat.BUILTIN[key])), key
+    assert all("M5" not in tfs for tfs in setups.MTF_PRESETS.values())
+    # Settings saved while M5 existed still load, on M15.
+    row = lambda params: SimpleNamespace(params=params, follow_exits=False)
+    apa = strat.builtin_settings("apa_ltf", row({"poi_tf": "H4", "entry_tf": "M5", "tap_within_bars": 40, "choch_within_bars": 12}))
+    assert [apa["params"][k] for k in ("poi_tf", "entry_tf", "tap_within_bars", "choch_within_bars")] == ["H4", "M15", 14, 4]
+    copy = strat.duplicate_builtin("mtf_alignment", "Scalp copy")
+    copy["base_params"].update(preset="scalp", value_ema=30)
+    got = strat.CustomStrategy.model_validate(copy).base_params
+    assert got["preset"] == "intraday" and got["value_ema"] == 30
+    for saved in (["M5"], ["M5", "M15"], ["M15"]):
+        got = strat.builtin_settings("session_sweep_wm", row({"pattern_tfs": saved, "min_rr": 2.0}))["params"]
+        assert got["pattern_tfs"] == ["M15"] and got["min_rr"] == 2.0
+    assert ExitSettings(exit_tf="M5", take_profit="tp3").model_dump()["exit_tf"] == "M15"
+    rules = AlertRules.model_validate({"mode": "rules", "rules": [{"name": "x", "strategies": ["A.P.A LTF (H1 POI, M5 entry)"]}]})
+    assert rules.rules[0].strategies == [strat.BUILTIN["apa_ltf"]["name"]]
+    assert strat.strategy_key("A.P.A LTF (H1 POI, M5 entry)") == "apa_ltf"
 
 
 def test_apa_mtf_uses_an_h1_poi_and_an_m15_choch():
-    from app.engine.backtest import needs_m5
     setups, ctx, frames = _apa_case(tf="H1", etf="M15")
     s = setups._apa_mtf(ctx, "BUY", frames)
     assert s.status == "actionable" and s.entry_timeframe == "M15" and s.entry == pytest.approx(99.68)
     assert s.expiry == ctx.now + timedelta(hours=3) and any("H1 order block" in x for x in s.technical)
     assert setups._apa(ctx, "BUY", frames) is None                # H4 POI: no data here
-    assert setups._apa_ltf(ctx, "BUY", frames) is None            # M5 entry: no data here
-    assert "apa_mtf" in strat.DEFAULT_OFF and not needs_m5({"builtins": ["apa_mtf"]})
+    assert "apa_mtf" in strat.DEFAULT_OFF
     assert strat.CustomStrategy.model_validate(strat.duplicate_builtin("apa_mtf", "copy")).base_params["poi_tf"] == "H1"
 
 
@@ -955,13 +967,11 @@ def test_mtf_alignment_targets_are_higher_timeframe_levels():
 
 
 def test_mtf_alignment_is_a_switched_off_builtin_with_presets():
-    from app.engine import backtest, setups
+    from app.engine import setups
     d = strat.duplicate_builtin("mtf_alignment", "Alignment copy")
     assert d["direction"] == "both" and d["base_params"]["preset"] == "intraday"
     assert "mtf_alignment" in strat.DEFAULT_OFF and "mtf_alignment" in setups.SELF_DIRECTED
-    assert setups.MTF_PRESETS["swing"] == ("W1", "D1", "H4") and setups.MTF_PRESETS["scalp"] == ("H1", "M15", "M5")
-    scalp = {**d, "base_params": {**d["base_params"], "preset": "scalp"}}
-    assert backtest.needs_m5({"custom": [scalp]}) and not backtest.needs_m5({"custom": [d]})
+    assert setups.MTF_PRESETS["swing"] == ("W1", "D1", "H4")
     with pytest.raises(ValidationError):
         strat.CustomStrategy.model_validate({**d, "base_params": {"preset": "monthly"}})
 

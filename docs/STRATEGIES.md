@@ -94,6 +94,13 @@ expires the alert ("Replaced by the confirmed setup").
 
 The other built-ins enter only on a closed confirmation candle by construction.
 
+## Lowest timeframe: M15
+
+No built-in strategy, and no auto-trading exit, uses candles below M15. Settings saved with M5 move to M15 when they
+are loaded: A.P.A windows keep their length in hours, the Timeframe alignment `scalp` preset becomes `intraday`, and the
+change-of-direction exit uses M15. M5 candles are still read to follow open signals (was the entry, stop or target
+reached?), and your own rule-based strategies can still choose M5.
+
 ## Copies of built-in strategies
 
 Click **Duplicate** on a built-in card to save an editable copy under *Your strategies*. The copy
@@ -283,7 +290,7 @@ Built-in, off by default. Your rules, with these readings of the parts that need
   the last 8 M15 candles (2 hours).
 - **Support (resistance) range:** the swept level itself, widened by 0.3x M15 ATR. The latest M15
   close has to be back above the level or inside that range (mirror for sells).
-- **W (M) formation:** checked on M5 first, then M15. Two swing lows (highs), the second no more
+- **W (M) formation:** on M15. Two swing lows (highs), the second no more
   than 0.5x ATR beyond the first, one of them through the swept level, and a close through the
   neckline (the highest high between the two lows) on one of the last 6 candles.
 - **Entry:** on the close of the breakout candle (default), or on a retracement to the neckline (a
@@ -293,7 +300,7 @@ Built-in, off by default. Your rules, with these readings of the parts that need
   D1 or W1 levels, previous day or week high/low). No trade if there is no such level ahead.
 - **Minimum R:R:** 1:1.5, because 80% of the way to the next level is often short of 1:2.
 
-Every number above can be changed in the strategy's Settings (pattern timeframes, range width, TP fraction,
+Every number above can be changed in the strategy's Settings (range width, TP fraction,
 minimum R:R, and so on). One extra switch, off by default: "If the next H1+ level is too close, aim
 for the one after". With it on, levels too close for the minimum R:R are skipped instead of the trade.
 
@@ -412,30 +419,22 @@ rule set, so the app pins it down to these rules. Every number below is a settin
 - **Before the CHOCH:** the setup shows as "pending confirmation": an alert only, never auto-traded.
 - **Expiry:** 6 hours.
 
-### A.P.A LTF (H1 POI, M5 entry)
+### A.P.A LTF (H1 POI, M15 entry)
 
-Built-in, off by default. This is the lower-timeframe version of A.P.A. It uses the same three steps
-and the same code, one level down:
-
-- **Analysis:** trade only with the higher-timeframe bias. The POI must sit in the discount half of
-  the **H1** range for buys, or the premium half for sells.
-- **Point of interest:** an unmitigated **H1** order block or FVG, with price within 1x H1 ATR of it.
-- **Action:** price taps the zone within the last 36 **M5** candles (3 hours). After the tap, an M5
-  CHOCH prints within the last 12 M5 candles (1 hour).
-- **Entry and stop:** the entry is at the M5 FVG or order block left by the CHOCH move. The stop goes
-  beyond the tap extreme plus 0.1x M5 ATR.
-- **Expiry:** 2 hours.
+Built-in, off by default. The quick version of A.P.A MTF below: the same H1 zone and M15 entry, but price must have
+tapped the zone within the last 12 M15 candles (3 hours) and the M15 CHOCH must have printed within the last 4 (1
+hour). It expires after 2 hours. Its setups are nearly all A.P.A MTF setups too, so there is little reason to run both.
+It entered on M5 until December 2026.
 
 ### A.P.A MTF (H1 POI, M15 entry)
 
-Built-in, off by default. This version sits between the two above. The zone is on **H1**, as in the
-LTF version, but the tap and the CHOCH are on **M15**. Price taps the zone within the last 16 M15
+Built-in, off by default. The zone is on **H1**, and the tap and the CHOCH are on **M15**. Price taps the zone within the last 16 M15
 candles (4 hours), and then an M15 CHOCH prints within the last 8 candles (2 hours). Entry is at the
 M15 FVG or order block left by that move, the stop goes beyond the tap, and the setup expires after
-3 hours. Backtests do not need M5 data for it.
+3 hours.
 
 All three A.P.A strategies have the same settings in the strategy's Settings. The POI timeframe can be M15, H1, H4 or D1,
-and the CHOCH/entry timeframe can be M15 or M5. Backtests load M5 history only when a strategy needs it.
+and the CHOCH and entry are always on M15.
 
 ### Timeframe alignment
 
@@ -447,7 +446,6 @@ need the overall bias.
 |---|---|---|---|---|
 | `intraday` (default) | H4 | H1 | M15 | 2 hours |
 | `swing` | W1 | D1 | H4 | 8 hours |
-| `scalp` | H1 | M15 | M5 | 1 hour |
 
 1. **Bias (higher timeframe):** market structure is bullish (higher highs and higher lows) for buys,
    bearish for sells, and the close is beyond the 50 EMA. A ranging higher timeframe means no trade.
@@ -470,8 +468,7 @@ Settings in the strategy's Settings: `preset`, `htf_ema`, `require_ema`, `requir
 trigger" only, for when waiting for perfect alignment misses trades), `pullback_within_bars`,
 `min_pullback_atr`, `value_ema`, `value_atr`, `trigger` (`either`, `choch`, `engulfing`),
 `trigger_within_bars` (empty = the past hour), `max_extension_atr`, `targets` (`htf_levels` or
-`all_levels`) and `news_blackout`. When you pick the swing or scalp preset, set the copy's expiry to
-match (8 or 1 hours). Backtests load M5 history for the scalp preset only.
+`all_levels`) and `news_blackout`. When you pick the swing preset, set the copy's expiry to 8 hours.
 
 Alignment improves the odds but guarantees nothing. Position size still comes from your risk per
 trade (a fixed 1-2% is typical). Backtest it before trading it live (see docs/BACKTEST_RESULTS.md).
