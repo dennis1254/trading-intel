@@ -15,6 +15,7 @@ import pandas as pd
 
 from ..analysis.levels import Level
 from ..analysis.mtf import MTFResult
+from ..data.base import TF_MINUTES
 from ..instruments import Instrument
 from . import risk as risk_mod
 from .trade_rules import TradeRules
@@ -97,6 +98,7 @@ class Setup:
     close_reason: str | None = None   # message when closed at close_by (default: end of trading day)
     tp_weights: list[float] | None = None  # share of the position closed at TP1/TP2/TP3; None = thirds
     be_r: float | None = None       # move the stop to entry once price reaches +be_r R, even before TP1
+    zone_tf: str | None = None      # timeframe of the demand/supply zone (trend pullback); higher scores more
     from_sweep: bool = False        # built on a liquidity sweep (kept by copies, which rename setup_type)
     size_mult: float = 1.0          # share of the normal risk per trade (0.5 = half size)
     loss_streak: dict | None = None  # {"after": 2, "action": "half_size"|"stop"}: losses in a row today (auto-trading)
@@ -267,60 +269,126 @@ def _sweep_mss(ctx: Context, direction: str, frames, params: dict | None = None)
     )
 
 
+ZONE_TFS = ("H4", "H1", "M30", "M15")           # best first: a higher-timeframe zone always ranks above a lower one
+ZONE_TF_POINTS = {"H4": 3.0, "H1": 2.0, "M30": 1.0, "M15": 0.0}      # the same ranking in the score
+
+
+def candle_pattern(df, i: int, sign: int, atr: float) -> tuple[str, int] | None:
+    """(name, number of candles) of the reversal pattern that candle i completes: bullish for sign 1, bearish for -1.
+    Candle i must span at least half an ATR, so a tiny candle in a quiet market is not a signal."""
+    o, h, l, c = (df[x].to_numpy() for x in ("open", "high", "low", "close"))  # noqa: E741
+    rng = h[i] - l[i]
+    if rng <= 0 or rng < 0.5 * atr:
+        return None
+    word = "bullish" if sign > 0 else "bearish"
+    if i >= 2:                      # big candle against, small pause, then a close beyond the first one's middle
+        b1, b2 = (o[i - 2] - c[i - 2]) * sign, abs(c[i - 1] - o[i - 1])
+        if b1 >= 0.5 * atr and b2 <= 0.4 * b1 and (c[i] - o[i]) * sign > 0 \
+                and (c[i] - (o[i - 2] + c[i - 2]) / 2) * sign > 0:
+            return ("morning star" if sign > 0 else "evening star"), 3
+    if _engulfing(df, i, sign):
+        return f"{word} engulfing candle", 2
+    wick = (min(o[i], c[i]) - l[i]) if sign > 0 else (h[i] - max(o[i], c[i]))
+    close_at = (c[i] - l[i]) / rng if sign > 0 else (h[i] - c[i]) / rng
+    if wick >= 0.5 * rng and close_at >= 2 / 3:     # at least half the candle is wick, and it closed in the far third
+        return f"{word} rejection candle", 1
+    return None
+
+
+def _zone_reaction(ctx: Context, z, ztf: str, sign: int, frames, within: int) -> dict | None:
+    """The newest closed candle pattern (M15 or higher) that turned price at zone z, among candles that closed in the
+    last `within` M15 candles. Every candle of the pattern opened after the zone was complete, at least one of them
+    reached it, and the last one did not close through it."""
+    m15, zdf = frames.get("M15"), frames.get(ztf)
+    if m15 is None or zdf is None or not len(m15) or z.ready_idx is None or z.ready_idx >= len(zdf):
+        return None
+    ready = zdf.index[z.ready_idx] + timedelta(minutes=TF_MINUTES[ztf])
+    end = m15.index[-1] + timedelta(minutes=15)
+    since = end - timedelta(minutes=15 * within)
+    best = None
+    for tf in ZONE_TFS:                         # highest first, so it wins when two candles close together
+        df, atr = frames.get(tf), ctx.mtf.indicators.get(tf, {}).get("atr")
+        if df is None or not atr:
+            continue
+        bar = timedelta(minutes=TF_MINUTES[tf])
+        for i in range(len(df) - 1, 1, -1):
+            closed = df.index[i] + bar
+            if closed <= since or (best is not None and closed <= best["closed"]):
+                break
+            hit = candle_pattern(df, i, sign, atr)
+            if hit is None:
+                continue
+            name, n = hit
+            seg = df.iloc[i - n + 1:i + 1]
+            extreme = float(seg["low"].min() if sign > 0 else seg["high"].max())
+            close = float(seg["close"].iloc[-1])
+            near, far = (z.top, z.bottom) if sign > 0 else (z.bottom, z.top)
+            if seg.index[0] < ready or (near - extreme) * sign < 0 or (close - far) * sign <= 0:
+                continue
+            best = {"tf": tf, "name": name, "closed": closed, "close": close, "extreme": extreme}
+            break
+    return best
+
+
 def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
-    """Trend pullback into an unmitigated H1 demand/supply zone (order block or FVG)."""
-    p = {"max_atr_distance": 1.0, "confirm_within_bars": 8, "zone": "any", **(params or {})}
-    st = ctx.mtf.structures.get("H1")
-    if st is None:
+    """Trend pullback: BUY at an H4/H1/M30/M15 demand zone after a closed bullish candle pattern there, SELL at supply
+    after a bearish one. The highest-timeframe zone wins; a confirmed zone always beats an unconfirmed one."""
+    p = {"zone_tfs": list(ZONE_TFS), "max_atr_distance": 1.0, "confirm_within_bars": 4, "zone": "any", **(params or {})}
+    sign = 1 if direction == "BUY" else -1
+    d = "bullish" if sign > 0 else "bearish"
+    side = "demand" if sign > 0 else "supply"
+    waiting = None
+    for tf in [x for x in ZONE_TFS if x in p["zone_tfs"]]:
+        st, atr = ctx.mtf.structures.get(tf), ctx.mtf.indicators.get(tf, {}).get("atr") or 0
+        if st is None:
+            continue
+        pool = (st.order_blocks if p["zone"] in ("any", "order_block") else []) \
+            + (st.fvgs if p["zone"] in ("any", "fvg") else [])
+        zones = []
+        for z in pool:
+            near, far = (z.top, z.bottom) if sign > 0 else (z.bottom, z.top)
+            if not z.mitigated and z.kind.startswith(d) and (ctx.price - far) * sign >= 0 \
+                    and (ctx.price - near) * sign <= p["max_atr_distance"] * atr:
+                zones.append(((ctx.price - near) * sign, near, far, z))
+        zones.sort(key=lambda x: x[0])
+        for _, near, far, z in zones:
+            r = _zone_reaction(ctx, z, tf, sign, frames, p["confirm_within_bars"])
+            if r is None:
+                waiting = waiting or (tf, near, far, z)
+                continue
+            # Beyond the zone and the pattern's own extreme, whichever is further.
+            edge = min(far, r["extreme"]) if sign > 0 else max(far, r["extreme"])
+            stop = edge - sign * _buffer(ctx, tf)
+            at_market = (ctx.price - r["close"]) * sign <= 0       # price at or better than the pattern's close
+            return Setup(
+                ctx.inst.symbol, direction, f"Trend pullback to {side}", "market" if at_market else "limit",
+                "actionable", ctx.price if at_market else r["close"], (z.bottom, z.top), stop, [], [], tf, ctx.price,
+                technical=[_zone_line(z, tf, side),
+                           f"{r['tf']} {r['name']} closed at {r['close']:.5g} ({r['closed'].strftime('%Y-%m-%dT%H:%M')} "
+                           f"UTC) after reaching {r['extreme']:.5g} in the zone"],
+                confirmation=f"Confirmed: a {r['tf']} {r['name']} closed at the {tf} {side} zone. "
+                             + ("Enter now." if at_market else "Enter on a return to its close; do not chase."),
+                invalidation=f"{tf} close {'below' if sign > 0 else 'above'} {edge:.5g}.",
+                expiry=_expiry(ctx, "H1"), zone_tf=tf,
+            )
+    if waiting is None:
         return None
-    d = "bullish" if direction == "BUY" else "bearish"
-    atr_h1 = ctx.mtf.indicators.get("H1", {}).get("atr") or 0
-    pool = (st.order_blocks if p["zone"] in ("any", "order_block") else []) + (st.fvgs if p["zone"] in ("any", "fvg") else [])
-    zones = [z for z in pool if not z.mitigated and z.kind.startswith(d)]
-    if direction == "BUY":
-        zones = [z for z in zones if z.bottom <= ctx.price and ctx.price - z.top <= p["max_atr_distance"] * atr_h1]
-        zones.sort(key=lambda z: ctx.price - z.top)
-    else:
-        zones = [z for z in zones if z.top >= ctx.price and z.bottom - ctx.price <= p["max_atr_distance"] * atr_h1]
-        zones.sort(key=lambda z: z.bottom - ctx.price)
-    if not zones:
-        return None
-    z = zones[0]
-    stop = z.bottom - _buffer(ctx, "H1") if direction == "BUY" else z.top + _buffer(ctx, "H1")
-    entry = z.top if direction == "BUY" else z.bottom
-    inside = z.bottom <= ctx.price <= z.top
-    # Confirmation: an M15 candle reached the zone, then an M15 CHOCH in the trade direction printed
-    # (both within the last `confirm_within_bars` closed M15 candles).
-    m15 = ctx.mtf.structures.get("M15")
-    m15_df = frames.get("M15")
-    confirmed = False
-    if m15 is not None and m15_df is not None and len(m15_df):
-        n = len(m15_df)
-        lo = max(0, n - p["confirm_within_bars"])
-        reached = (m15_df["low"].to_numpy()[lo:] <= z.top) if direction == "BUY" else \
-                  (m15_df["high"].to_numpy()[lo:] >= z.bottom)
-        if reached.any():
-            tap = lo + int(reached.argmax())
-            confirmed = any(e.kind == "CHOCH" and e.direction == d and e.idx >= tap for e in m15.events)
-    if inside:
-        entry = ctx.price
-    # Confirmed: at market while price is still in (or back at) the zone, otherwise a limit on the
-    # retracement to the zone edge. Unconfirmed: the limit only marks where to look; it is not traded.
-    order = "market" if (confirmed and inside) else "limit"
+    tf, near, far, z = waiting
+    # Not confirmed: the limit only marks where to look; it is never traded.
     return Setup(
-        ctx.inst.symbol, direction, "Trend pullback to " + ("demand" if direction == "BUY" else "supply"),
-        order, "actionable" if confirmed else "pending_confirmation",
-        entry, (z.bottom, z.top), stop, [], [], "H1", ctx.price,
-        technical=[f"H1 unmitigated {'order block' if 'ob' in z.kind else 'FVG'} {z.bottom:.5g}-{z.top:.5g} "
-                   f"({z.time[:16]} UTC) in the direction of the higher-timeframe trend"],
-        confirmation=("Confirmed: price reached the zone and printed an M15 CHOCH. "
-                      + ("Enter now." if inside else "Enter on the retrace to the zone edge; do not chase.")
-                      if confirmed else
-                      f"Wait for price to reach the zone and print an M15 {d} CHOCH before entering."),
-        invalidation=f"H1 close {'below' if direction == 'BUY' else 'above'} "
-                     f"{z.bottom if direction == 'BUY' else z.top:.5g}.",
-        expiry=_expiry(ctx, "H1"),
+        ctx.inst.symbol, direction, f"Trend pullback to {side}", "limit", "pending_confirmation",
+        ctx.price if (ctx.price - near) * sign <= 0 else near, (z.bottom, z.top), far - sign * _buffer(ctx, tf),
+        [], [], tf, ctx.price, technical=[_zone_line(z, tf, side)],
+        confirmation=f"Wait for price to reach the zone and close a {d} rejection candle or other {d} candle pattern "
+                     f"on M15 or higher before entering.",
+        invalidation=f"{tf} close {'below' if sign > 0 else 'above'} {far:.5g}.",
+        expiry=_expiry(ctx, "H1"), zone_tf=tf,
     )
+
+
+def _zone_line(z, tf: str, side: str) -> str:
+    return (f"{tf} {side} zone: unmitigated {'order block' if 'ob' in z.kind else 'FVG'} {z.bottom:.5g}-{z.top:.5g} "
+            f"({z.time[:16]} UTC) in the direction of the higher-timeframe trend")
 
 
 def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
@@ -409,6 +477,7 @@ def score(ctx: Context, s: Setup, path_blocked: bool) -> dict:
         if sweep and any(e.kind == "SWEEP" and e.direction == want for e in sweep.events[-6:]):
             sr += 2
     sr += 0 if path_blocked else 5
+    sr += ZONE_TF_POINTS.get(s.zone_tf, 0.0)
     b["sr_liquidity"] = min(sr, 15)
 
     b["entry_confirmation"] = 15.0 if s.status == "actionable" else 6.0

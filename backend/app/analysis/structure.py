@@ -40,6 +40,7 @@ class Zone:
     idx: int
     time: str
     mitigated: bool = False
+    ready_idx: int | None = None    # candle whose close completed the zone; it cannot be traded before that
 
     @property
     def mid(self) -> float:
@@ -132,11 +133,11 @@ def _fvgs(df: pd.DataFrame, lookback: int = 120) -> list[Zone]:
     out: list[Zone] = []
     for i in range(max(2, n - lookback), n):
         if l[i] > h[i - 2]:
-            z = Zone("bullish_fvg", float(l[i]), float(h[i - 2]), i - 1, df.index[i - 1].isoformat())
+            z = Zone("bullish_fvg", float(l[i]), float(h[i - 2]), i - 1, df.index[i - 1].isoformat(), ready_idx=i)
             z.mitigated = bool((l[i + 1:] <= z.bottom).any()) if i + 1 < n else False
             out.append(z)
         elif h[i] < l[i - 2]:
-            z = Zone("bearish_fvg", float(l[i - 2]), float(h[i]), i - 1, df.index[i - 1].isoformat())
+            z = Zone("bearish_fvg", float(l[i - 2]), float(h[i]), i - 1, df.index[i - 1].isoformat(), ready_idx=i)
             z.mitigated = bool((h[i + 1:] >= z.top).any()) if i + 1 < n else False
             out.append(z)
     return out
@@ -152,12 +153,12 @@ def _order_blocks(df: pd.DataFrame, events: list[Event]) -> list[Zone]:
         rng = range(ev.idx - 1, max(ev.idx - 15, 0), -1)
         for j in rng:
             if ev.direction == "bullish" and c[j] < o[j]:
-                z = Zone("bullish_ob", float(h[j]), float(l[j]), j, df.index[j].isoformat())
+                z = Zone("bullish_ob", float(h[j]), float(l[j]), j, df.index[j].isoformat(), ready_idx=ev.idx)
                 z.mitigated = bool((l[ev.idx + 1:] <= z.bottom).any())
                 out.append(z)
                 break
             if ev.direction == "bearish" and c[j] > o[j]:
-                z = Zone("bearish_ob", float(h[j]), float(l[j]), j, df.index[j].isoformat())
+                z = Zone("bearish_ob", float(h[j]), float(l[j]), j, df.index[j].isoformat(), ready_idx=ev.idx)
                 z.mitigated = bool((h[ev.idx + 1:] >= z.top).any())
                 out.append(z)
                 break

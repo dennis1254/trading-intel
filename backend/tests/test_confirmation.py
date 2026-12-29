@@ -40,35 +40,102 @@ def t(df, i):
 
 
 # ------------------------------------------------------------ trend pullback
-ZONE = Zone("bullish_ob", top=1.1000, bottom=1.0990, idx=50, time="2026-12-13T10:00:00+00:00")
+# Zone 1.0990-1.1000, complete at the close of the frame's candle 5. Quiet candles sit above it at 1.1010.
+QUIET = (1.1010, 1.1012, 1.1008, 1.1010)
+HAMMER = (1.1006, 1.1009, 1.0994, 1.1008)            # wick into the zone, closes near its high
+RED, ENGULF = (1.1006, 1.1007, 1.0997, 1.0998), (1.0997, 1.1012, 1.0996, 1.1010)
 
 
-def pullback(price, lows, chochs):
-    df = m15(lows)
-    st = Structure("bullish", 1.0, events=[Event("CHOCH", "bullish", i, t(df, i), 1.1005) for i in chochs])
-    h1 = Structure("bullish", 1.0, order_blocks=[ZONE])
-    return setups._zone_pullback(ctx(price, {"H1": h1, "M15": st}), "BUY", {"M15": df})
+def frame(last, tf_min=15, n=40):
+    rows = [QUIET] * (n - len(last)) + list(last)
+    idx = pd.date_range(NOW - timedelta(minutes=tf_min * n), periods=n, freq=f"{tf_min}min", tz="UTC")
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx).assign(volume=1.0)
 
 
-def test_pullback_waits_for_tap_then_choch():
-    above = [1.1010] * 20
-    tapped = [1.1010] * 14 + [1.0996] + [1.1003] * 5          # candle 14 reaches the zone
-    # No CHOCH yet: only marks the zone, never traded.
-    s = pullback(1.0997, tapped, [])
-    assert s.status == "pending_confirmation"
-    # A CHOCH that printed before price reached the zone is not a confirmation.
-    assert pullback(1.0997, tapped, [10]).status == "pending_confirmation"
-    # Price never reached the zone: a CHOCH alone is not enough.
-    assert pullback(1.1008, above, [17]).status == "pending_confirmation"
-    # Tap, then CHOCH, price still in the zone: confirmed, at market.
-    s = pullback(1.0997, tapped, [17])
-    assert s.status == "actionable" and s.order_type == "market" and s.entry == 1.0997
+def flip(rows):
+    """The same candles upside down around 1.1000: a demand setup becomes a supply setup."""
+    return [(2.2 - o, 2.2 - lo, 2.2 - h, 2.2 - c) for o, h, lo, c in rows]
 
 
-def test_confirmed_pullback_above_the_zone_waits_for_the_retrace():
-    tapped = [1.1010] * 14 + [1.0996] + [1.1008] * 5
-    s = pullback(1.1008, tapped, [17])
-    assert s.status == "actionable" and s.order_type == "limit" and s.entry == ZONE.top
+def zone(sign=1, ready=5, **kw):
+    bottom, top = (1.0990, 1.1000) if sign > 0 else (1.1000, 1.1010)
+    return Zone("bullish_ob" if sign > 0 else "bearish_ob", top, bottom, 3, "2026-12-13T10:00:00+00:00",
+                ready_idx=ready, **kw)
+
+
+def pullback(price, last=(), zones=None, sign=1, params=None, h1=()):
+    """zones: {timeframe: Zone}; last / h1: the newest M15 / H1 candles."""
+    frames = {"M15": frame(last), "M30": frame((), 30), "H1": frame(h1, 60), "H4": frame((), 240)}
+    if sign < 0:
+        frames = {tf: pd.DataFrame(flip(df[["open", "high", "low", "close"]].to_numpy()), index=df.index,
+                                   columns=["open", "high", "low", "close"]) for tf, df in frames.items()}
+    zones = zones or {"H1": zone(sign)}
+    c = ctx(price, {tf: Structure("bullish", 1.0, order_blocks=[zones[tf]] if tf in zones else []) for tf in frames})
+    c.mtf.indicators = {tf: {"atr": 0.0015} for tf in frames}
+    return setups._zone_pullback(c, "BUY" if sign > 0 else "SELL", frames, params)
+
+
+def test_pullback_needs_a_closed_bullish_candle_at_the_zone():
+    s = pullback(1.1008)                                             # near the zone, no pattern: only an alert
+    assert s.status == "pending_confirmation" and s.order_type == "limit" and s.entry == 1.1000
+    s = pullback(1.1008, [HAMMER])
+    assert (s.direction, s.setup_type, s.status, s.order_type) == ("BUY", "Trend pullback to demand", "actionable", "market")
+    assert "M15 bullish rejection candle" in s.technical[1] and s.stop < 1.0990
+    assert "engulfing" in pullback(1.1009, [RED, ENGULF]).technical[1]
+    # The same shape away from the zone, or a candle that closes through it, confirms nothing.
+    high = tuple(x + 0.0010 for x in HAMMER)
+    assert pullback(1.1012, [high]).status == "pending_confirmation"
+    assert pullback(1.0995, [(1.1004, 1.1005, 1.0970, 1.0989)]).status == "pending_confirmation"
+
+
+def test_pullback_to_supply_is_the_mirror_image():
+    s = pullback(1.0992, [HAMMER], sign=-1)
+    assert (s.direction, s.setup_type, s.status) == ("SELL", "Trend pullback to supply", "actionable")
+    assert "M15 bearish rejection candle" in s.technical[1] and s.stop > 1.1010
+    assert setups.candle_pattern(frame([HAMMER]), 39, -1, 0.0015) is None      # a bullish candle never confirms a sell
+
+
+def test_pattern_waits_for_its_close_price_and_expires():
+    s = pullback(1.1011, [HAMMER])                                   # price already above the pattern's close
+    assert s.status == "actionable" and s.order_type == "limit" and s.entry == 1.1008
+    assert pullback(1.1009, [HAMMER] + [QUIET] * 3).status == "actionable"
+    assert pullback(1.1009, [HAMMER] + [QUIET] * 4).status == "pending_confirmation"      # older than an hour
+    assert pullback(1.1009, [HAMMER] + [QUIET] * 4, params={"confirm_within_bars": 5}).status == "actionable"
+
+
+def test_candles_from_before_the_zone_was_complete_do_not_confirm_it():
+    assert pullback(1.1008, [HAMMER], {"H1": zone(ready=38)}).status == "actionable"
+    assert pullback(1.1008, [HAMMER], {"H1": zone(ready=39)}).status == "pending_confirmation"
+    assert pullback(1.1008, [HAMMER], {"M15": zone(ready=39)}).status == "pending_confirmation"
+
+
+def test_higher_timeframe_zone_ranks_first_and_scores_more():
+    every = {tf: zone() for tf in ("M15", "H1", "H4", "M30")}
+    assert pullback(1.1008, [HAMMER], every).zone_tf == "H4"
+    assert pullback(1.1008, [HAMMER], {k: every[k] for k in ("M15", "M30")}).zone_tf == "M30"
+    assert pullback(1.1008, [HAMMER], every, params={"zone_tfs": ["M15", "H1"]}).zone_tf == "H1"
+    # A confirmed lower-timeframe zone is traded even while a higher one still waits.
+    s = pullback(1.1008, [HAMMER], {"H4": zone(ready=39), "M15": zone()})
+    assert s.zone_tf == "M15" and s.status == "actionable"
+    pts = []
+    for tf in ("M15", "M30", "H1", "H4"):
+        s = pullback(1.1008, [HAMMER], {tf: zone()})
+        c = ctx(1.1008, {})
+        s.rr = [2, 3, 4]
+        pts.append(setups.score(c, s, False)["sr_liquidity"])
+    assert pts == [11, 12, 13, 14]
+
+
+def test_pattern_on_a_higher_timeframe_counts():
+    s = pullback(1.1008, h1=[HAMMER])
+    assert s.status == "actionable" and "H1 bullish rejection candle" in s.technical[1]
+
+
+def test_star_pattern_and_minimum_size():
+    star = [(1.1020, 1.1021, 1.0999, 1.1000), (1.1000, 1.1003, 1.0996, 1.1001), (1.1002, 1.1016, 1.1001, 1.1015)]
+    assert setups.candle_pattern(frame(star), 39, 1, 0.0015) == ("morning star", 3)
+    assert setups.candle_pattern(frame(flip(star)), 39, -1, 0.0015) == ("evening star", 3)
+    assert setups.candle_pattern(frame([HAMMER]), 39, 1, 0.0040) is None       # too small for this market
 
 
 # ------------------------------------------------------------ breakout and retest
@@ -187,3 +254,11 @@ def test_a_55_signal_is_published_by_a_scan_and_auto_traded(tmp_path):
     s.expiry = now + timedelta(hours=4)
     out = sc._select_and_persist(1, {}, {}, [(st, s)], {}, now, RiskConfig())
     assert asyncio.run(e.on_published(out, now))[0]["status"] == "open"
+
+
+def test_backtests_load_m30_only_when_trend_pullback_runs():
+    from app.engine import backtest as bt
+    from app.engine import strategies as strat
+    copy = strat.CustomStrategy.model_validate(strat.duplicate_builtin("zone_pullback", "My pullback"))
+    assert bt._needs_m30(strat.StrategySet(["zone_pullback"], [])) and bt._needs_m30(strat.StrategySet([], [copy]))
+    assert not bt._needs_m30(strat.StrategySet(["sweep_mss"], []))

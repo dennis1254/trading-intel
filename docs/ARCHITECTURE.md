@@ -79,7 +79,7 @@ All three require a non-neutral bias and trade in its direction.
 | Setup | Preconditions | Entry | Stop | Status |
 |---|---|---|---|---|
 | Liquidity sweep + market structure shift | M15 sweep of a swing level, then an M15 CHOCH in the bias direction within 16 bars | Limit at the FVG or order block left by the displacement, else retest of the CHOCH level | Beyond the sweep extreme + buffer | Actionable |
-| Trend pullback to demand/supply | Unmitigated H1 order block or FVG in the bias direction within 1 ATR of price | Zone edge (or market if inside and confirmed) | Beyond the zone + buffer | Actionable only with an M15 CHOCH inside the zone, else pending confirmation |
+| Trend pullback to demand/supply | Unmitigated H4, H1, M30 or M15 order block or FVG in the bias direction within 1 ATR of price; highest timeframe first | Close of the candle pattern (market if price is there or better) | Beyond the zone and the pattern + buffer | Actionable only after a bullish (demand) or bearish (supply) candle pattern closes at the zone on M15 or higher, else pending confirmation |
 | Breakout and retest | H1 BOS in the bias direction within 10 bars, price within 0.6 ATR of the broken level | Limit at the level | Beyond the prior swing + buffer | Pending confirmation |
 
 Buffer = max(0.1 × ATR of the entry timeframe, 2 × spread, 1 pip).

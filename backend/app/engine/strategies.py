@@ -49,20 +49,24 @@ BUILTIN = {
     },
     "zone_pullback": {
         "name": "Trend pullback to demand / supply",
-        "timeframe": "H1 zone, M15 confirmation",
-        "summary": "In an established trend, buy a pullback into demand (or sell a rally into supply).",
+        "timeframe": "H4, H1, M30 or M15 zone; candle pattern on M15 or higher",
+        "summary": "In an established trend, buy a pullback into demand after a bullish candle closes there, or sell a "
+                   "rally into supply after a bearish one.",
         "requires": [
             "Higher-timeframe bias is bullish (for buys) or bearish (for sells).",
-            "An unmitigated H1 order block or FVG in the bias direction.",
-            "Price inside the zone or within 1x H1 ATR of it.",
+            "An unmitigated order block or FVG in the bias direction on H4, H1, M30 or M15. If several qualify, the "
+            "highest timeframe is used, and it scores more (H4 +3, H1 +2, M30 +1).",
+            "Price inside the zone or within 1 ATR of it (the zone's own timeframe).",
+            "After the zone is complete, price reaches it and a candle pattern closes there on M15, M30, H1 or H4: "
+            "bullish at demand (rejection candle, engulfing, morning star), bearish at supply (rejection candle, "
+            "engulfing, evening star).",
         ],
-        "entry": "Only after confirmation: at market if price is still inside the zone, otherwise a limit "
-                 "on the retracement to the zone edge (top of demand, bottom of supply).",
-        "stop": "Beyond the far side of the zone plus a buffer.",
+        "entry": "Only after the pattern has closed: at market if price is at its close or better, otherwise a limit at "
+                 "that close.",
+        "stop": "Beyond the far side of the zone or the pattern's own low/high, whichever is further, plus a buffer.",
         "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
-        "confirmation": "Price reaches the zone and then an M15 CHOCH in the trade direction prints, within the "
-                        "last 8 M15 candles. Without it the setup is 'pending confirmation': shown as an alert, "
-                        "never auto-traded.",
+        "confirmation": "The pattern must have closed within the last 4 M15 candles (the hour since the previous scan). "
+                        "Without it the setup is 'pending confirmation': shown as an alert, never auto-traded.",
         "invalidation": "H1 close beyond the far side of the zone.",
         "expiry": "12 hours.",
     },
@@ -655,8 +659,11 @@ class SweepParams(BaseModel):
 
 
 class PullbackParams(BaseModel):
-    max_atr_distance: float = Field(1.0, ge=0, le=5, description="price within this many H1 ATRs of the zone")
-    confirm_within_bars: int = Field(8, ge=1, le=100, description="M15 CHOCH within this many candles")
+    zone_tfs: list[Literal["H4", "H1", "M30", "M15"]] = Field(
+        default_factory=lambda: ["H4", "H1", "M30", "M15"], min_length=1,
+        description="timeframes whose zones are used; the highest always ranks first")
+    max_atr_distance: float = Field(1.0, ge=0, le=5, description="price within this many ATRs (of the zone's timeframe)")
+    confirm_within_bars: int = Field(4, ge=1, le=100, description="the candle pattern closed within the last N M15 candles")
     zone: Literal["any", "order_block", "fvg"] = "any"
     model_config = {"extra": "forbid"}
 
