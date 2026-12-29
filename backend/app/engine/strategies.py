@@ -428,12 +428,37 @@ BUILTIN = {
                     "numbers for the stop, minimum R:R or a V-shape: those defaults were chosen here. Judge it on its "
                     "own backtest (docs/BACKTEST_RESULTS.md).",
     },
+    "macd_trend": {
+        "name": "MACD trend crossover",
+        "timeframe": "H1 entry, direction from H4",
+        "summary": "Trade an H1 MACD crossover in the direction of the H4 trend, only while the market is trending. "
+                   "Ranging markets are skipped.",
+        "requires": [
+            "Trending market: H1 ADX(14) is 25 or more and volatility is normal (H1 ATR no more than 1.8x its usual "
+            "level). This is the same 'trending' the Learning page shows. Ranging or highly volatile: no trade.",
+            "H4 trend agrees: EMA20 above EMA50 and the close above EMA50 (mirror for sells). The overall bias is "
+            "not required.",
+            "The latest closed H1 candle is a MACD (12, 26, 9) crossover: the MACD line crosses above its signal line "
+            "for buys, below for sells.",
+            "Zero line: buys only with the MACD line above zero, sells only below it, so the crossover ends a pullback "
+            "inside the trend.",
+        ],
+        "entry": "The close of the crossover candle: at market if price is at or better, otherwise a limit back at it.",
+        "stop": "Beyond the pullback's extreme (the lowest low while MACD was below its signal line, highest high for "
+                "sells) plus a buffer, and at least 1x H1 ATR from the entry. Skipped if more than 3x H1 ATR away.",
+        "targets": "Same as all setups: next real opposing levels with at least the minimum R:R.",
+        "confirmation": "Already confirmed by the closed crossover candle (status actionable).",
+        "invalidation": "Price beyond the stop.",
+        "expiry": "2 hours.",
+        "evidence": "No edge shown: over 2 years of crypto, gold and EURUSD stand-in prices it lost 0.09R per trade after "
+                    "costs, and over 7 weeks of forex, metals and indices it broke even (docs/BACKTEST_RESULTS.md).",
+    },
 }
 SELF_DIRECTED_KEYS = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                      "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+                      "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", "macd_trend"}
 # New built-ins start switched off, so adding one never changes your live signals by itself.
 DEFAULT_OFF = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+               "apa", "apa_ltf", "apa_mtf", "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", "macd_trend"}
 
 
 def builtin_enabled(key: str, toggles: dict[str, bool]) -> bool:
@@ -917,16 +942,38 @@ class MmxmParams(BaseModel):
         return out
 
 
+class MacdTrendParams(BaseModel):
+    fast: int = Field(12, ge=2, le=100, description="MACD fast EMA (H1 candles)")
+    slow: int = Field(26, ge=3, le=200, description="MACD slow EMA (H1 candles)")
+    signal: int = Field(9, ge=2, le=50, description="MACD signal line (H1 candles)")
+    zero_line: bool = Field(True, description="buys only with MACD above zero, sells only below it")
+    cross_within_bars: int = Field(1, ge=1, le=12, description="crossover on one of the last N closed H1 candles")
+    adx_min: float = Field(25.0, ge=15, le=60, description="H1 ADX at least this: the market is trending, not ranging")
+    skip_high_volatility: bool = Field(True, description="also skip markets with H1 ATR above 1.8x its usual level")
+    trend_tf: Literal["H1", "H4", "D1", "off"] = Field("H4", description="this timeframe's EMA trend must agree")
+    min_stop_atr: float = Field(1.0, ge=0.2, le=5, description="stop at least this many H1 ATRs from entry")
+    max_stop_atr: float = Field(3.0, ge=0.5, le=10, description="skip if the stop is farther than this many H1 ATRs")
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.fast >= self.slow:
+            raise ValueError("the MACD fast EMA must be shorter than the slow EMA")
+        if self.min_stop_atr > self.max_stop_atr:
+            raise ValueError("the smallest stop cannot be larger than the largest stop")
+        return self
+
+
 BASE_PARAMS = {"sweep_mss": SweepParams, "zone_pullback": PullbackParams, "breakout_retest": BreakoutParams,
                "h4_trend_choch": H4ChochParams, "h4_choch_quick_tp": H4ChochQuickTPParams,
                "trend_momentum": TrendMomentumParams, "session_sweep_wm": SessionSweepWMParams,
                "news_shock_retest": NewsShockParams, "apa": ApaParams, "apa_ltf": ApaLtfParams, "apa_mtf": ApaMtfParams,
                "mtf_alignment": MtfAlignmentParams, "mtf_pullback_breakdown": PullbackBreakdownParams,
-               "mmxm_continuation": MmxmParams}
+               "mmxm_continuation": MmxmParams, "macd_trend": MacdTrendParams}
 BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_trend_choch": 2, "h4_choch_quick_tp": 2,
                "trend_momentum": 3, "session_sweep_wm": 2,
                "news_shock_retest": 1, "apa": 6, "apa_ltf": 2, "apa_mtf": 3, "mtf_alignment": 2,
-               "mtf_pullback_breakdown": 4, "mmxm_continuation": 2}
+               "mtf_pullback_breakdown": 4, "mmxm_continuation": 2, "macd_trend": 2}
 
 
 class Offsets(BaseModel):
@@ -949,7 +996,7 @@ class CustomStrategy(BaseModel):
     entry_timeframe: TF = "H1"
     base: Literal["sweep_mss", "zone_pullback", "breakout_retest", "h4_trend_choch", "h4_choch_quick_tp",
                   "trend_momentum", "session_sweep_wm", "news_shock_retest", "apa", "apa_ltf", "apa_mtf",
-                  "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"] | None = Field(
+                  "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", "macd_trend"] | None = Field(
         None, description="Copy of a built-in: its own entry, stop and confirmation logic, with base_params.")
     base_params: dict = Field(default_factory=dict)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
