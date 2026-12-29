@@ -38,8 +38,8 @@ export function describeAuto(s: any, label: (k: string) => string = (k) => k): [
 }
 
 /** The backtest form's part for a run with the auto-trading settings: which pairs, and changes for this run. */
-export function AutoBacktestFields({ claude = false, exec, picked, setPicked, edits, setEdits }: {
-  claude?: boolean; exec: any; picked: string[] | null; setPicked: (p: string[] | null) => void;
+export function AutoBacktestFields({ exec, picked, setPicked, edits, setEdits }: {
+  exec: any; picked: string[] | null; setPicked: (p: string[] | null) => void;
   edits: AutoOverrides; setEdits: (e: AutoOverrides) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -51,7 +51,7 @@ export function AutoBacktestFields({ claude = false, exec, picked, setPicked, ed
     <div className="space-y-3 rounded border border-zinc-800 p-3 text-sm">
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         <span className="text-zinc-500">Pairs:</span>
-        <label className="flex items-center gap-1"><input type="radio" name="bt-auto-pairs" checked={!picked} onChange={() => setPicked(null)} />{claude ? "All of Claude's pairs" : "All my auto-trading pairs"} ({eligible.length})</label>
+        <label className="flex items-center gap-1"><input type="radio" name="bt-auto-pairs" checked={!picked} onChange={() => setPicked(null)} />All my auto-trading pairs ({eligible.length})</label>
         <label className="flex items-center gap-1"><input type="radio" name="bt-auto-pairs" checked={!!picked} onChange={() => setPicked([])} />Only the pairs I pick</label>
       </div>
       {!eligible.length && <p className="text-xs text-amber-300">Your auto-trading settings leave no pair to trade: check the pairs and strategies on the Auto-trading page.</p>}
@@ -74,9 +74,9 @@ export function AutoBacktestFields({ claude = false, exec, picked, setPicked, ed
               onChange={(e) => setEdits({ ...edits, [f.k]: e.target.valueAsNumber })} /></label>
         ))}
       </div>
-      <p className="text-xs text-zinc-500">Filled in from {claude ? "Claude's settings, with your own maximum risk amount" : "your Auto-trading settings"}. Changes here apply to this backtest only.
-        {Object.keys(edits).length > 0 && <> <button type="button" className="link" onClick={() => setEdits({})}>{claude ? "Back to Claude's settings" : "Back to my settings"}</button></>}
-        {!claude && <>{" "}<button type="button" className="link" onClick={() => setMore(!more)}>{more ? "Hide" : "Show"} everything that is applied</button></>}</p>
+      <p className="text-xs text-zinc-500">Filled in from your Auto-trading settings. Changes here apply to this backtest only.
+        {Object.keys(edits).length > 0 && <> <button type="button" className="link" onClick={() => setEdits({})}>Back to my settings</button></>}
+        {" "}<button type="button" className="link" onClick={() => setMore(!more)}>{more ? "Hide" : "Show"} everything that is applied</button></p>
       {more && <AutoSummary settings={s} label={label} />}
     </div>
   );

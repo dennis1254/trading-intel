@@ -248,18 +248,6 @@ They start switched on; change them under **Settings → Trade rules**.
 Each backtest records the rules it ran with (shown in its config). To compare levels, run a backtest, change
 them, then run the same backtest again; each result page shows the levels it used.
 
-### Index dip and Gold breakout
-Two daily strategies found by testing about 300 combinations ([results](BACKTEST_RESULTS.md)). Buys only.
-
-- **Index dip** (the six indices): the daily close is above the 200-day EMA and is the third lower close in a row. Buy at
-  the start of the next trading day, stop 2 daily ATRs. Sell after the first daily close above the previous day's high, or
-  after 10 trading days. A safety target sits at 3R.
-- **Gold breakout** (XAUUSD): the daily close is above the 55-day high and the 200-day EMA. Buy at the start of the next
-  trading day, stop 2 daily ATRs, target 5R, out after 20 trading days.
-
-Days are UTC days, Sunday evening counts as Monday, and entries are taken only in a day's first 6 hours. The end-of-day
-close, higher-timeframe block and change-of-direction rules do not touch these trades: they last for days.
-
 ### Trend momentum pullback
 
 Built-in, off by default. Based on time-series momentum (trend following), the most widely

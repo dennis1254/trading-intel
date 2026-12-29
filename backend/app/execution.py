@@ -43,10 +43,8 @@ from sqlalchemy import func, select
 
 from .analysis import structure
 from .db.models import AutoTrade, AutoTradePart, ExecLog, ExecState, ExecutedTrade, Signal
-from .data.base import DataUnavailable
-from .engine import adaptive, claude_picks, exits
+from .engine import adaptive, exits
 from .engine.exits import ExitSettings, strategy_exits
-from .engine.sessions import market_open
 from .engine.setups import stretched_against
 from .engine.strategies import strategy_key, strategy_label
 from .instruments import INSTRUMENTS, Category
@@ -172,17 +170,7 @@ class ExecSettings(ExitSettings):     # take-profit, TP1 split, break-even and c
     trade_windows: list[TimeWindow] = Field(default_factory=list, max_length=20)
     blackouts: list[TimeWindow] = Field(default_factory=list, max_length=20)
     blackout_periods: list[DatePeriod] = Field(default_factory=list, max_length=50)
-    # "Use Claude's strategy and settings": trade engine/claude_picks.py instead of the choices above, which are kept for
-    # when it is switched off again. claude_risk_pct is the risk per trade while it is on.
-    claude_preset: bool = False
-    claude_risk_pct: float = Field(1.0, ge=0.1, le=5)
     model_config = {"extra": "forbid"}
-
-    def effective(self) -> "ExecSettings":
-        """The settings trading goes by: these, or Claude's on top of them while the preset is on."""
-        if not self.claude_preset:
-            return self
-        return ExecSettings.model_validate({**self.model_dump(), **claude_picks.preset(self.claude_risk_pct)})
 
     def model_post_init(self, _):
         from .instruments import CORE_SYMBOLS
@@ -277,12 +265,19 @@ def _strategy_keys(keys) -> list[str]:
     return out
 
 
+# Settings of features that were deleted. A database saved while they existed still holds them.
+RETIRED_SETTINGS = ("claude_preset", "claude_risk_pct")
+
+
+def _stored(st: ExecState | None) -> dict:
+    return {k: v for k, v in ((st.settings if st else None) or {}).items() if k not in RETIRED_SETTINGS}
+
+
 def load_settings(session_factory) -> ExecSettings:
-    """The auto-trading settings in force (see ExecSettings.effective), read only."""
+    """The saved auto-trading settings, read only."""
     with session_factory() as db:
         st = db.get(ExecState, 1)
-        saved = ExecSettings.model_validate({**ExecSettings().model_dump(), **((st.settings if st else None) or {})})
-    return saved.effective()
+        return ExecSettings.model_validate({**ExecSettings().model_dump(), **_stored(st)})
 
 
 class BridgeError(Exception):
@@ -349,14 +344,10 @@ class Executor:
         return st
 
     def settings(self) -> ExecSettings:
-        """The settings in force: the saved ones, or Claude's while that preset is on."""
-        return self.saved_settings().effective()
-
-    def saved_settings(self) -> ExecSettings:
         with self.sf() as db:
             st = self.state(db)
             db.commit()
-            return ExecSettings.model_validate({**ExecSettings().model_dump(), **(st.settings or {})})
+            return ExecSettings.model_validate({**ExecSettings().model_dump(), **_stored(st)})
 
     def audit(self, action: str, message: str, ok: bool = True, symbol=None, signal_id=None, trade_id=None, **detail):
         with self.sf() as db:
@@ -757,10 +748,7 @@ class Executor:
         # 0) end of the trading day (trade rules)
         inst = INSTRUMENTS.get(s["symbol"])
         start = s["opened_at"] or s.get("created_at")
-        own = bool(plan and plan["fixed_exits"])         # closed only by the strategy's own rules
-        if not own and cfg.claude_preset:
-            cfg = self.saved_settings()     # a trade opened before Claude's preset was switched on keeps your exits
-        if inst is not None and start is not None and not own:
+        if inst is not None and start is not None:
             from .engine import trade_rules
             cb = trade_rules.load(self.sf).close_by(inst, _utc(start))
             if cb is not None and now >= cb:
@@ -776,24 +764,10 @@ class Executor:
             self.audit("exit_time", reason, symbol=s["symbol"], trade_id=tid, price=price)
             await self._notify(f"⏱ Auto-trade {s['symbol']} closed: {reason}")
             return await self._record_close(tid, s, now, reason=reason)
-        # 0c) the strategy's own exit rule, once per hour while the market is open
-        if plan and plan["exit_rule"] == claude_picks.EXIT_RULE and self.md is not None and inst is not None \
-                and s["opened_at"] and market_open(inst, now) and self._checked.get(tid) != int(now.timestamp()) // 3600:
-            try:
-                d1 = await self.md.candles(inst, "D1", 40)
-            except DataUnavailable as exc:      # the stop is at the broker; look again next minute
-                log.warning("exit rule for %s not checked: %s", s["symbol"], exc)
-                return ev
-            if any(_utc(s["opened_at"]) < x <= now for x in claude_picks.rule_exits(d1.df)):
-                await self._leave(live, waiting)
-                self.audit("exit_rule", claude_picks.EXIT_REASON, symbol=s["symbol"], trade_id=tid, price=price)
-                await self._notify(f"✅ Auto-trade {s['symbol']} closed: {claude_picks.EXIT_REASON}")
-                return await self._record_close(tid, s, now, reason=claude_picks.EXIT_REASON)
-            self._checked[tid] = int(now.timestamp()) // 3600
         # 1) change of direction
         tf_s = {"M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
         bucket = int(now.timestamp()) // tf_s     # check once per newly closed candle
-        if cfg.exit_on_choch and not own and self.md is not None and s["opened_at"] and self._checked.get(tid) != bucket:
+        if cfg.exit_on_choch and self.md is not None and s["opened_at"] and self._checked.get(tid) != bucket:
             self._checked[tid] = bucket
             reason = await self._direction_change(s, cfg.exit_tf)
             if reason:
@@ -969,7 +943,7 @@ class Executor:
 
     def rename_strategy(self, old: str, new: str) -> None:
         """A custom strategy was renamed: carry it over in the auto-trading strategy choice and minimum scores."""
-        cfg = self.saved_settings()
+        cfg = self.settings()
         sub = lambda keys: [new if k == old else k for k in keys]   # noqa: E731
         changes = {"strategies": sub(cfg.strategies),
                    "pair_strategies": {p: sub(ks) for p, ks in cfg.pair_strategies.items()},
@@ -979,7 +953,7 @@ class Executor:
         adaptive.rename_strategy(self.sf, old, new)
 
     def update_settings(self, changes: dict) -> ExecSettings:
-        cur = self.saved_settings().model_dump()
+        cur = self.settings().model_dump()
         new = ExecSettings.model_validate({**cur, **changes})
         with self.sf() as db:
             self.state(db).settings = new.model_dump()
