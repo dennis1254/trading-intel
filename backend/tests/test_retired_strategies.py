@@ -60,3 +60,20 @@ def test_stored_settings_copies_and_trades_still_load(monkeypatch, tmp_path):
         history = c.get("/api/exec/history", headers=h)
         assert history.status_code == 200 and "BOS + CHOCH reverse" in history.text
         assert c.delete(f"/api/strategies/custom/{copy['id']}", headers=h).status_code == 200
+
+
+def test_settings_saved_with_claudes_preset_still_load_as_your_own(tmp_path):
+    from app.db.models import ExecState, make_session_factory
+    from app.execution import Executor, load_settings
+    sf = make_session_factory(f"sqlite:///{tmp_path}/s.db")
+    saved = {**ExecSettings(risk_pct=3, symbols=["EURUSD"], all_symbols=False).model_dump(),
+             "claude_preset": True, "claude_risk_pct": 1.0, "strategy_min_scores": {"index_dip": 40, "apa": 60}}
+    with sf() as db:
+        db.add(ExecState(id=1, settings=saved))
+        db.commit()
+    e = Executor(sf, None)
+    assert load_settings(sf) == e.settings()
+    assert (e.settings().risk_pct, e.settings().symbols) == (3, ["EURUSD"])
+    e.update_settings({"risk_pct": 2})
+    with sf() as db:
+        assert not any(k.startswith("claude_") for k in db.get(ExecState, 1).settings)

@@ -20,7 +20,6 @@ from ..config import get_settings
 from ..engine import adaptive
 from ..engine import auto_backtest as auto_bt
 from ..engine import backtest as bt
-from ..engine import claude_picks
 from ..engine.exits import ExitSettings
 from ..engine import insights
 from ..engine import risk as risk_mod
@@ -540,18 +539,11 @@ async def exec_status():
             bridge_error = str(exc)
     else:
         bridge_error = "MT5 bridge not configured (MT5_BRIDGE_URL in backend/.env)"
-    return {"settings": ex.saved_settings().model_dump(), "claude": _claude_info(ex.saved_settings()),
-            "state": state, "account": account, "bridge_error": bridge_error,
+    return {"settings": cfg.model_dump(), "state": state, "account": account, "bridge_error": bridge_error,
             "trades": trades, "log": logs, "live_confirmation": ex_mod.LIVE_CONFIRMATION,
             "symbol_options": _exec_symbol_options(), "eligible_pairs": _eligible_pairs(cfg), "strategy_options": _exec_strategy_options(),
             "publish_min_score": {"default": rt.settings.publish_min_score, "crypto": rt.settings.publish_min_score_crypto},
             "trading_hours": _exec_trading_hours(cfg, ex)}
-
-
-def _claude_info(saved: ex_mod.ExecSettings) -> dict:
-    """What "Use Claude's strategy and settings" would trade, and how those strategies tested."""
-    eff = saved.model_copy(update={"claude_preset": True}).effective()
-    return {"settings": eff.model_dump(), "eligible_pairs": list(claude_picks.ALL_SYMBOLS), "results": claude_picks.RESULTS}
 
 
 class Tp1In(BaseModel):
@@ -1227,13 +1219,10 @@ def _eligible_pairs(cfg: ex_mod.ExecSettings, active: strat.StrategySet | None =
 def _auto_backtest(req: BacktestRequest) -> tuple[dict, list[str], strat.StrategySet]:
     """(BTConfig.auto, pairs, strategies) of a backtest of the auto-trading settings."""
     try:
-        # Claude's settings, if they are on, replace the saved ones; this run's own changes go on top of either.
-        saved = rt.executor.saved_settings().model_dump()
-        base = ex_mod.ExecSettings.model_validate({**saved, **{k: v for k, v in req.auto.items() if k.startswith("claude_")}})
-        cfg = ex_mod.ExecSettings.model_validate({**base.effective().model_dump(), **req.auto})
+        cfg = ex_mod.ExecSettings.model_validate({**rt.executor.settings().model_dump(), **req.auto})
     except ValidationError as exc:
         raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
-    active = strat.claude_set() if cfg.claude_preset else strat.load_active(rt.sf)
+    active = strat.load_active(rt.sf)
     eligible = _eligible_pairs(cfg, active)
     if not eligible:
         raise HTTPException(422, "No pair can be traded with your auto-trading settings: check the pairs and "

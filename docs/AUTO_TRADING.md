@@ -173,17 +173,6 @@ at the second target.
 from your saved settings and can be changed for that run. They cover the take-profit, the TP1 limit, break-even and the
 change-of-direction exit. The other choice is each strategy's own targets, as before.
 
-## Claude's strategy and settings
-
-Tick **Use Claude's strategy and settings** at the top of *Settings* to trade only Index dip and Gold breakout
-([rules](STRATEGIES.md), [results and risks](BACKTEST_RESULTS.md)) with the settings they were tested with: 1% risk per
-trade (0.1 to 5%), at most 3 trades a day and 3 open, one target, no breakeven, no change-of-direction exit. Your maximum
-risk amount, signal age, entry drift and no-trade times still apply. Your other settings are kept and come back when you
-untick it. Trades already open keep the exits they started with. Ticking it does not switch execution on or arm live
-trading.
-
-The Backtests page has the same checkbox, for that run only.
-
 ## Learning from results
 
 **Strategy lab → Learning** shows what each strategy earned in each market condition (trending, ranging, high volatility)
@@ -196,7 +185,7 @@ and session, and suggests changes to auto-trading. **Nothing changes until you p
 - **It suggests** skipping a strategy in one condition or session, trading it at half size there, or lifting a change once
   that group has stopped losing. A group needs 20 trades on 10 different days. *Skip* needs a loss that chance would give
   less than 5% of the time after allowing for how many groups were looked at; *half size* needs under 10% on its own.
-- **An approved change** applies from the next order. It can only skip a trade or halve it, also with Claude's settings on.
+- **An approved change** applies from the next order. It can only skip a trade or halve it.
   It never raises risk, never touches open trades, and stays until you remove it or approve lifting it. If half your risk
   is under the broker's smallest lot, the order is refused.
 - A suggestion you dismiss, or a change you remove, comes back only when the group has 1.5 times as many trades.
