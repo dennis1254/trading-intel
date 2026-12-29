@@ -30,6 +30,7 @@ const ICONS = {
   backtests: "M12 8v4l3 2M3.05 11a9 9 0 1 1 .5 4M3 5v6h6",
   performance: "M4 20V10m6 10V4m6 16v-7m4 7H2",
   insights: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3Z",
+  learning: "M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5",
   settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7.4 7.4 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 2 1.2l.4 2.6h5l.4-2.6a7.4 7.4 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z",
   markets: "M7 4v16M17 4v16M4 8h6M14 14h6M4 16h6M14 6h6",
   lab: "M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3",
@@ -61,6 +62,7 @@ const GROUPS: { id: string; label: string; icon: IconKey; items: Item[] }[] = [
     { href: "/backtests", label: "Backtests", icon: "backtests" },
     { href: "/performance", label: "Performance", icon: "performance" },
     { href: "/insights", label: "Trade insights", icon: "insights" },
+    { href: "/learning", label: "Learning", icon: "learning" },
   ] },
   { id: "system", label: "System", icon: "system", items: [
     { href: "/settings", label: "Settings", icon: "settings" },

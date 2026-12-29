@@ -305,6 +305,25 @@ class ExecLog(Base):
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class LearnedRule(Base):
+    """What has been learned about one strategy in one kind of market, and your decision on it (engine/adaptive.py)."""
+    __tablename__ = "learned_rules"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(160), unique=True)       # strategy|trait|value
+    strategy: Mapped[str] = mapped_column(String(80))
+    trait: Mapped[str] = mapped_column(String(16))                   # all | condition | session
+    value: Mapped[str] = mapped_column(String(48), default="")
+    active: Mapped[str | None] = mapped_column(String(8))            # skip | half: approved, applied to new auto-trades
+    proposed: Mapped[str | None] = mapped_column(String(8))          # skip | half | lift: waiting for your answer
+    dismissed: Mapped[str | None] = mapped_column(String(8))         # the suggestion you turned down
+    dismissed_trades: Mapped[int | None] = mapped_column(Integer)    # and how many trades it rested on
+    notified: Mapped[str | None] = mapped_column(String(8))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stats: Mapped[dict] = mapped_column(JSON, default=dict)          # the group's record when last learned
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

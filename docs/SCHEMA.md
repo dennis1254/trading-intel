@@ -109,3 +109,16 @@ Headlines from official and media feeds.
 | currencies, instruments, topics | json | Detected entities |
 | analysis | json | impact, horizon, confirmed, official, currency_bias, instrument_bias, explanation |
 | analysed_by | text | `rules` or the Claude model name |
+
+## learned_rules
+One row per strategy and kind of market that has had a suggestion on the Learning page.
+
+| Column | Type | Notes |
+|---|---|---|
+| key | text, unique | `strategy\|trait\|value`; trait is all, condition or session |
+| active | text | `skip` or `half`: approved by you, applied to new auto-trades. Empty = nothing in force |
+| proposed | text | `skip`, `half` or `lift`: waiting for your answer |
+| dismissed, dismissed_trades | text, int | What you turned down, and how many trades it rested on |
+| notified, notified_at | | The last suggestion announced on Telegram |
+| stats | json | The group's record when last learned |
+| updated_at, decided_at | timestamptz | |

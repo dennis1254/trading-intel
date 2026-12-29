@@ -1,6 +1,8 @@
 """Wires providers, DB, notifier and scanner together; shared by the API and the worker."""
 from __future__ import annotations
 
+import asyncio
+import html
 import logging
 from datetime import datetime, timezone
 
@@ -10,7 +12,7 @@ from .data.news import NewsService
 from .data import sentiment
 from .data.service import MarketData
 from .db.models import make_session_factory
-from .engine import sessions
+from .engine import adaptive, sessions
 from .execution import BridgeTrader, Executor
 from .engine.ai import AIAnalyst
 from .engine.monitor import run_monitor
@@ -57,6 +59,22 @@ class Runtime:
     async def monitor(self) -> list[dict]:
         risk_amt = self.settings.account_balance * self.settings.risk_per_trade_pct / 100
         return await run_monitor(self.md, self.sf, self.notifier, risk_amt)
+
+    async def learn(self) -> list[dict]:
+        """Hourly job: learn from the trades closed so far, and tell you about new suggestions. Changes nothing itself."""
+        found = await asyncio.to_thread(adaptive.refresh, self.sf)
+        for n in found:
+            self.executor.audit("learning", f"new suggestion, waiting for your approval: {n['text']}")
+        if found and self.notifier.telegram_enabled:
+            lines = [f"• {html.escape(n['text'])} ({n['stats']['trades']} trades, {n['stats']['avg_r']:+.2f}R on average)" for n in found[:8]]
+            more = [f"and {len(found) - 8} more"] if len(found) > 8 else []
+            text = "\n".join(["💡 New suggestions from your results. Nothing changes until you approve:", *lines, *more,
+                              f"{self.settings.public_base_url}/learning"])
+            try:
+                await self.notifier.send_telegram(text)
+            except Exception:
+                log.exception("telegram notify failed")
+        return found
 
     async def get_sentiment(self, max_age_s: int = 3600) -> dict:
         now = datetime.now(timezone.utc)

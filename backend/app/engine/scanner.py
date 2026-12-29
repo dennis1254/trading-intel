@@ -165,7 +165,7 @@ class Scanner:
             "trend_strength": round(max(s_h1.strength, min(adx / 50, 1)), 2),
             "volatility_pct": None if vol_pct is None else round(vol_pct, 3),
             "rel_volume": ind_h1.get("rel_volume"), "strength_diff": diff,
-            "structure_h1": s_h1.trend, "structure_d1": s_d1.trend, "rsi_h1": ind_h1.get("rsi"),
+            "condition": market_condition({"H1": ind_h1}), "structure_h1": s_h1.trend, "structure_d1": s_d1.trend, "rsi_h1": ind_h1.get("rsi"),
             "best_sessions": suit["best_sessions"], "session_score": suit["score"],
             "tags": tags, "pre_score": round(pre, 1), "provider": st.provider, "simulated": st.simulated,
         }

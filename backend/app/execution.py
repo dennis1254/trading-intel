@@ -16,6 +16,8 @@ Off by default. Safeguards, in order of evaluation for a new signal:
      signal's strategy must be one of them.
   4c. Overbought/oversold: when "skip overbought buys and oversold sells" is on, a BUY published while H1 RSI
      was overbought, or a SELL while it was oversold, is not traded.
+  4d. Learned adjustments you approved (engine/adaptive.py): skip this strategy, or halve its size, in the market
+     condition or session of the signal. They only ever reduce risk.
   5. Risk caps: money at risk per trade (risk_pct of the balance, at most max_risk_amount), trades per day, open trades, one trade per instrument, daily loss limit.
   6. A market entry is skipped if price has already moved more than `max_entry_drift_r` R
      away from the planned entry, or if the R:R from the current price is below the setup's minimum.
@@ -42,7 +44,7 @@ from sqlalchemy import func, select
 from .analysis import structure
 from .db.models import AutoTrade, AutoTradePart, ExecLog, ExecState, ExecutedTrade, Signal
 from .data.base import DataUnavailable
-from .engine import claude_picks, exits
+from .engine import adaptive, claude_picks, exits
 from .engine.exits import ExitSettings, strategy_exits
 from .engine.sessions import market_open
 from .engine.setups import stretched_against
@@ -412,6 +414,7 @@ class Executor:
             data["rsi_h1"], data["rsi_state"] = pl.get("rsi_h1"), pl.get("rsi_state")
             data["size_mult"] = float(pl.get("size_mult") or 1.0)
             data["loss_streak"] = pl.get("loss_streak")
+            data["condition"], data["session"] = pl.get("market_condition"), sig.session
             data["plan"] = (strategy_exits(pl, sig.entry, sig.stop, [sig.tp1, sig.tp2, sig.tp3])
                             if pl.get("follow_exits") else None)
             day = self._day_start(now)
@@ -464,6 +467,9 @@ class Executor:
             if stretched_against(data["direction"], data["rsi_state"]):
                 return skip(f"{sym} is {data['rsi_state']} (H1 RSI {data['rsi_h1']:.0f}): auto-trading skips "
                             f"{data['direction']} signals here", symbol=sym)
+        learned = adaptive.check(self.sf, data["strategy"], data["condition"], data["session"])
+        if learned and learned[0] == adaptive.SKIP:
+            return skip(f"learned adjustment you approved: {learned[1]}", symbol=sym)
         age = now - _utc(data["created_at"])
         if age > timedelta(minutes=cfg.max_signal_age_min):
             return skip(f"signal is {int(age.total_seconds() // 60)} min old (max {cfg.max_signal_age_min})", symbol=sym)
@@ -532,6 +538,8 @@ class Executor:
                 if rule["action"] == "stop":
                     return skip(f"{streak} losses in a row today: this strategy stops for the day", symbol=sym)
                 size *= 0.5
+        if learned:
+            size *= adaptive.SIZE[learned[0]]
         risk_money = cfg.risk_money(acc["balance"], size)
         client_id = f"s{signal_id}"
         with self.sf() as db:
@@ -583,6 +591,8 @@ class Executor:
         elif aim.part is not None:
             tp_text += " for the whole position, not split at TP1: " + (
                 res.get("split_note") or "the MT5 bridge is an older version; update and restart it")
+        if learned:
+            tp_text += f". Half size, a learned adjustment you approved: {learned[1]}"
         self.audit("order_placed", f"{kind} {d['direction']} {vol} lots at {entry}, SL {d['stop']}, {tp_text}",
                    symbol=sym, signal_id=signal_id, trade_id=tid, response=res, account=acc.get("server"),
                    demo=acc.get("demo"))
@@ -966,6 +976,7 @@ class Executor:
                    "strategy_min_scores": {new if k == old else k: v for k, v in cfg.strategy_min_scores.items()}}
         if any(v != getattr(cfg, k) for k, v in changes.items()):
             self.update_settings(changes)
+        adaptive.rename_strategy(self.sf, old, new)
 
     def update_settings(self, changes: dict) -> ExecSettings:
         cur = self.saved_settings().model_dump()
