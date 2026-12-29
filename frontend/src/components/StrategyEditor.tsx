@@ -75,7 +75,8 @@ const APA_LABEL: Record<string, string> = { poi_tf: "Point of interest on", entr
 
 const PARAM_LABEL: Record<string, Record<string, string>> = {
   sweep_mss: { choch_within_bars: "M15 CHOCH within (candles)", sweep_window_bars: "Sweep within (candles before the CHOCH)" },
-  zone_pullback: { max_atr_distance: "Price within (× H1 ATR of the zone)", confirm_within_bars: "M15 CHOCH within (candles)", zone: "Zone type" },
+  zone_pullback: { zone_tfs: "Zones on (highest ranks first)", max_atr_distance: "Price within (× ATR of the zone's timeframe)",
+    confirm_within_bars: "Candle pattern closed within the last (15m candles)", zone: "Zone type" },
   breakout_retest: { bos_within_bars: "H1 BOS within (candles)", retest_max_atr: "Retest within (× H1 ATR beyond the level)", confirm_within_bars: "M15 CHOCH within (candles)" },
   h4_trend_choch: { choch_within_bars: "M15 CHOCH on the last (closed candles)", clearance_atr: "No tested level within (× H4 ATR ahead)",
     min_touches: "Touches for a level to count as tested", level_tfs: "Levels checked on" },
@@ -147,7 +148,7 @@ export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeer
                   {Object.keys(params).filter((k) => k !== "pair_table" && k !== "peers").map((k) => (
                     <label key={k} className="flex flex-col gap-1">{(base === "mmxm_continuation" ? MMXM_LABEL[k] : PARAM_LABEL[base]?.[k]) ?? k}
                       {Array.isArray(params[k]) ? (
-                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
+                        <span className="flex gap-2">{(k === "pattern_tfs" ? ["M5", "M15"] : k === "zone_tfs" ? ["H4", "H1", "M30", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
                           <label key={tf} className="whitespace-nowrap"><input type="checkbox" checked={params[k].includes(tf)}
                             onChange={(e) => set({ ...params, [k]: e.target.checked ? [...params[k], tf] : params[k].filter((x: string) => x !== tf) })} />{tf}</label>
                         ))}</span>

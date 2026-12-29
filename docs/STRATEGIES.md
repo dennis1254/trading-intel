@@ -73,7 +73,7 @@ Stop: `swing` (beyond the last swing), `atr` (`multiple`), `zone` (with zone ent
 `impulse` (with impulse_retrace entry).
 
 Backtests load W1, D1, H4, H1 and M15 candles only: conditions on M30 or M5 never pass in a backtest
-(the page warns about this).
+(the page warns about this). The exception is M30 in a run that includes Trend pullback, which loads it.
 
 ## Entry confirmation
 
@@ -81,9 +81,12 @@ A setup that still needs its confirmation is published as a "needs confirmation"
 auto-traded. Once the confirmation candle closes, the next scan publishes the confirmed setup and
 expires the alert ("Replaced by the confirmed setup").
 
-- **Trend pullback to demand/supply:** price reaches the H1 zone, then an M15 CHOCH in the trade
-  direction prints (both within the last 8 M15 candles). Entry at market while price is still in the
-  zone, otherwise a limit on the retracement to the zone edge.
+- **Trend pullback to demand/supply:** price reaches an H4, H1, M30 or M15 zone (the highest timeframe
+  ranks first), then a candle pattern closes there on M15 or higher: bullish for a buy at demand, bearish for
+  a sell at supply. Rejection candle: at least half the candle is wick and it closes in the far third. Also
+  counted: engulfing, and morning / evening star. The last candle must span at least half an ATR, every candle
+  of the pattern must open after the zone was complete, and the pattern must have closed within the last 4 M15
+  candles. Entry at market if price is at the pattern's close or better, otherwise a limit at that close.
 - **Breakout and retest:** an M15 CHOCH in the breakout direction after the H1 BOS, within the last 8
   M15 candles, while price is back at the broken level. Entry at market.
 - **A.P.A (all three):** the tap and then the CHOCH, as described below.
@@ -103,8 +106,9 @@ A copy has `"base"` set to the built-in's key, and `"base_params"` holds its set
 |---|---|---|
 | `sweep_mss` | `choch_within_bars`: M15 CHOCH within this many candles | 16 |
 | | `sweep_window_bars`: sweep within this many candles before the CHOCH | 24 |
-| `zone_pullback` | `max_atr_distance`: price within this many H1 ATRs of the zone | 1.0 |
-| | `confirm_within_bars`: price reaches the zone, then an M15 CHOCH, within this many candles | 8 |
+| `zone_pullback` | `zone_tfs`: timeframes whose zones are used | H4, H1, M30, M15 |
+| | `max_atr_distance`: price within this many ATRs of the zone (the zone's timeframe) | 1.0 |
+| | `confirm_within_bars`: the candle pattern closed within this many M15 candles | 4 |
 | | `zone`: `any`, `order_block` or `fvg` | any |
 | `breakout_retest` | `bos_within_bars`: H1 BOS within this many candles | 10 |
 | | `retest_max_atr`: price within this many H1 ATRs beyond the level | 0.6 |

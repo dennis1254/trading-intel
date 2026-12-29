@@ -81,6 +81,11 @@ def needs_m5(strategies: dict | None) -> bool:
                for c in strategies.get("custom") or [])
 
 
+def _needs_m30(active) -> bool:
+    """Trend pullback looks for M30 zones and candles; others skip M30, which keeps their backtests fast."""
+    return "zone_pullback" in active.builtins or any(c.base == "zone_pullback" for c in active.custom)
+
+
 def _exit_needs_m5(cfg: "BTConfig") -> bool:
     exits = cfg.auto["settings"] if cfg.auto else cfg.exits
     return bool(exits) and exits["exit_on_choch"] and exits["exit_tf"] == "M5"
@@ -357,6 +362,8 @@ def scan_at(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig, acti
     if len(frames.get("H1", [])) < 200 or len(frames.get("M15", [])) < 100 or len(frames.get("D1", [])) < 60:
         return None
     frames["H4"] = resample(frames["H1"], "H4", "H1").tail(WINDOWS["H4"])
+    if _needs_m30(active):
+        frames["M30"] = resample(frames["M15"], "M30", "M15")       # like the live scan
     mtf = analyse_frames(frames, memo)
     if mtf.bias == "neutral" and not active.needs_neutral_bias:
         return None

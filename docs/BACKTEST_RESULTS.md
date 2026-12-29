@@ -1,5 +1,31 @@
 # Backtest results and score calibration
 
+## Trend pullback to demand / supply: old rules and new (December 2026)
+
+**Old:** H1 zones, confirmed by an M15 CHOCH. **New:** H4, H1, M30 and M15 zones (highest first), confirmed by a closed
+bullish / bearish candle pattern on M15 or higher. Same candles, costs and default settings; every confirmed setup that
+passed the gates, any score, one open trade per market.
+
+| Data | Rules | Trades filled | Win rate | Net per trade | Before costs | Profit factor |
+|---|---|---:|---:|---:|---:|---:|
+| 2 years | Old | 350 | 31% | -0.14R (± 0.09) | -0.02R | 0.81 |
+| 2 years | New | 1,639 | 33% | -0.10R (± 0.04) | +0.01R | 0.87 |
+| 60 days | Old | 214 | 46% | +0.07R (± 0.09) | +0.19R | 1.13 |
+| 60 days | New | 1,693 | 42% | -0.06R (± 0.03) | +0.07R | 0.89 |
+
+± is one standard error. With auto-trading's default exits the new rules made -0.11R and -0.07R.
+
+- **Data:** *2 years* is every other month from December 2024 to November 2026 on Binance: BTC, ETH, SOL, XRP, BNB, and PAXG
+  and EURUSDT standing in for XAUUSD and EURUSD. *60 days* is Yahoo, 10 October - 24 December 2026: 28 currency pairs, gold,
+  oil and three US indices. Neither is Exness data.
+- **The trend filter helps:** without it (both directions) the new rules made -0.14R and -0.16R.
+- **Zone timeframe:** H4 zones alone made -0.14R and +0.01R, M15 zones alone -0.02R and +0.04R. A higher timeframe did not
+  do reliably better, and neither did a score of 80 or more (-0.12R and -0.05R).
+- **By market:** gold was positive in both sets (+0.15R on 238 trades, +0.11R on 53) but within the noise. Coins and currency
+  pairs lost.
+- **Verdict:** not profitable. The new rules trade about 5 to 8 times as often, so they pay more in costs. Leave it off for
+  auto-trading.
+
 ## Claude's strategy search (December 2026)
 
 **Question:** is there a strategy with settings that makes money on major and minor currency pairs, XAUUSD, USOIL and
