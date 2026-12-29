@@ -34,6 +34,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least (Settings: *Minimum score*, or the strategy's own under *Minimum score per strategy*) | 75 |
 | Not a BUY while H1 RSI is overbought (70+) or a SELL while it is oversold (30 or less; levels under Settings → Trade rules) (only when *Skip overbought buys and oversold sells* is on; RSI as of the scan that published the signal) | off |
+| Not covered by a learned adjustment you approved that skips it (see *Learning from results*) | none |
 | Signal age at most | 20 min |
 | Entry confirmation has printed (the setup is not "pending confirmation") | always |
 | Real market data (never simulated), not yet filled, has a stop-loss | always |
@@ -182,6 +183,31 @@ untick it. Trades already open keep the exits they started with. Ticking it does
 trading.
 
 The Backtests page has the same checkbox, for that run only.
+
+## Learning from results
+
+**Strategy lab → Learning** shows what each strategy earned in each market condition (trending, ranging, high volatility)
+and session, and suggests changes to auto-trading. **Nothing changes until you press Approve**, on demo and live alike.
+
+- **It learns from** your closed signals: the real result where auto-trading took the signal, else the tracked result less
+  typical costs. You can add one finished backtest. Recent trades count more (*How fast it adapts*). Signals that a change
+  skips are still published and tracked, so it can see a strategy recover. Exchange futures and signals that never got
+  their entry confirmation are left out.
+- **It suggests** skipping a strategy in one condition or session, trading it at half size there, or lifting a change once
+  that group has stopped losing. A group needs 20 trades on 10 different days. *Skip* needs a loss that chance would give
+  less than 5% of the time after allowing for how many groups were looked at; *half size* needs under 10% on its own.
+- **An approved change** applies from the next order. It can only skip a trade or halve it, also with Claude's settings on.
+  It never raises risk, never touches open trades, and stays until you remove it or approve lifting it. If half your risk
+  is under the broker's smallest lot, the order is refused.
+- A suggestion you dismiss, or a change you remove, comes back only when the group has 1.5 times as many trades.
+- New suggestions are sent to Telegram once (again after a week if still unanswered). Answers are in the audit log.
+- **Would adapting have helped?** replays the same trades week by week, learning only from trades that had already closed.
+  Look at it before approving: on some histories adapting makes no difference or costs money.
+
+Backtests do not apply the approved changes: they were learned partly from the same period, which would flatter the result.
+
+The code is in `backend/app/engine/adaptive.py`. API: `GET /api/adaptive`, `GET /api/adaptive/replay`,
+`PUT /api/adaptive/settings`, `POST /api/adaptive/rules/{id}`.
 
 ## Backtesting these settings
 

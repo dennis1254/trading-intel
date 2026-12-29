@@ -15,8 +15,9 @@ import asyncio
 import dataclasses
 import logging
 
-from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, LearnedRule, Notification, ScanRun, Signal
 from ..config import get_settings
+from ..engine import adaptive
 from ..engine import auto_backtest as auto_bt
 from ..engine import backtest as bt
 from ..engine import claude_picks
@@ -748,6 +749,95 @@ def explain_backtest_trade(run_id: int, symbol: str, time: str):
     if one is None:
         raise HTTPException(404, "No finished trade with this time in this backtest.")
     return insights.explain(one, peers=trades)
+
+
+# ------------------------------------------------------------------ learning and adapting
+def _rule_out(r: LearnedRule) -> dict:
+    out = {c: getattr(r, c) for c in ("id", "strategy", "trait", "value", "active", "proposed", "dismissed", "updated_at",
+                                      "decided_at", "stats")}
+    said = {"active": r.active, "proposed": r.proposed, "dismissed": r.dismissed}
+    return out | {"name": strat.strategy_label(r.strategy),
+                  "text": {k: adaptive.describe(r.strategy, r.trait, r.value, v) for k, v in said.items() if v}}
+
+
+def _markets_now(db) -> dict:
+    """How the markets in the latest scan are behaving: {"as_of", "conditions": {condition: [symbols]}}."""
+    run = _latest_run(db)
+    groups: dict[str, list[str]] = {c: [] for c in adaptive.CONDITIONS}
+    if run is not None:
+        for s in db.scalars(select(InstrumentSnapshot).where(InstrumentSnapshot.scan_id == run.id,
+                                                             InstrumentSnapshot.data_status == "ok")):
+            c = ((s.analysis or {}).get("row") or {}).get("condition")
+            if c in groups and not s.category.endswith("_futures"):
+                groups[c].append(s.symbol)
+    return {"as_of": run.finished_at if run else None, "conditions": groups}
+
+
+@app.get("/api/adaptive")
+def adaptive_status():
+    """What has been learned, what is suggested, what you approved, and how the markets are behaving now."""
+    cfg = adaptive.load_settings(rt.sf)
+    data = adaptive.collect(rt.sf, cfg)
+    groups = adaptive.learn(data["trades"], datetime.now(timezone.utc), cfg.half_life_days)
+    with rt.sf() as db:
+        rules = [_rule_out(r) for r in db.scalars(select(LearnedRule).order_by(LearnedRule.key))]
+        now = _markets_now(db)
+        runs = [{"id": r.id, "symbols": r.config.get("symbols") or [], "start": r.config.get("start"),
+                 "end": r.config.get("end"), "trades": ((r.summary or {}).get("published") or {}).get("trades")}
+                for r in db.scalars(select(BacktestRun).where(BacktestRun.status == "ok", BacktestRun.simulated.is_(False))
+                                    .order_by(BacktestRun.id.desc()).limit(50))]
+    return {"settings": cfg.model_dump(), "min_trades": adaptive.MIN_TRADES, "min_days": adaptive.MIN_DAYS,
+            "sources": {k: data[k] for k in ("live", "real", "backtest", "note")},
+            "suggested": [r for r in rules if r["proposed"]], "active": [r for r in rules if r["active"]],
+            "dismissed": [r for r in rules if r["dismissed"] and not r["proposed"]],
+            "groups": [dataclasses.asdict(g) | {"name": strat.strategy_label(g.strategy)} for g in groups],
+            "markets": now, "backtests": runs}
+
+
+@app.get("/api/adaptive/replay")
+def adaptive_replay():
+    """Whether learning would have helped on the same trades, each week using only what was known by then."""
+    cfg = adaptive.load_settings(rt.sf)
+    return adaptive.replay(adaptive.collect(rt.sf, cfg)["trades"], cfg.half_life_days)
+
+
+@app.put("/api/adaptive/settings", dependencies=[Depends(require_token)])
+def put_adaptive_settings(body: dict):
+    try:
+        cfg = adaptive.AdaptiveSettings.model_validate({**adaptive.load_settings(rt.sf).model_dump(), **body})
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    if cfg.backtest_run is not None and "backtest_run" in body:
+        with rt.sf() as db:
+            run = db.get(BacktestRun, cfg.backtest_run)
+            if run is None or run.status != "ok" or run.simulated:
+                raise HTTPException(422, "Choose a finished backtest on real prices.")
+    adaptive.save_settings(rt.sf, cfg)
+    adaptive.refresh(rt.sf)
+    return cfg.model_dump()
+
+
+@app.post("/api/adaptive/learn", dependencies=[Depends(require_token)])
+def adaptive_learn():
+    return {"new": len(adaptive.refresh(rt.sf))}
+
+
+class DecisionIn(BaseModel):
+    decision: str = Field(pattern="^(approve|dismiss|remove|reconsider)$")
+    action: str | None = Field(None, pattern="^(skip|half|lift)$")      # the suggestion as it was shown
+
+
+@app.post("/api/adaptive/rules/{rule_id}", dependencies=[Depends(require_token)])
+def adaptive_decide(rule_id: int, body: DecisionIn):
+    try:
+        done = adaptive.decide(rt.sf, rule_id, body.decision, body.action)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except adaptive.Outdated as exc:
+        raise HTTPException(409, str(exc))
+    rt.executor.audit("learning", f"you {done}")
+    adaptive.refresh(rt.sf)
+    return {"done": done}
 
 
 def _exec_symbol_options() -> dict[str, list[str]]:

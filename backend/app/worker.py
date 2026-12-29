@@ -58,6 +58,17 @@ async def main() -> None:
     # Auto-executed trades: fills, breakeven, change-of-direction exits, expiry (no-op when none).
     sched.add_job(manage_job, "interval", minutes=1, id="manage_trades", max_instances=1, coalesce=True)
 
+    async def learn_job():
+        try:
+            for n in await rt.learn():
+                log.info("learning: new suggestion: %s", n["text"])
+        except Exception:
+            log.exception("learning job failed")
+
+    # Learn from closed trades and update the suggestions; nothing is applied without approval.
+    sched.add_job(learn_job, CronTrigger(minute=(rt.settings.scan_minute + 20) % 60, timezone=rt.settings.timezone),
+                  id="learn", max_instances=1, coalesce=True, misfire_grace_time=600)
+
     async def news_job():
         try:
             n = await rt.news.refresh()
