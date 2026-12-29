@@ -756,9 +756,9 @@ def _double_bottom_top(df, sign: int, atr: float, p: dict, extreme_ref: float):
 
 def _session_sweep_wm(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Sweep of the previous session's low (high), an M15 close back above (below) it or inside its support
-    (resistance) range, and a W (M) formation on M5 or M15; one take-profit at 80% of the way to the next
+    (resistance) range, and a W (M) formation on M15; one take-profit at 80% of the way to the next
     H1-or-higher level."""
-    p = {"sweep_within_bars": 8, "zone_atr": 0.3, "pattern_tfs": ["M5", "M15"], "pattern_lookback": 120,
+    p = {"sweep_within_bars": 8, "zone_atr": 0.3, "pattern_tfs": ["M15"], "pattern_lookback": 120,
          "pattern_within_bars": 6, "equal_tol_atr": 0.5, "swing_k": 2, "entry": "close", "tp_fraction": 0.8,
          "min_rr": 1.5, "skip_near_levels": False, "trend_tf": "H4", **(params or {})}
     m15 = frames.get("M15")
@@ -1214,15 +1214,15 @@ def _apa(ctx: Context, direction: str, frames, params: dict | None = None) -> Se
 
 
 def _apa_ltf(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
-    """A.P.A on lower timeframes: the same three steps with the point of interest on H1 and the
-    entry on an M5 change of character. Faster setups, tighter stops, shorter expiry."""
-    p = {"poi_tf": "H1", "entry_tf": "M5", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
-         "tap_within_bars": 36, "choch_within_bars": 12, "require_sweep": False, "stop_at": "tap", **(params or {})}
-    return _apa_core(ctx, direction, frames, p, "A.P.A LTF (H1 POI, M5 entry)", 2)
+    """The quick A.P.A: an H1 point of interest and an M15 entry like A.P.A MTF, with a more recent tap and change of
+    character and a shorter expiry."""
+    p = {"poi_tf": "H1", "entry_tf": "M15", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
+         "tap_within_bars": 12, "choch_within_bars": 4, "require_sweep": False, "stop_at": "tap", **(params or {})}
+    return _apa_core(ctx, direction, frames, p, "A.P.A LTF (H1 POI, M15 entry)", 2)
 
 
 def _apa_mtf(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
-    """A.P.A with an H1 point of interest and an M15 entry: between the H4/M15 original and the H1/M5 LTF."""
+    """A.P.A with an H1 point of interest and an M15 entry."""
     p = {"poi_tf": "H1", "entry_tf": "M15", "zone": "any", "discount_only": True, "max_atr_distance": 1.0,
          "tap_within_bars": 16, "choch_within_bars": 8, "require_sweep": False, "stop_at": "tap", **(params or {})}
     return _apa_core(ctx, direction, frames, p, "A.P.A MTF (H1 POI, M15 entry)", 3)
@@ -1345,8 +1345,8 @@ BUILDERS["apa_mtf"] = _apa_mtf
 
 
 # ------------------------------------------------------- timeframe alignment
-MTF_PRESETS = {"intraday": ("H4", "H1", "M15"), "swing": ("W1", "D1", "H4"), "scalp": ("H1", "M15", "M5")}
-MTF_EXPIRY_H = {"M5": 1, "M15": 2, "H1": 4, "H4": 8}
+MTF_PRESETS = {"intraday": ("H4", "H1", "M15"), "swing": ("W1", "D1", "H4")}
+MTF_EXPIRY_H = {"M15": 2, "H1": 4, "H4": 8}
 _TF_RANK = {"M5": 0, "M15": 1, "M30": 2, "H1": 3, "H4": 4, "D1": 5, "W1": 6, "MN1": 7}
 _TF_MINUTES = {"M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440, "W1": 10080}
 

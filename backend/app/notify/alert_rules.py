@@ -22,6 +22,10 @@ SESSION_NAMES = ("Sydney", "Asian", "London", "New York")
 BEST = "best"     # the pair's own best sessions (Strategies → Best sessions)
 
 
+# Strategy names that changed: rules saved with the old name keep working.
+RENAMED = {"A.P.A LTF (H1 POI, M5 entry)": "A.P.A LTF (H1 POI, M15 entry)"}
+
+
 class AlertRule(BaseModel):
     name: str = Field("", max_length=60)
     symbols: list[str] = Field(default_factory=list)       # empty (and no categories) = any pair
@@ -41,6 +45,11 @@ class AlertRule(BaseModel):
         if bad:
             raise ValueError(f"unknown instruments: {', '.join(bad)}")
         return v
+
+    @field_validator("strategies")
+    @classmethod
+    def _renamed(cls, v):
+        return [RENAMED.get(x, x) for x in v]
 
     @field_validator("categories")
     @classmethod

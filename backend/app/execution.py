@@ -791,7 +791,7 @@ class Executor:
                 return await self._record_close(tid, s, now, reason=claude_picks.EXIT_REASON)
             self._checked[tid] = int(now.timestamp()) // 3600
         # 1) change of direction
-        tf_s = {"M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
+        tf_s = {"M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}[cfg.exit_tf]
         bucket = int(now.timestamp()) // tf_s     # check once per newly closed candle
         if cfg.exit_on_choch and not own and self.md is not None and s["opened_at"] and self._checked.get(tid) != bucket:
             self._checked[tid] = bucket

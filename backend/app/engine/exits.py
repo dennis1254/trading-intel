@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 MIN_GAP_R = 0.1
 
@@ -28,8 +28,14 @@ class ExitSettings(BaseModel):
     tp1_max_r: float = Field(2.0, ge=0, le=20)              # furthest TP1 for that part, in R; 0 = no limit
     breakeven_at_r: float = Field(1.0, ge=0, le=5)          # 0 = off
     exit_on_choch: bool = True
-    exit_tf: str = Field("M15", pattern="^(M5|M15|M30|H1|H4)$")
+    exit_tf: str = Field("M15", pattern="^(M15|M30|H1|H4)$")
     model_config = {"extra": "forbid"}
+
+    @field_validator("exit_tf", mode="before")
+    @classmethod
+    def _no_m5(cls, v):
+        """The M5 exit was removed: settings saved with it use M15."""
+        return "M15" if v == "M5" else v
 
     @model_validator(mode="after")
     def _rest_target(self):

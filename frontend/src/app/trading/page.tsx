@@ -19,7 +19,7 @@ const FIELDS: { k: string; label: string; help: string; step?: string; opts?: st
   { k: "daily_loss_pct", label: "Daily loss limit (%)", help: "No new orders once today's realised + open loss reaches this (max 100).", step: "0.1" },
   { k: "breakeven_at_r", label: "Breakeven at (R)", help: "Stop moves to entry + spread once price is this many R in profit. 0 = off. Strategies that follow their own exits use their own trigger.", step: "0.1" },
   { k: "breakeven_buffer_pips", label: "Breakeven buffer (pips)", help: "Extra pips beyond entry + spread.", step: "0.1" },
-  { k: "exit_tf", label: "Change of direction timeframe", help: "A CHOCH against the trade on a closed candle of this timeframe closes it.", opts: ["M5", "M15", "M30", "H1", "H4"] },
+  { k: "exit_tf", label: "Change of direction timeframe", help: "A CHOCH against the trade on a closed candle of this timeframe closes it.", opts: ["M15", "M30", "H1", "H4"] },
   { k: "max_signal_age_min", label: "Max signal age (min)", help: "Older signals are not executed.", step: "1" },
   { k: "max_entry_drift_r", label: "Max entry drift (R)", help: "Market orders are skipped if price has run this far past the entry.", step: "0.05" },
 ];
