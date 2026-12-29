@@ -35,6 +35,7 @@ from ..analysis.mtf import analyse_frames
 from ..data.base import TF_MINUTES, DataUnavailable, resample
 from ..db.models import Signal
 from ..instruments import Category, Instrument
+from . import claude_picks
 from . import exits as exits_mod
 from . import sessions
 from .monitor import MAX_OPEN
@@ -350,6 +351,8 @@ def scan_at(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig, acti
             t: pd.Timestamp, memo: dict | None = None) -> tuple[Context, dict[str, pd.DataFrame]] | None:
     """What the scanner would see at t: (context, frames), from candles closed by then. None = nothing to trade on
     (too little history, or a neutral bias no active strategy trades). memo: see analyse_frames."""
+    if claude_picks.nothing_today(active, inst, _closed_before(data["D1"], "D1", t, WINDOWS["D1"]), t):
+        return None
     frames = {tf: _closed_before(data[tf], tf, t, n) for tf, n in WINDOWS.items() if tf in data and tf != "H4"}
     if len(frames.get("H1", [])) < 200 or len(frames.get("M15", [])) < 100 or len(frames.get("D1", [])) < 60:
         return None
@@ -417,8 +420,9 @@ def run_symbol(inst: Instrument, data: dict[str, pd.DataFrame], cfg: BTConfig,
         tr = BTTrade(inst.symbol, t.isoformat(), s.direction, s.setup_type, s.entry_timeframe, s.session, s.score,
                      classify(s.score), s.score_breakdown, cond, s.entry, s.stop, s.targets, s.rr)
         tr.cost_r = round(_cost_r(inst, s.entry, s.stop, cfg), 3)
-        extra = {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r}
-        if exit_cfg is not None:
+        extra = {"tp_weights": s.tp_weights, "close_reason": s.close_reason, "be_r": s.be_r,
+                 **claude_picks.backtest_exits(s, data, t)}
+        if exit_cfg is not None and not s.fixed_exits:
             tr.targets, extra = auto_exits(s, exit_cfg, data, t)
             tr.rr = [rr(s.entry, s.stop, x) for x in tr.targets]
             tr.tp1_share = extra["tp_weights"][0] if extra["tp_weights"][1] else None

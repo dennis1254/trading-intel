@@ -103,10 +103,15 @@ class Setup:
     follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
     rsi_h1: float | None = None     # H1 RSI(14) on the last closed candle
     rsi_state: str | None = None    # overbought | oversold | neutral; None = unknown (auto-trading can filter on it)
+    exit_rule: str | None = None    # closes on a condition instead of a price (engine/claude_picks.py)
+    fixed_exits: bool = False       # only its own stop, target, exit rule and time stop close it: no take-profit moved in
+                                    # front of blocks, no end-of-day close, no change-of-direction exit
     strategy: str = ""              # which strategy made it: built-in key or "custom:<name>" (auto-trading filters on it)
 
     @property
     def dedupe_key(self) -> str:
+        if self.fixed_exits:        # held for days: one idea per instrument until it closes, wherever price is
+            return f"{self.symbol}:{self.direction}:{self.setup_type}"
         # Same instrument/direction/type with entry within ~half a stop distance = same idea.
         bucket = round(self.entry / max(abs(self.entry - self.stop) * 0.5, 1e-12))
         return f"{self.symbol}:{self.direction}:{self.setup_type}:{bucket}"
@@ -1898,9 +1903,12 @@ BUILDERS["mtf_pullback_breakdown"] = _mtf_pullback_breakdown
 from .mmxm import build as _mmxm_continuation  # noqa: E402  (its own module; it imports Setup lazily)
 
 BUILDERS["mmxm_continuation"] = _mmxm_continuation
+from . import claude_picks  # noqa: E402  (same reason)
+
+BUILDERS.update(claude_picks.BUILDERS)
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", *claude_picks.KEYS}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
@@ -1918,14 +1926,14 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
             s = BUILDERS[key](ctx, direction, frames, active.builtin_params.get(key))
             if s is not None:
                 s.strategy = key
-                s.follow_exits = key in active.follow_exits
+                s.follow_exits = s.fixed_exits or key in active.follow_exits
                 out.append(s)
     for cs in active.custom:
         for direction in strat_mod.directions(cs, ctx.mtf.bias):
             s = strat_mod.build(cs, ctx, direction, frames, active.best_for(ctx.inst))
             if s is not None:
                 s.strategy = strat_mod.CUSTOM_PREFIX + cs.name
-                s.follow_exits = cs.follow_exits
+                s.follow_exits = s.fixed_exits or cs.follow_exits
                 out.append(s)
     return out
 
@@ -1947,7 +1955,7 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.targets = [round(t - sign * s.tp_offset, 10) for t in s.targets]
         rules = ctx.rules
         block_too_close = False
-        if rules is not None and rules.block_tp:
+        if rules is not None and rules.block_tp and not s.fixed_exits:
             from .trade_rules import block_cap
             cap = block_cap(ctx.mtf.structures, direction, s.entry, s.stop, s.targets[0], rules)
             if cap is not None:
@@ -1975,7 +1983,7 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.rejected_reason = f"TP1 R:R {s.rr[0]} below minimum {min_rr}"
         if block_too_close:
             s.rejected_reason = "An H4/daily/weekly block sits right at the entry: no room for a take-profit before it."
-        if rules is not None:
+        if rules is not None and not s.fixed_exits:
             cb = rules.close_by(ctx.inst, ctx.now)
             if cb is not None and (s.close_by is None or cb < s.close_by):
                 s.close_by, s.close_reason = cb, None

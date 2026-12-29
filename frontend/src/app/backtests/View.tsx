@@ -8,6 +8,7 @@ import { Banner, Card, Pill, State, Table } from "@/components/ui";
 import { ProgressBar } from "@/components/RunProgress";
 import { confirmDialog } from "@/components/ConfirmDialog";
 import { EXIT_KEYS, TakeProfitFields, type Exits } from "@/components/TakeProfit";
+import { ClaudePresetInfo } from "@/components/ClaudePreset";
 import { AutoBacktestFields, type AutoOverrides } from "@/components/AutoBacktest";
 import { RunActions } from "@/components/RunActions";
 
@@ -24,7 +25,13 @@ export function BacktestsView() {
   const [full, setFull] = useState(false);
   const [pairs, setPairs] = useState<string[] | null>(null);
   const [overrides, setOverrides] = useState<AutoOverrides>({});
-  const eligible: string[] = exec.data?.eligible_pairs ?? [];
+  const [claude, setClaude] = useState(false);          // Claude's strategies and settings instead of the saved ones
+  const pickMode = (mode: "full" | "claude" | null) => { setFull(mode !== null); setClaude(mode === "claude"); setPairs(null); setOverrides({}); };
+  // What the form fills in from: the settings in force, or Claude's when that box is ticked.
+  const own = exec.data && (saved?.claude_preset ? { ...exec.data, ...exec.data.claude } : exec.data);
+  const source = claude && exec.data ? { ...exec.data, ...exec.data.claude } : own;
+  const stratName = (k: string) => exec.data?.strategy_options?.find((o: any) => o.key === k)?.name ?? k;
+  const eligible: string[] = source?.eligible_pairs ?? [];
   const autoPairs = pairs ? pairs.filter((x) => eligible.includes(x)) : eligible;
   const balance = exec.data?.account?.balance;
   const preset = useSearchParams().get("custom");
@@ -66,7 +73,7 @@ export function BacktestsView() {
     e.preventDefault();
     try {
       const period = { start: `${f.start}T00:00:00Z`, end: `${f.end}T00:00:00Z`, ...(f.capital ? { capital: Number(f.capital) } : {}) };
-      const r = await post("/api/backtests", full ? { ...period, symbols: pairs ? autoPairs : [], auto: overrides } : {
+      const r = await post("/api/backtests", full ? { ...period, symbols: pairs ? autoPairs : [], auto: claude ? { claude_preset: true, ...overrides } : overrides } : {
         symbols: f.symbols.split(/[ ,]+/).filter(Boolean), ...period,
         publish_min_score: Number(f.threshold), folds: Number(f.folds),
         ...(f.lots ? { lot_size: Number(f.lots) } : f.risk ? { risk_per_trade_pct: Number(f.risk) } : {}),
@@ -83,10 +90,13 @@ export function BacktestsView() {
     <div className="space-y-4">
       <Card title="New backtest">
         {!token && <Banner>Set your API token on the Settings page first; starting a run needs it.</Banner>}
-        <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={full} disabled={!saved} onChange={(e) => setFull(e.target.checked)} />
+        <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={full && !claude} disabled={!saved} onChange={(e) => pickMode(e.target.checked ? "full" : null)} />
           <span>Use my auto-trading settings <span className="text-zinc-500">(its pairs, strategies, scores, hours, limits, lot size and exits)</span></span></label>
+        <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={claude} disabled={!exec.data?.claude} onChange={(e) => pickMode(e.target.checked ? "claude" : null)} />
+          <span>Use Claude&apos;s strategy and settings <span className="text-zinc-500">(index dip and gold breakout, on 6 indices and gold)</span></span></label>
+        {claude && <div className="mb-3 rounded border border-zinc-800 p-3"><ClaudePresetInfo claude={exec.data.claude} settings={{ ...source.settings, ...overrides }} label={stratName} /></div>}
         <form onSubmit={start} className="flex flex-wrap items-end gap-2 text-sm">
-          {full && saved && <div className="w-full"><AutoBacktestFields exec={exec.data} picked={pairs} setPicked={setPairs} edits={overrides} setEdits={setOverrides} /></div>}
+          {full && saved && <div className="w-full"><AutoBacktestFields claude={claude} exec={source} picked={pairs} setPicked={setPairs} edits={overrides} setEdits={setOverrides} /></div>}
           {!full && <label>Instruments {inp("symbols", { className: "w-64", placeholder: "EURUSD, XAUUSD" })}</label>}
           <label>From {inp("start", { type: "date" })}</label>
           <label>To {inp("end", { type: "date" })}</label>

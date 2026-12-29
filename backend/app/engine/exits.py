@@ -82,4 +82,5 @@ def strategy_exits(payload: dict, entry: float, stop: float, tps: list[float]) -
     if isinstance(cb, str):
         cb = datetime.fromisoformat(cb)
     return {"tp": f"tp{last + 1}", "be_r": be, "close_by": _utc(cb),
-            "close_reason": payload.get("close_reason") or "strategy time stop"}
+            "close_reason": payload.get("close_reason") or "strategy time stop",
+            "exit_rule": payload.get("exit_rule"), "fixed_exits": bool(payload.get("fixed_exits"))}

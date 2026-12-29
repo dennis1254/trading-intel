@@ -133,7 +133,7 @@ def setup(**kw):
     d = dict(direction="BUY", order_type="market", entry=1.1, stop=1.09, targets=[1.12, 1.13, 1.14], tp_weights=None,
              be_r=None, tp_capped=None, follow_exits=False, close_by=None, close_reason=None, size_mult=1.0,
              loss_streak=None, expiry=(T + 4 * H).to_pydatetime())
-    return SimpleNamespace(**{**d, **kw})
+    return SimpleNamespace(**{"fixed_exits": False, **d, **kw})
 
 
 def outcome(s, bars, rules=None, flips=(), spread=0.0, **cfg):
