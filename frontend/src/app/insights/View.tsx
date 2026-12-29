@@ -8,7 +8,7 @@ import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
 import { TradeWhy, signed } from "@/components/TradeWhy";
 
 type S = { trades: number; win_rate: number; avg_r: number; total_r: number };
-type Idea = { key: string; title: string; action: string; link: string | null; kind: string; evidence: string; before: S; after: S; removed: S | null };
+type Idea = { key: string; title: string; action: string; link: string | null; kind: string; evidence: string; backtestable: boolean; before: S; after: S; removed: S | null };
 type Cause = { key: string; label: string; detail: string; trades: number; share: number; total_r: number };
 
 const tone = (x: number | null | undefined) => (x == null ? "" : x > 0 ? "text-emerald-400" : x < 0 ? "text-rose-400" : "");
@@ -35,7 +35,7 @@ function IdeaRow({ i, avoid }: { i: Idea; avoid?: boolean }) {
     <li className="space-y-2 border-b border-zinc-800/70 py-4 first:pt-0 last:border-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="font-semibold text-zinc-100">{i.title}</h3>
-        {!avoid && <Pill tone={i.evidence === "strong" ? "green" : "amber"}>{i.evidence === "strong" ? "Strong evidence" : "Early sign, backtest first"}</Pill>}
+        {!avoid && <Pill tone={i.evidence === "strong" ? "green" : "amber"}>{i.evidence === "strong" ? "Strong evidence" : i.backtestable ? "Early sign, backtest first" : "Early sign"}</Pill>}
       </div>
       <Change before={i.before} after={i.after} />
       {!avoid && i.removed && <p className="text-sm text-zinc-400">The {i.removed.trades} trades this skips won {pct(i.removed.win_rate, 0)} and averaged {signed(i.removed.avg_r)}R.</p>}

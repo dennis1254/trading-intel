@@ -262,3 +262,30 @@ def test_backtests_load_m30_only_when_trend_pullback_runs():
     copy = strat.CustomStrategy.model_validate(strat.duplicate_builtin("zone_pullback", "My pullback"))
     assert bt._needs_m30(strat.StrategySet(["zone_pullback"], [])) and bt._needs_m30(strat.StrategySet([], [copy]))
     assert not bt._needs_m30(strat.StrategySet(["sweep_mss"], []))
+
+
+# ------------------------------------------------------------ "only publish confirmed setups" trade rule
+def _two_setups(monkeypatch, rules, event_risk=None):
+    """An unconfirmed setup, and a confirmed one that scores less because its reward is smaller."""
+    c = ctx(1.1, {})
+    c.rules, c.event_risk = rules, event_risk
+    mk = lambda name, status, tps: setups.Setup("EURUSD", "BUY", name, "limit", status, 1.1, (1.1, 1.1), 1.098,  # noqa: E731
+                                                tps, ["x"] * 3, "M15", 1.1)
+    wait = mk("waiting", "pending_confirmation", [1.104, 1.108, 1.112])
+    ready = mk("ready", "actionable", [1.104, 1.1041, 1.1042])
+    ready.from_sweep, wait.from_sweep = False, True
+    monkeypatch.setattr(setups, "_candidates", lambda *a: [wait, ready])
+    return {s.setup_type: s for s in setups.generate(c, {})}
+
+
+def test_confirmed_only_rule_rejects_waiting_setups(monkeypatch):
+    from app.engine.trade_rules import TradeRules
+    assert TradeRules().confirmed_only is False
+    off = _two_setups(monkeypatch, TradeRules(block_tp=False, eod_close=False))
+    assert off["waiting"].rejected_reason is None and off["ready"].rejected_reason is None
+    on = _two_setups(monkeypatch, TradeRules(block_tp=False, eod_close=False, confirmed_only=True))
+    assert "confirmed setups only" in on["waiting"].rejected_reason and on["ready"].rejected_reason is None
+    assert list(on) == ["ready", "waiting"]                 # the scanner takes the first: never hidden by a waiting one
+    news = _two_setups(monkeypatch, TradeRules(block_tp=False, eod_close=False, confirmed_only=True),
+                       [{"currency": "USD", "title": "CPI", "time_wat": "14:30"}])
+    assert all(s.rejected_reason for s in news.values())    # high-impact news puts a confirmed setup back to waiting

@@ -115,6 +115,9 @@ refused rather than rounded up.
 
 ### Confirmation first
 
+To stop the "needs confirmation" signals and alerts altogether, turn on **Only publish confirmed setups** under
+Settings → Trade rules (off by default). Auto-trading skips them either way.
+
 Some setups mark a zone or level before price has reacted there (Trend pullback, Breakout and
 retest, the A.P.A strategies before their CHOCH, and any setup with high-impact news due within two
 hours). Those are published as "needs confirmation" alerts only; auto-trading never places an order

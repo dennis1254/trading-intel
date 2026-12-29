@@ -18,7 +18,7 @@ function toggle(list: string[], v: string, on: boolean) {
   return on ? Array.from(new Set([...list, v])) : list.filter((x) => x !== v);
 }
 
-/** Take-profit before H4/D1/W1 blocks, closing currency trades before the day ends, and overbought/oversold levels. */
+/** Take-profit before H4/D1/W1 blocks, closing currency trades before the day ends, overbought/oversold levels, and confirmed setups only. */
 export function TradeRules() {
   const { data, reload } = useApi<any>("/api/trade-rules");
   const token = useToken();
@@ -66,6 +66,13 @@ export function TradeRules() {
           <div>Overbought at {num("rsi_overbought")} or more <span className="text-xs text-zinc-500">(55 to 95)</span></div>
           <div>Oversold at {num("rsi_oversold")} or less <span className="text-xs text-zinc-500">(5 to 45)</span></div>
           <div>Take {num("stretched_penalty")} points off the score <span className="text-xs text-zinc-500">(0 to 20)</span></div>
+        </div>
+        <div className="space-y-2 rounded border border-zinc-800 p-3">
+          <label className="flex items-center gap-2 font-medium">
+            <input type="checkbox" checked={!!d.confirmed_only} onChange={(e) => setD({ ...d, confirmed_only: e.target.checked })} />
+            Only publish confirmed setups
+          </label>
+          <p className="text-xs text-zinc-400">Setups still waiting for their entry confirmation, or held back by high-impact news in the next 2 hours, are not published, alerted or counted in your signal results. If one is confirmed by a later hourly scan, it is published then. Auto-trading and backtests already skip unconfirmed setups, so their trades hardly change.</p>
         </div>
       </div>
       <div className="mt-3 flex items-center gap-3">

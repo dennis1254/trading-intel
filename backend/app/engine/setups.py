@@ -2078,6 +2078,9 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
             s.warnings.append("High-impact news inside the next 2 hours: wait until after the release.")
             if s.status == "actionable":
                 s.status = "pending_confirmation"
+        if rules is not None and rules.confirmed_only and s.status != "actionable" and s.rejected_reason is None:
+            s.rejected_reason = ("Still waiting for its entry confirmation or for high-impact news to pass: your trade "
+                                 "rules publish confirmed setups only.")
         if ctx.session_score < 0.5 and not ctx.inst.trades_24_7:
             s.warnings.append("Current session is not this instrument's most liquid window.")
 
