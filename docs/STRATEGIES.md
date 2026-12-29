@@ -265,6 +265,24 @@ is an adaptation and has to earn its place in your own backtests.
 
 Every number above can be changed in the strategy's Settings.
 
+### MACD trend crossover
+
+Built-in, off by default. An H1 MACD crossover taken only while the market is trending. It picks its own
+direction, so it does not need the overall bias. Described for a buy; a sell is the exact mirror.
+
+- **Trending market:** H1 ADX(14) is 25 or more and H1 ATR is no more than 1.8x its usual level. This is the same
+  "trending" the Learning page and backtest reports use (`market_condition`). Ranging and highly volatile
+  markets are not traded.
+- **Direction:** H4 EMA20 above EMA50 and the H4 close above EMA50.
+- **Entry:** the latest closed H1 candle is the one where the MACD line (12, 26, 9) crosses above its signal line,
+  with the MACD line above zero. At market, or a limit back at that close. Expires after 2 hours.
+- **Stop:** beyond the lowest low since MACD went below its signal line, plus a buffer, at least 1x H1 ATR away.
+  Skipped when that is more than 3x H1 ATR.
+- **Targets:** next real levels with the normal minimum R:R.
+
+Every number above can be changed in the strategy's Settings. Its backtest (docs/BACKTEST_RESULTS.md) did not show an
+edge, and the trending filter did not improve it.
+
 ### Session sweep + W/M reversal
 
 Built-in, off by default. Your rules, with these readings of the parts that need a definition:

@@ -699,6 +699,70 @@ def _trend_momentum(ctx: Context, direction: str, frames, params: dict | None = 
 BUILDERS["trend_momentum"] = _trend_momentum
 
 
+def _macd_trend(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
+    """H1 MACD crossover in the trend direction, in trending markets only. The market must be trending as the rest of
+    the app defines it (market_condition: H1 ADX, not highly volatile) and a higher timeframe must agree."""
+    from ..analysis.indicators import ema, macd
+    p = {"fast": 12, "slow": 26, "signal": 9, "zero_line": True, "cross_within_bars": 1, "adx_min": 25.0,
+         "skip_high_volatility": True, "trend_tf": "H4", "min_stop_atr": 1.0, "max_stop_atr": 3.0, **(params or {})}
+    h1, ind = frames.get("H1"), ctx.mtf.indicators.get("H1", {})
+    adx_h1, a = ind.get("adx"), ind.get("atr")
+    if h1 is None or len(h1) < p["slow"] + p["signal"] + 20 or adx_h1 is None or not a:
+        return None
+    if adx_h1 < p["adx_min"] or (p["skip_high_volatility"] and market_condition({"H1": ind}) == "high volatility"):
+        return None
+    sign = 1 if direction == "BUY" else -1
+    d = "bullish" if sign > 0 else "bearish"
+    trend_line = None
+    if p["trend_tf"] != "off":
+        tdf = frames.get(p["trend_tf"])
+        if tdf is None or len(tdf) < 60:
+            return None
+        e20, e50 = float(ema(tdf["close"], 20).iloc[-1]), float(ema(tdf["close"], 50).iloc[-1])
+        if (e20 - e50) * sign <= 0 or (float(tdf["close"].iloc[-1]) - e50) * sign <= 0:
+            return None
+        trend_line = f"{p['trend_tf']} trend {d}: EMA20 {e20:.5g} {'>' if sign > 0 else '<'} EMA50 {e50:.5g}, close beyond EMA50"
+    m = macd(h1["close"], p["fast"], p["slow"], p["signal"])
+    side = (m["hist"] * sign).to_numpy()           # above 0 = the MACD line is on the trade's side of its signal line
+    n = len(side)
+    i = n - 1
+    while i >= n - p["cross_within_bars"] and side[i] > 0 and side[i - 1] > 0:
+        i -= 1
+    if i < n - p["cross_within_bars"] or not (side[i] > 0 and side[i - 1] <= 0):
+        return None                                # no crossover on the last candles, or it has already crossed back
+    line = float(m["macd"].iloc[i])
+    if p["zero_line"] and line * sign <= 0:
+        return None
+    start = i - 1                                  # the pullback: the candles while MACD was on the wrong side
+    while start > 0 and side[start - 1] <= 0:
+        start -= 1
+    seg = h1.iloc[start:]
+    extreme = float(seg["low"].min() if sign > 0 else seg["high"].max())
+    close_px = float(h1["close"].iloc[i])
+    at_market = (ctx.price - close_px) * sign <= 0
+    entry = ctx.price if at_market else close_px
+    stop = extreme - sign * _buffer(ctx, "H1")
+    if (entry - stop) * sign < p["min_stop_atr"] * a:        # keep the stop outside normal H1 noise
+        stop = entry - sign * p["min_stop_atr"] * a
+    if (entry - stop) * sign > p["max_stop_atr"] * a:
+        return None
+    return Setup(
+        ctx.inst.symbol, direction, "MACD trend crossover", "market" if at_market else "limit", "actionable",
+        entry, (min(entry, close_px), max(entry, close_px)), stop, [], [], "H1", ctx.price,
+        technical=[f"Trending market: H1 ADX {adx_h1:.0f} (at least {p['adx_min']:g})",
+                   *([trend_line] if trend_line else []),
+                   f"H1 MACD ({p['fast']}, {p['slow']}, {p['signal']}) crossed {'above' if sign > 0 else 'below'} its signal "
+                   f"line {'above' if line > 0 else 'below'} zero; the candle closed at {close_px:.5g} "
+                   f"({h1.index[i].isoformat()[:16]} UTC open)"],
+        confirmation="Confirmed: the MACD crossover printed on a closed H1 candle.",
+        invalidation=f"Price {'below' if sign > 0 else 'above'} {stop:.5g} (beyond the pullback's extreme).",
+        expiry=ctx.now + timedelta(hours=2),
+    )
+
+
+BUILDERS["macd_trend"] = _macd_trend
+
+
 def previous_session(now: datetime) -> tuple[str, datetime, datetime] | None:
     """The most recently finished trading session (Sydney, Asian, London or New York) before now."""
     from .sessions import SESSIONS, _window
@@ -1969,7 +2033,7 @@ from .mmxm import build as _mmxm_continuation  # noqa: E402  (its own module; it
 BUILDERS["mmxm_continuation"] = _mmxm_continuation
 # Built-ins that choose their own direction instead of following the overall bias.
 SELF_DIRECTED = {"h4_trend_choch", "h4_choch_quick_tp", "trend_momentum", "session_sweep_wm", "news_shock_retest",
-                 "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation"}
+                 "mtf_alignment", "mtf_pullback_breakdown", "mmxm_continuation", "macd_trend"}
 
 
 def _candidates(ctx: Context, frames, strategies) -> list[Setup]:

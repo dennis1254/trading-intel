@@ -170,3 +170,34 @@ Other versions, every candidate scoring ≥ 55:
 - **Verdict:** not proven. About break-even overall and negative out-of-sample and at the publish threshold.
   Leave it off for live alerts and auto-trading. Forex, metals and indices, which the video uses, still need
   a run with an OANDA or Twelve Data key.
+
+## Run: MACD trend crossover, 29 Dec 2026
+
+The app's own backtest code, hourly evaluation on closed candles, default costs and trade rules, only this strategy
+switched on. The settings were fixed before the run and were not tuned on its result. Every confirmed setup is
+counted, whatever its score. No historical calendar or news.
+
+- **2 years** (1 Dec 2024 - 1 Dec 2026): Binance spot BTC, ETH, SOL, XRP, BNB, plus PAXG standing in for XAUUSD and
+  EURUSDT standing in for EURUSD.
+- **7 weeks** (5 Nov - 24 Dec 2026): Yahoo Finance 15-minute prices for 28 currency pairs, gold, oil and three US
+  index futures.
+
+"Filter off" removes the ADX and volatility rules and keeps everything else.
+
+| Set | Trades filled | Win rate | Expectancy | Profit factor | Total | Max drawdown |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 years, trending only (default) | 270 | 35.9% | −0.09R | 0.87 | −23.7R | 37.2R |
+| 2 years, filter off | 625 | 37.0% | −0.04R | 0.94 | −23.2R | 58.8R |
+| 7 weeks, trending only (default) | 89 | 53.9% | +0.02R | 1.06 | +1.8R | 12.6R |
+| 7 weeks, filter off | 232 | 48.3% | −0.02R | 0.94 | −4.8R | 13.3R |
+
+- At the publish thresholds (crypto 80, others 75), trending only: 101 trades at −0.09R over 2 years, 55 at +0.05R
+  over 7 weeks.
+- The filter cut the trades by more than half but did not make each trade reliably better: slightly worse over
+  2 years, slightly better over 7 weeks. The standard error is about 0.09R for each trending-only average, so none
+  of these differences is clear of luck.
+- Walk-forward out-of-sample was negative in both sets: −0.05R (78 trades) and −0.07R (47 trades).
+- By market over 2 years: BNB +0.23R (28 trades) and gold +0.04R (42) were positive; BTC, ETH, SOL, XRP and
+  EURUSD lost.
+- Higher scores did not do better: 80-89 made −0.11R over 2 years, 65-74 made +0.06R.
+- **Verdict:** no edge shown. Leave it off for auto-trading.
