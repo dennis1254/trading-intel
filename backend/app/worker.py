@@ -58,6 +58,15 @@ async def main() -> None:
     # Auto-executed trades: fills, breakeven, change-of-direction exits, expiry (no-op when none).
     sched.add_job(manage_job, "interval", minutes=1, id="manage_trades", max_instances=1, coalesce=True)
 
+    async def manual_job():
+        try:
+            await rt.manual_trades()
+        except Exception:
+            log.exception("manual trades job failed")
+
+    # Trades you open by hand in MT5: read, analysed and commented on, never touched.
+    sched.add_job(manual_job, "interval", minutes=1, id="manual_trades", max_instances=1, coalesce=True)
+
     async def learn_job():
         try:
             for n in await rt.learn():

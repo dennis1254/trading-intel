@@ -34,7 +34,7 @@ Only signals published by the **hourly scan** (manual scans never trade) that pa
 | Not inside a no-trade time (weekly) or no-trade date | none |
 | Score at least (Settings: *Minimum score*, or the strategy's own under *Minimum score per strategy*) | 75 |
 | Not a BUY while H1 RSI is overbought (70+) or a SELL while it is oversold (30 or less; levels under Settings → Trade rules) (only when *Skip overbought buys and oversold sells* is on; RSI as of the scan that published the signal) | off |
-| Not covered by a learned adjustment you approved that skips it (see *Learning from results*) | none |
+| Not covered by a learned adjustment you approved that skips it (see *Learning from results* and *Learning from your own trades*) | none |
 | Signal age at most | 20 min |
 | Entry confirmation has printed (the setup is not "pending confirmation") | always |
 | Real market data (never simulated), not yet filled, has a stop-loss | always |
@@ -197,6 +197,36 @@ Backtests do not apply the approved changes: they were learned partly from the s
 
 The code is in `backend/app/engine/adaptive.py`. API: `GET /api/adaptive`, `GET /api/adaptive/replay`,
 `PUT /api/adaptive/settings`, `POST /api/adaptive/rules/{id}`.
+
+## Learning from your own trades
+
+**Trading → My trades** reads the trades you open by hand in MT5 (and those in your journal), analyses them, and compares
+them with auto-trading. It never changes, closes or copies them. **Nothing it finds changes auto-trading until you approve.**
+
+- **It picks up** positions of the pairs the platform follows that you opened yourself: not the platform's own, not another
+  expert's, and only on the account MT5 is logged in to. The worker checks every minute. The bridge must be on this version
+  (`GET /trade/manual`): update it and **restart** it. About 6 past trades are analysed per minute.
+- **For each trade** it works out the session, market condition, trend, your usual risk, and what the platform's own
+  strategies saw at that moment. Open trades get remarks (no stop, against the trend, a habit that costs you money), sent to
+  Telegram once each. 1R is the distance to your first stop. A trade with no stop is measured against 1.5x the H1 ATR and
+  marked *estimated*.
+- **You and auto-trading** counts both from the day both were trading, in R after costs. It names a winner only with 20
+  trades each on 10 days and a gap luck would give less than 5% of the time. It also replays your entries with
+  auto-trading's exits, to tell your entries from your exits.
+- **Changes to auto-trading** are suggested where you lose *and* the platform's own signals lose in the same condition,
+  trend, session or weekday. Your results only choose what to look at. The platform's signals have to show the loss on
+  their own. An approved change applies to every strategy, and only skips trades or halves them. Where both win but your
+  settings keep auto-trading out, it says so and leaves the setting to you.
+- **A strategy from your trades**, *My manual edge*, is made only when your trades show an edge: 30 analysed trades on 10
+  days with an average that luck rarely gives, both as you closed them and when held to a fixed stop and target. It uses the
+  conditions your winning entries share, and only the pairs you traded and did not lose on. It is saved **switched off**.
+  Approving it needs a finished backtest of its current rules, and lets auto-trading take its signals within your limits.
+
+An edge in few trades can still be luck, and the strategy copies the pattern in your entries, not your judgment. Part of
+the backtest covers the period the rules came from, which flatters it.
+
+The code is in `backend/app/engine/manual.py` and `manual_strategy.py`. API: `GET /api/manual`, `PUT /api/manual/settings`,
+`POST /api/manual/strategy/backtest`, `POST /api/manual/strategy/approve`.
 
 ## Backtesting these settings
 

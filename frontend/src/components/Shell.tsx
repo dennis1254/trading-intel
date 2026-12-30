@@ -37,6 +37,7 @@ const ICONS = {
   system: "M4 6h16v10H4zM8 20h8M12 16v4",
   trading: "M3 3v18h18M7 14l4-4 3 3 5-6",
   robot: "M12 3v3M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm3 5h.01M15 13h.01M9 17h6",
+  person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-8 9a8 8 0 0 1 16 0",
   chevron: "m6 9 6 6 6-6",
   collapse: "m11 17-5-5 5-5m7 10-5-5 5-5",
   menu: "M4 6h16M4 12h16M4 18h16",
@@ -56,6 +57,7 @@ const GROUPS: { id: string; label: string; icon: IconKey; items: Item[] }[] = [
   ] },
   { id: "trading", label: "Trading", icon: "trading", items: [
     { href: "/trading", label: "Auto-trading", icon: "robot" },
+    { href: "/manual", label: "My trades", icon: "person" },
   ] },
   { id: "lab", label: "Strategy lab", icon: "lab", items: [
     { href: "/strategies", label: "Strategies", icon: "strategies" },

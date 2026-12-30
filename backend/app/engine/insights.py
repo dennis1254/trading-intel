@@ -64,6 +64,7 @@ LOSS_CAUSES = {
     "costs": ("Broke even, then costs made it a loss",
               "The price move itself ended level or slightly ahead. Spread, slippage and commission were the loss."),
     "stop": ("Hit the stop-loss", "No price path is recorded for this trade, so how close it came to working is unknown."),
+    "by_hand": ("You closed it at a loss", "You got out before the stop. Compare it with what holding to the plan would have made."),
     "other": ("Closed at a loss", "It was closed before the full stop distance, by hand or by another rule."),
 }
 WIN_CAUSES = {
@@ -72,6 +73,8 @@ WIN_CAUSES = {
                 "The first target did its job. The remainder did not reach the last one."),
     "time_exit": ("Closed on time while in profit", "It was ahead when it had to be closed, without reaching the last target."),
     "direction_exit": ("Closed in profit on a change of direction", "Auto-trading protected the gain when structure turned."),
+    "by_hand": ("You closed it in profit", "You took the gain before the target. Compare it with what holding to the plan would have made."),
+    "moved_stop": ("Closed in profit by a stop you had moved", "The moved stop protected the gain."),
     "target": ("Closed in profit", "It reached its take-profit or was closed while ahead."),
 }
 FLAT = ("Closed at break-even", "It neither made nor lost money.")
@@ -157,6 +160,15 @@ def cause(t: dict) -> str:
     why = t["reason"].lower()
     if t["r"] == 0:
         return "flat"
+    if t["source"] == "manual":
+        how = t["how"]
+        if t["r"] > 0:
+            return "target" if how == "target" else "moved_stop" if how == "stop" else "by_hand"
+        if how == "hand":
+            return "by_hand"
+        if t["mfe"] is None:
+            return "stop"
+        return "never_worked" if t["mfe"] < EARLY_R else "gave_back" if t["mfe"] >= GAVE_BACK_R else "faded"
     direction_exit = "choch" in why
     if t["r"] > 0:
         if direction_exit:
@@ -411,10 +423,11 @@ def _exits(trades: list[dict]) -> list[dict]:
     return out
 
 
-def _analyse(trades: list[dict]) -> tuple[np.ndarray, list[dict], list[dict]]:
-    """(results in time order, filter ideas, exit ideas), each idea with its p and q."""
+def _analyse(trades: list[dict], find=None) -> tuple[np.ndarray, list[dict], list[dict]]:
+    """(results in time order, filter ideas, exit ideas), each idea with its p and q. `find`: (filters, exits), the
+    functions that list the ideas; engine/manual.py has its own for trades you took by hand."""
     r = np.array([t["r"] for t in trades], dtype=float)
-    filters, exits = _filters(trades), _exits(trades)
+    filters, exits = (f(trades) for f in find or (_filters, _exits))
     for f in filters:
         f["p"] = _p_less(r[f["mask"]], r)
     exits = [e for e in exits if np.abs(e["alt"] - r).max() > 1e-6]
@@ -432,14 +445,14 @@ def _idea(i: dict, before: dict, after: dict, **extra) -> dict:
             "backtestable": i["key"] != "component:entry_confirmation", **extra}
 
 
-def suggest(trades: list[dict]) -> dict:
+def suggest(trades: list[dict], find=None) -> dict:
     trades = sorted(trades, key=lambda t: t["opened"])
     n = len(trades)
     out: dict = {"suggestions": [], "avoid": [], "combined": None, "walk_forward": None, "checked": 0,
                  "needed": max(MIN_TRADES - n, 0)}
     if n < MIN_TRADES:
         return out
-    r, filters, exits = _analyse(trades)
+    r, filters, exits = _analyse(trades, find)
     before = _stats(r)
     out["checked"] = len(filters) + len(exits)
     kept = _pick_filters(r, filters)
@@ -466,15 +479,15 @@ def suggest(trades: list[dict]) -> dict:
         if (~gone).sum() >= MIN_GROUP:
             out["combined"] = {"ideas": len(kept), "before": before, "after": _stats(r[~gone])}
     if kept and n >= MIN_WALK_FORWARD:
-        out["walk_forward"] = _walk_forward(trades)
+        out["walk_forward"] = _walk_forward(trades, find)
     return out
 
 
-def _walk_forward(trades: list[dict]) -> dict:
+def _walk_forward(trades: list[dict], find=None) -> dict:
     """Choose filters on the first 60% of trades only, then apply them to the later 40%, which played no part."""
     cut = int(len(trades) * 0.6)
     early, late = trades[:cut], trades[cut:]
-    r, filters, _ = _analyse(early)
+    r, filters, _ = _analyse(early, find)
     chosen = _pick_filters(r, filters)
     before = _stats([t["r"] for t in late])
     left = [t["r"] for t in late if not any(f["drop"](t) for f in chosen)]
@@ -492,7 +505,7 @@ def _cause_rows(trades: list[dict], table: dict) -> list[dict]:
     return rows
 
 
-def report(trades: list[dict], limit: int = 200) -> dict:
+def report(trades: list[dict], limit: int = 200, find=None) -> dict:
     trades = sorted(trades, key=lambda t: t["opened"], reverse=True)
     records = _records(trades)
     lost, won = [t for t in trades if t["r"] < 0], [t for t in trades if t["r"] > 0]
@@ -506,5 +519,5 @@ def report(trades: list[dict], limit: int = 200) -> dict:
                               "break_even_win_rate": needed},
             "losses": _cause_rows(lost, LOSS_CAUSES), "wins": _cause_rows(won, WIN_CAUSES),
             "gave_back": {"trades": len(back), "r": round(-sum(t["r"] for t in back), 2)} if back else None,
-            **suggest(trades), "total": len(trades),
+            **suggest(trades, find), "total": len(trades),
             "trades": [explain(t, records=records) for t in trades[:limit]]}

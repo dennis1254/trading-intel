@@ -8,6 +8,9 @@ Suggest   A group that loses more than chance explains gets a suggestion: skip i
 Adjust    Only what you approve is applied (app/execution.py, just before an order is sized), to live and demo accounts
           alike. An adjustment can only skip a trade or halve it. Nothing here can raise risk or loosen a limit.
 
+Rules for every strategy (strategy "*") come from engine/manual.py: conditions in which both your own trades and the
+platform's lose. They use the same suggestions, approvals and limits.
+
 `replay` answers whether this would have helped: it goes through past trades week by week, learning only from trades that
 had already closed, and compares the result with taking every trade.
 
@@ -32,6 +35,7 @@ from .strategies import strategy_key, strategy_label
 
 KEY = "settings.adaptive"
 SKIP, HALF, LIFT = "skip", "half", "lift"
+EVERY = "*"              # a rule for every strategy
 STRENGTH = {None: 0, HALF: 1, SKIP: 2}
 SIZE = {None: 1.0, HALF: 0.5, SKIP: 0.0}
 CONDITIONS = ("trending", "ranging", "high volatility")
@@ -74,7 +78,12 @@ def _row(t: dict, strategy: str | None, r: float) -> dict | None:
     if strategy is None or t["closed"] is None:
         return None
     return {"strategy": strategy, "condition": t["condition"], "session": t["session"], "opened": t["opened"],
-            "closed": t["closed"], "r": r, "symbol": t["symbol"], "direction": t["direction"], "source": t["source"]}
+            "closed": t["closed"], "r": r, "symbol": t["symbol"], "direction": t["direction"], "source": t["source"],
+            "weekday": weekday(t["opened"]), "stretched": "yes" if insights._stretched(t) else None}
+
+
+def weekday(at: datetime) -> str:
+    return at.astimezone(insights.WAT).strftime("%A")
 
 
 def from_backtest(trades: list[dict]) -> list[dict]:
@@ -142,6 +151,7 @@ class Group:
     p_loss: float                   # chance of an average this low if the group broke even
     p_gain: float
     learned: str | None = None      # None | half | skip
+    manual: dict | None = None      # your own trades in the same group (rules from engine/manual.py)
 
     @property
     def key(self) -> str:
@@ -154,8 +164,9 @@ def rule_key(strategy: str, trait: str, value: str) -> str:
 
 def where(trait: str, value: str) -> str:
     return {"condition": f"in {value} markets" if value != "high volatility" else "when volatility is high",
-            "session": "outside the main sessions" if value == "Off-session" else f"during {value}"
-            }.get(trait, "in every market")
+            "session": "outside the main sessions" if value == "Off-session" else f"during {value}",
+            "symbol": f"on {value}", "weekday": f"on {value}s",
+            "stretched": "when buying overbought or selling oversold"}.get(trait, "in every market")
 
 
 def _measure(r: np.ndarray, w: np.ndarray, day: np.ndarray) -> tuple[float, float, int]:
@@ -238,10 +249,10 @@ def learn(trades: list[dict], now: datetime, half_life_days: float, in_force: di
 
 
 def strongest(rules: list[tuple[str, str, str, str]], strategy: str | None, condition: str | None,
-              session: str | None) -> tuple[str, str, str] | None:
+              session: str | None, **more: str | None) -> tuple[str, str, str] | None:
     """The strongest change that covers a trade, as (action, trait, value). rules: (strategy, trait, value, action)."""
-    have = {"all": "", "condition": condition, "session": session}
-    hits = [(a, t, v) for s, t, v, a in rules if s == strategy and have[t] == v]
+    have = {"all": "", "condition": condition, "session": session, **more}
+    hits = [(a, t, v) for s, t, v, a in rules if s in (strategy, EVERY) and have.get(t) == v]
     return max(hits, key=lambda h: STRENGTH[h[0]], default=None)
 
 
@@ -309,10 +320,22 @@ def refresh(sf, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     cfg = load_settings(sf)
     data = collect(sf, cfg)
+    groups = learn(data["trades"], now, cfg.half_life_days, in_force(sf, every=False))
+    return record(sf, groups, now, every=False)
+
+
+def in_force(sf, every: bool) -> dict[str, str]:
+    """Approved changes by key: those for every strategy, or those for single strategies."""
+    with sf() as db:
+        return {r.key: r.active for r in db.scalars(select(LearnedRule).where(LearnedRule.active.is_not(None)))
+                if (r.strategy == EVERY) == every}
+
+
+def record(sf, groups: list[Group], now: datetime, every: bool) -> list[dict]:
+    """Save what `groups` call for as suggestions; returns those not announced lately. `every`: see in_force."""
     news = []
     with sf() as db:
-        rows = {r.key: r for r in db.scalars(select(LearnedRule))}
-        groups = learn(data["trades"], now, cfg.half_life_days, {k: r.active for k, r in rows.items() if r.active})
+        rows = {r.key: r for r in db.scalars(select(LearnedRule)) if (r.strategy == EVERY) == every}
         seen = set()
         for g in groups:
             seen.add(g.key)
@@ -341,7 +364,7 @@ def refresh(sf, now: datetime | None = None) -> list[dict]:
 
 
 def describe(strategy: str, trait: str, value: str, action: str) -> str:
-    name, place = strategy_label(strategy), where(trait, value)
+    name, place = "every strategy" if strategy == EVERY else strategy_label(strategy), where(trait, value)
     return {SKIP: f"Skip {name} {place}", HALF: f"Trade {name} at half size {place}",
             LIFT: f"Trade {name} normally again {place}"}[action]
 
@@ -384,13 +407,17 @@ def decide(sf, rule_id: int, decision: str, action: str | None = None, now: date
     return {"approve": "approved", "dismiss": "dismissed", "remove": "removed", "reconsider": "reopened"}[decision] + f": {text}"
 
 
-def check(sf, strategy: str | None, condition: str | None, session: str | None) -> tuple[str, str] | None:
+def check(sf, strategy: str | None, condition: str | None, session: str | None,
+          **more: str | None) -> tuple[str, str] | None:
     """(skip or half, why) from the changes you approved, for a trade about to be placed; None = trade as usual."""
     with sf() as db:
         rules = [(r.strategy, r.trait, r.value, r.active)
                  for r in db.scalars(select(LearnedRule).where(LearnedRule.active.is_not(None)))]
-    hit = strongest(rules, strategy, condition, session)
-    return (hit[0], describe(strategy, hit[1], hit[2], hit[0])) if hit else None
+    hit = strongest(rules, strategy, condition, session, **more)
+    if not hit:
+        return None
+    whose = strategy if any(r == (strategy, hit[1], hit[2], hit[0]) for r in rules) else EVERY
+    return hit[0], describe(whose, hit[1], hit[2], hit[0])
 
 
 def rename_strategy(sf, old: str, new: str) -> None:

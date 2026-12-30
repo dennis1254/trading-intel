@@ -50,8 +50,14 @@ class FakeTradeMT5:
     def orders_get(self, ticket=None):
         return [o for o in self.orders if ticket is None or o.ticket == ticket]
 
-    def history_deals_get(self, position=None):
+    def history_deals_get(self, *window, position=None):
+        if window:
+            lo, hi = (w.timestamp() for w in window)
+            return [d for d in self.deals if lo <= d.time <= hi]
         return [d for d in self.deals if d.position_id == position]
+
+    def history_orders_get(self, *window):
+        return list(getattr(self, "old_orders", []))
 
     def order_send(self, req):
         self.sent.append(req)
@@ -266,3 +272,33 @@ def test_max_risk_money_limits_the_lots():
     sent = len(fake.sent)
     small = place(6, risk_money=40, max_risk_money=2)                                            # 0.01 lots lose $2.20
     assert small.status_code == 409 and "minimum lot" in small.json()["detail"] and len(fake.sent) == sent
+
+
+def test_manual_trades_are_listed_and_the_platforms_and_other_experts_are_not():
+    fake, now = FakeTradeMT5(), int(time.time())
+
+    def deal(pos, entry, price, ago, vol=0.1, profit=0.0, magic=0, reason=0, type_=0, order=0):
+        return SimpleNamespace(position_id=pos, entry=entry, price=price, volume=vol, profit=profit, swap=0.0, commission=-0.5,
+                               fee=0.0, time=now - ago, comment="", magic=magic, reason=reason, type=type_, symbol="EURUSDm",
+                               order=order or pos)
+    day = 86400
+    fake.old_orders = [SimpleNamespace(ticket=11, sl=1.0950, tp=1.11), SimpleNamespace(ticket=12, sl=0.0, tp=0.0)]
+    fake.deals = [
+        SimpleNamespace(position_id=0, entry=0, type=2, time=now, profit=1000.0),                   # a deposit
+        deal(11, 0, 1.1000, 5000), deal(11, 1, 1.1040, 3000, 0.05, 20, type_=1), deal(11, 1, 1.0950, 1000, 0.05, -25, type_=1, reason=4),
+        deal(12, 0, 1.1000, 40 * day, reason=1, type_=1), deal(12, 1, 1.0990, 100, profit=10),      # a sell opened before the window
+        deal(13, 0, 1.1, 500, magic=MAGIC), deal(13, 1, 1.1, 400, magic=0),                         # ours, closed by hand
+        deal(14, 0, 1.1, 500, reason=3), deal(14, 1, 1.1, 400, reason=3),                           # another expert without a number
+        deal(15, 0, 1.1, 500), deal(15, 1, 1.1, 400, 0.05)]                                         # half of it is still open
+    pos = dict(symbol="EURUSDm", type=0, volume=0.05, price_open=1.1, sl=1.099, tp=0.0, price_current=1.101, profit=5.0,
+               swap=-0.1, comment="", time=now - 500)
+    fake.positions = [SimpleNamespace(ticket=15, magic=0, reason=0, **pos), SimpleNamespace(ticket=16, magic=MAGIC, reason=3, **pos)]
+    c = make(fake)                                                                                  # reading needs no trading switch
+    got = c.get("/trade/manual", params={"days": 3, "symbols": "EURUSD,XAUUSD"}).json()
+    assert [p["ticket"] for p in got["open"]] == [15] and got["open"][0]["profit"] == 4.9 and got["open"][0]["sl"] == 1.099
+    a, b = sorted(got["closed"], key=lambda x: x["ticket"])
+    assert (a["symbol"], a["side"], a["volume"], a["order_sl"], a["exit"]) == ("EURUSD", "BUY", 0.1, 1.095, "stop")
+    assert abs(a["exit_price"] - 1.0995) < 1e-9 and a["profit"] == -6.5
+    assert abs(a["risk_per_price"] - 10_000) < 100                                                  # 0.1 lots: 1 per pip
+    assert (b["ticket"], b["side"], b["order_sl"], b["exit"], b["profit"]) == (12, "SELL", None, "hand", 9.0)
+    assert fake.sent == []

@@ -30,6 +30,7 @@ pytest -q
 | Thresholds | Crypto publishes at 80, other assets at 75 |
 | MT5 provider | Bridge responses mapped to quotes/candles, 404 symbol becomes DataUnavailable |
 | MT5 bridge (`mt5bridge/tests`, fake terminal) | Exness Standard/Cent/raw symbol matching, auth, completed candles only, server-time detection and UTC conversion (incl. UTC+2/+3 DST scheme), history range |
+| Trades opened by hand (`test_manual.py`) | What is picked up and left out, R with and without a stop, the comparison, suggestions needing both sides to lose, when a strategy is made and for which pairs, no approval without a backtest |
 
 The dashboard has no unit tests; `npm run build` and `npm run lint` pass, and every page was
 loaded in Chromium against the live API with no console errors.
