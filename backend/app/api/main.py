@@ -15,13 +15,14 @@ import asyncio
 import dataclasses
 import logging
 
-from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, LearnedRule, Notification, ScanRun, Signal
+from ..db.models import BacktestRun, BestSessionOverride, BuiltinSettings, CacheEntry, CustomStrategyRow, ExecutedTrade, StrategyToggle, InstrumentSnapshot, LearnedRule, ManualTrade, Notification, ScanRun, Signal
 from ..config import get_settings
 from ..engine import adaptive
 from ..engine import auto_backtest as auto_bt
 from ..engine import backtest as bt
 from ..engine.exits import ExitSettings
 from ..engine import insights
+from ..engine import manual, manual_strategy
 from ..engine import risk as risk_mod
 from ..engine import sessions
 from ..engine import strategies as strat
@@ -748,7 +749,7 @@ def _rule_out(r: LearnedRule) -> dict:
     out = {c: getattr(r, c) for c in ("id", "strategy", "trait", "value", "active", "proposed", "dismissed", "updated_at",
                                       "decided_at", "stats")}
     said = {"active": r.active, "proposed": r.proposed, "dismissed": r.dismissed}
-    return out | {"name": strat.strategy_label(r.strategy),
+    return out | {"name": "Every strategy" if r.strategy == adaptive.EVERY else strat.strategy_label(r.strategy),
                   "text": {k: adaptive.describe(r.strategy, r.trait, r.value, v) for k, v in said.items() if v}}
 
 
@@ -829,7 +830,73 @@ def adaptive_decide(rule_id: int, body: DecisionIn):
         raise HTTPException(409, str(exc))
     rt.executor.audit("learning", f"you {done}")
     adaptive.refresh(rt.sf)
+    manual.refresh(rt.sf)
     return {"done": done}
+
+
+# ------------------------------------------------------------------ trades opened by hand
+@app.get("/api/manual")
+def manual_trades(days: int = Query(0, ge=0, le=3650), account: str | None = Query(None, pattern="^(demo|live|journal)$"),
+                  limit: int = Query(200, ge=1, le=1000)):
+    """Your own trades: open ones with remarks, results explained, what to change, and how they compare with auto-trading."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+    recent = lambda xs: [x for x in xs if cutoff is None or x["opened"] >= cutoff]    # noqa: E731
+    mine = recent(manual.closed_rows(manual.rows(rt.sf, account)))
+    auto = recent(manual.auto_rows(rt.sf, account)) if account != "journal" else []
+    signals = adaptive.collect(rt.sf, adaptive.load_settings(rt.sf))["trades"]
+    with rt.sf() as db:
+        q = select(ManualTrade.account, ManualTrade.closed_at, ManualTrade.entry_info, ManualTrade.symbol, ManualTrade.tries)
+        have = db.execute(q).all()
+        rules = [_rule_out(r) for r in db.scalars(select(LearnedRule).where(LearnedRule.strategy == adaptive.EVERY))]
+    waiting = sum(1 for _, _, info, sym, tries in have if not info and sym in INSTRUMENTS and tries < manual.MAX_TRIES)
+    return {"settings": manual.load_settings(rt.sf).model_dump(), "sync": manual.sync_state(rt.sf), "waiting": waiting,
+            "accounts": sorted({a for a, *_ in have}), "open": manual.open_out(rt.sf, account), "min_trades": insights.MIN_TRADES,
+            "report": manual.report(mine, limit), "compare": manual.compare(mine, auto), "agreement": manual.agreement(mine),
+            "exits": manual.exit_check(mine), "strategy": manual_strategy.status(rt.sf),
+            "suggested": [r for r in rules if r["proposed"]], "active": [r for r in rules if r["active"]],
+            "allow": manual.blocked_edges(manual.closed_rows(manual.rows(rt.sf)), signals, rt.executor.settings())}
+
+
+@app.put("/api/manual/settings", dependencies=[Depends(require_token)])
+def put_manual_settings(body: dict):
+    try:
+        s = manual.ManualSettings.model_validate({**manual.load_settings(rt.sf).model_dump(), **body})
+    except ValidationError as exc:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+    manual.save_settings(rt.sf, s)
+    return s.model_dump()
+
+
+@app.post("/api/manual/strategy/backtest", dependencies=[Depends(require_token)])
+async def backtest_manual_strategy():
+    """Backtest the strategy made from your trades, as it is now, on its pairs over the last six months."""
+    st = manual_strategy.status(rt.sf)
+    if st["id"] is None:
+        raise HTTPException(404, "There is no strategy made from your trades yet.")
+    if st["backtest"] and st["backtest"]["status"] == "running":
+        raise HTTPException(409, "Its backtest is already running.")
+    with rt.sf() as db:
+        definition = dict(db.get(CustomStrategyRow, st["id"]).definition)
+    symbols = definition.get("symbols") or []
+    if not symbols:
+        raise HTTPException(422, "The strategy has no pairs. Choose them on the Strategies page.")
+    now = datetime.now(timezone.utc)
+    s = rt.settings
+    floor = s.publish_min_score_crypto if all(get_inst(x).is_crypto for x in symbols) else s.publish_min_score
+    run = await start_backtest(BacktestRequest(symbols=symbols, start=now - timedelta(days=180), end=now, builtins=[],
+                                               custom_ids=[st["id"]], publish_min_score=floor))
+    manual_strategy.save(rt.sf, manual_strategy.load(rt.sf) | {"run": {"id": run["id"], "definition": definition}})
+    return run
+
+
+@app.post("/api/manual/strategy/approve", dependencies=[Depends(require_token)])
+def approve_manual_strategy():
+    try:
+        return {"done": manual_strategy.approve(rt.sf, rt.executor)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 
 def _exec_symbol_options() -> dict[str, list[str]]:

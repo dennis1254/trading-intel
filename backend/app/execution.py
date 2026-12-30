@@ -310,6 +310,9 @@ class BridgeTrader:
 
     async def account(self) -> dict: return await self._call("GET", "/account")
     async def positions(self) -> dict: return await self._call("GET", "/positions")
+    async def manual(self, days: int, symbols: list[str]) -> dict:
+        """Trades opened by hand in MT5 (read only)."""
+        return await self._call("GET", f"/manual?days={days}&symbols={','.join(symbols)}")
     async def closed(self, ticket: int) -> dict: return await self._call("GET", f"/closed/{ticket}")
     async def order(self, body: dict) -> dict: return await self._call("POST", "/order", body)
     async def modify(self, ticket: int, sl: float) -> dict: return await self._call("POST", f"/positions/{ticket}/modify", {"sl": sl})
@@ -458,7 +461,9 @@ class Executor:
             if stretched_against(data["direction"], data["rsi_state"]):
                 return skip(f"{sym} is {data['rsi_state']} (H1 RSI {data['rsi_h1']:.0f}): auto-trading skips "
                             f"{data['direction']} signals here", symbol=sym)
-        learned = adaptive.check(self.sf, data["strategy"], data["condition"], data["session"])
+        learned = adaptive.check(self.sf, data["strategy"], data["condition"], data["session"], symbol=sym,
+                                 weekday=adaptive.weekday(_utc(data["created_at"])),
+                                 stretched="yes" if stretched_against(data["direction"], data["rsi_state"]) else None)
         if learned and learned[0] == adaptive.SKIP:
             return skip(f"learned adjustment you approved: {learned[1]}", symbol=sym)
         age = now - _utc(data["created_at"])

@@ -8,15 +8,17 @@ Safeguards enforced here, independent of the backend:
   * The loss at the stop-loss may not exceed MT5_MAX_RISK_PCT of the balance (default 20%).
   * With max_risk_money on the request, the lots are cut so that the loss at the stop-loss stays within that
     amount, even if a market order fills at the worst slippage it allows.
-  * Only positions and orders carrying this bridge's magic number are listed, changed or closed,
-    so trades you place by hand in MT5 are never touched.
+  * Only positions and orders carrying this bridge's magic number are changed or closed, so trades you
+    place by hand in MT5 are never touched. /trade/manual lists those, read only.
   * A client_id (kept in the order comment) makes a repeated request return the existing order
     instead of opening a second one.
 """
 from __future__ import annotations
 
 import math
-from fastapi import APIRouter, HTTPException
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 MAGIC = 20261212
@@ -139,6 +141,79 @@ class Trader:
         net = sum(d.profit + getattr(d, "swap", 0.0) + getattr(d, "commission", 0.0) + getattr(d, "fee", 0.0) for d in deals)
         return {"ticket": ticket, "closed": True, "exit_price": last.price, "profit": round(net, 2),
                 "closed_at": self.b.to_utc(float(last.time), mode).isoformat(), "comment": last.comment}
+
+    def _by_hand(self, magic: int, reason: int | None) -> bool:
+        """Opened by you: no magic number, and placed from the desktop, mobile or web terminal, not by an expert."""
+        mine = {self._c("DEAL_REASON_CLIENT", 0), self._c("DEAL_REASON_MOBILE", 1), self._c("DEAL_REASON_WEB", 2)}
+        return not magic and (reason is None or reason in mine)
+
+    def _risk_per_price(self, name: str, buy: bool, volume: float, entry: float) -> float | None:
+        """Account money lost per 1.0 the price moves against this position."""
+        dist = entry * 0.001
+        self.mt5.symbol_select(name, True)
+        otype = self._c("ORDER_TYPE_BUY", 0) if buy else self._c("ORDER_TYPE_SELL", 1)
+        loss = self.mt5.order_calc_profit(otype, name, volume, entry, entry - dist if buy else entry + dist)
+        return abs(loss) / dist if loss and dist else None
+
+    def manual(self, days: int, symbols: list[str]) -> dict:
+        """Trades you opened by hand on this account: the open ones, and those closed in the last `days` days. Reads only.
+        `symbols`: the platform's names, so that broker names can be translated back."""
+        with self.b.lock:
+            self.b.ensure()
+            acc = self._guard(writing=False)
+            mode = self.b.clock_mode()
+            for s in symbols:
+                self.b.resolve(s)
+            now = datetime.now(timezone.utc)
+            window = self.b.to_server(now - timedelta(days=days), mode), self.b.to_server(now + timedelta(days=1), mode)
+            placed = {o.ticket: o for o in self.mt5.history_orders_get(*window) or []}
+            by_pos: dict[int, list] = {}
+            for d in self.mt5.history_deals_get(*window) or []:
+                if d.position_id and d.type in (0, 1):          # buys and sells; not deposits or corrections
+                    by_pos.setdefault(d.position_id, []).append(d)
+            live = {p.ticket: p for p in self.mt5.positions_get() or []}
+            out, d_in = {"open": [], "closed": []}, self._c("DEAL_ENTRY_IN", 0)
+
+            def row(ticket, name, buy, volume, entry, opened, order) -> dict:
+                return {"ticket": ticket, "symbol": self._canonical(name), "broker_symbol": name,
+                        "side": "BUY" if buy else "SELL", "volume": round(volume, 8), "entry": entry,
+                        "opened": self.b.to_utc(float(opened), mode).isoformat(),
+                        # The stop and target the opening order carried; ones added later are only on the position.
+                        "order_sl": (getattr(order, "sl", 0) or None) if order else None,
+                        "order_tp": (getattr(order, "tp", 0) or None) if order else None,
+                        "risk_per_price": self._risk_per_price(name, buy, volume, entry)}
+
+            for p in live.values():
+                if not self._by_hand(p.magic, getattr(p, "reason", None)):
+                    continue
+                order = placed.get(getattr(p, "identifier", p.ticket)) or placed.get(p.ticket)
+                out["open"].append(row(p.ticket, p.symbol, p.type == self._c("POSITION_TYPE_BUY", 0), p.volume,
+                                       p.price_open, p.time, order)
+                                   | {"sl": p.sl or None, "tp": p.tp or None, "price": p.price_current,
+                                      "profit": round(p.profit + getattr(p, "swap", 0.0), 2)})
+            for ticket, deals in by_pos.items():
+                if ticket in live:
+                    continue
+                if not any(d.entry == d_in for d in deals):     # opened before the window
+                    deals = list(self.mt5.history_deals_get(position=ticket) or [])
+                ins = [d for d in deals if d.entry == d_in]
+                outs = [d for d in deals if d.entry != d_in]
+                if not ins or not outs or not self._by_hand(ins[0].magic, getattr(ins[0], "reason", None)):
+                    continue
+                vol, gone = sum(d.volume for d in ins), sum(d.volume for d in outs)
+                if gone < vol - 1e-8:
+                    continue
+                last = outs[-1]
+                why = {self._c("DEAL_REASON_SL", 4): "stop", self._c("DEAL_REASON_TP", 5): "target",
+                       self._c("DEAL_REASON_SO", 6): "stop_out"}.get(getattr(last, "reason", None), "hand")
+                net = sum(d.profit + getattr(d, "swap", 0.0) + getattr(d, "commission", 0.0) + getattr(d, "fee", 0.0)
+                          for d in deals)
+                out["closed"].append(
+                    row(ticket, ins[0].symbol, ins[0].type == 0, vol, sum(d.price * d.volume for d in ins) / vol,
+                        ins[0].time, placed.get(ins[0].order))
+                    | {"exit_price": sum(d.price * d.volume for d in outs) / gone, "profit": round(net, 2),
+                       "closed": self.b.to_utc(float(last.time), mode).isoformat(), "exit": why})
+        return {"login": acc.login, "demo": self._is_demo(acc), "currency": acc.currency, "balance": acc.balance, **out}
 
     # ---------------------------------------------------------------- writes
     def _filling(self, info, pending: bool):
@@ -350,6 +425,10 @@ def router(trader: Trader) -> APIRouter:
     @r.get("/closed/{ticket}")
     def closed(ticket: int):
         return trader.closed(ticket)
+
+    @r.get("/manual")
+    def manual(days: int = Query(3, ge=1, le=3650), symbols: str = ""):
+        return trader.manual(days, [s for s in symbols.upper().split(",") if s])
 
     @r.post("/order")
     def order(body: OrderIn):

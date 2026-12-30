@@ -110,8 +110,13 @@ Headlines from official and media feeds.
 | analysis | json | impact, horizon, confirmed, official, currency_bias, instrument_bias, explanation |
 | analysed_by | text | `rules` or the Claude model name |
 
+## manual_trades
+One row per trade you opened by hand, read from MT5 or from your journal. `entry_info` holds what the market looked like at
+the entry, and `outcome` how far price went and what auto-trading's exits would have made. Never used to place an order.
+
 ## learned_rules
-One row per strategy and kind of market that has had a suggestion on the Learning page.
+One row per strategy and kind of market that has had a suggestion on the Learning page. Strategy `*` means every strategy:
+those come from your own trades (My trades page).
 
 | Column | Type | Notes |
 |---|---|---|

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
                         UniqueConstraint, create_engine)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
@@ -155,6 +155,39 @@ class ExecutedTrade(Base):
     exit_price: Mapped[float | None] = mapped_column(Float)
     pnl: Mapped[float | None] = mapped_column(Float)
     notes: Mapped[str | None] = mapped_column(Text)
+
+
+class ManualTrade(Base):
+    """A trade you opened by hand: read from MT5, or entered in the executed-trade journal (engine/manual.py)."""
+    __tablename__ = "manual_trades"
+    __table_args__ = (UniqueConstraint("login", "ticket", name="uq_manual_trade"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    login: Mapped[int] = mapped_column(BigInteger, default=0)            # MT5 login; 0 = from the journal
+    ticket: Mapped[int] = mapped_column(BigInteger)                      # MT5 position, or the journal entry's id
+    account: Mapped[str] = mapped_column(String(8))                      # demo | live | journal
+    currency: Mapped[str | None] = mapped_column(String(8))
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id", ondelete="SET NULL"))
+    symbol: Mapped[str] = mapped_column(String(32))
+    direction: Mapped[str] = mapped_column(String(4))
+    volume: Mapped[float] = mapped_column(Float)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    entry: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float | None] = mapped_column(Float)                    # the first stop; risk (1R) is measured to it
+    stop_source: Mapped[str | None] = mapped_column(String(8))           # order | later | assumed (none was set)
+    tp: Mapped[float | None] = mapped_column(Float)
+    current_stop: Mapped[float | None] = mapped_column(Float)
+    price: Mapped[float | None] = mapped_column(Float)                   # last price seen while open
+    risk_per_price: Mapped[float | None] = mapped_column(Float)          # account money per 1.0 of price
+    balance: Mapped[float | None] = mapped_column(Float)                 # when it was first seen open
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    exit_kind: Mapped[str | None] = mapped_column(String(8))             # stop | target | hand | stop_out
+    profit: Mapped[float | None] = mapped_column(Float)                  # after costs; running while open
+    entry_info: Mapped[dict | None] = mapped_column(JSON)                # the market at entry
+    outcome: Mapped[dict | None] = mapped_column(JSON)                   # price path, and the same entry with auto exits
+    advice: Mapped[list] = mapped_column(JSON, default=list)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BacktestRun(Base):

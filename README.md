@@ -34,6 +34,7 @@ a separate, explicit approval mechanism.
 | Next.js dashboard: overview, scanner, instrument, signals, news, performance (theoretical vs executed), backtests, settings | Done, checked in a browser against the live API |
 | Trade insights: why each trade won or lost, and changes that would have improved the results, with their effect on win rate and average R | Done, tested on a 6-month crypto backtest |
 | Learning: what each strategy earns in each market condition, suggested changes to auto-trading that wait for your approval, and a replay of whether adapting would have helped | Done, see docs/AUTO_TRADING.md |
+| My trades: reads and analyses the trades you open by hand in MT5, compares them with auto-trading, suggests changes, and makes a strategy from them if they show an edge. Everything waits for your approval | Done, tested with sample trades on real crypto prices. Not yet run against a real MT5 account. See docs/AUTO_TRADING.md |
 | Executed-trade journal (manual entry, kept apart from theoretical results) | Done |
 | Email and push notifications, settings editing in the UI, Alembic migrations, Redis | Not started. Redis is not used yet |
 

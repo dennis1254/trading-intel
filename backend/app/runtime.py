@@ -12,9 +12,10 @@ from .data.news import NewsService
 from .data import sentiment
 from .data.service import MarketData
 from .db.models import make_session_factory
-from .engine import adaptive, sessions
+from .engine import adaptive, manual, sessions
 from .execution import BridgeTrader, Executor
 from .engine.ai import AIAnalyst
+from .engine.exits import ExitSettings
 from .engine.monitor import run_monitor
 from .engine.scanner import Scanner
 from .instruments import INSTRUMENTS
@@ -62,19 +63,30 @@ class Runtime:
 
     async def learn(self) -> list[dict]:
         """Hourly job: learn from the trades closed so far, and tell you about new suggestions. Changes nothing itself."""
-        found = await asyncio.to_thread(adaptive.refresh, self.sf)
+        found = await asyncio.to_thread(adaptive.refresh, self.sf) + await asyncio.to_thread(manual.refresh, self.sf)
         for n in found:
             self.executor.audit("learning", f"new suggestion, waiting for your approval: {n['text']}")
         if found and self.notifier.telegram_enabled:
             lines = [f"• {html.escape(n['text'])} ({n['stats']['trades']} trades, {n['stats']['avg_r']:+.2f}R on average)" for n in found[:8]]
             more = [f"and {len(found) - 8} more"] if len(found) > 8 else []
             text = "\n".join(["💡 New suggestions from your results. Nothing changes until you approve:", *lines, *more,
-                              f"{self.settings.public_base_url}/learning"])
+                              f"{self.settings.public_base_url}/" + ("manual" if all(n["action"] == "strategy" for n in found) else "learning")])
             try:
                 await self.notifier.send_telegram(text)
             except Exception:
                 log.exception("telegram notify failed")
         return found
+
+    async def manual_trades(self) -> dict | None:
+        """Every minute: read the trades you opened by hand, analyse new ones, and refresh the remarks on open ones."""
+        if not manual.load_settings(self.sf).enabled:
+            return None
+        state = await manual.sync(self.sf, self.trader)
+        cfg = self.executor.settings()
+        exits = ExitSettings.model_validate({k: getattr(cfg, k) for k in ExitSettings.model_fields})
+        await manual.analyse_new(self.sf, self.md, exits)
+        await manual.review_open(self.sf, self.executor, self.calendar, self.notifier, self.settings.public_base_url)
+        return state
 
     async def get_sentiment(self, max_age_s: int = 3600) -> dict:
         now = datetime.now(timezone.utc)

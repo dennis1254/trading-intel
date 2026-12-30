@@ -7,7 +7,7 @@ import { Banner, Card, Pill, State, Stat, Table } from "@/components/ui";
 import { signed } from "@/components/TradeWhy";
 
 type Action = "skip" | "half" | "lift";
-type Group = { strategy: string; name: string; trait: string; value: string; trades: number; days: number; win_rate: number; avg_r: number; p_loss: number; p_gain: number };
+type Group = { strategy: string; name: string; trait: string; value: string; trades: number; days: number; win_rate: number; avg_r: number; p_loss: number; p_gain: number; manual?: { trades: number; avg_r: number } | null };
 type Rule = { id: number; active: Action | null; proposed: Action | null; dismissed: Action | null; decided_at: string | null; stats: Group; text: Record<string, string> };
 
 const CONDITIONS = ["trending", "ranging", "high volatility"];
@@ -24,7 +24,7 @@ const EFFECT: Record<Action, string> = {
 function Record({ s }: { s: Group }) {
   return (
     <p className="text-sm text-zinc-400">
-      {s.trades} trades on {s.days} days: {pct(s.win_rate, 0)} won, <span className={tone(s.avg_r)}>{signed(s.avg_r)}R</span> on average after costs, recent trades counting more.
+      {s.manual && <>Your own {s.manual.trades} trades there averaged <span className={tone(s.manual.avg_r)}>{signed(s.manual.avg_r)}R</span>. The platform&apos;s: </>}{s.trades} trades on {s.days} days: {pct(s.win_rate, 0)} won, <span className={tone(s.avg_r)}>{signed(s.avg_r)}R</span> on average after costs, recent trades counting more.
     </p>
   );
 }
