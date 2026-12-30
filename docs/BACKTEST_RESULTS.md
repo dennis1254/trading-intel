@@ -1,5 +1,46 @@
 # Backtest results and score calibration
 
+## Day-trading stops and take-profits (December 2026)
+
+**Question:** stops and targets were too large for day trading. How large were they, and what does the day-trading setting
+(widest stop 1.5x H1 ATR, TP2 at most 3R; see docs/STRATEGIES.md) change?
+
+Every built-in, every confirmed setup that passed the gates, any score, one open trade per market and strategy, costs
+included, auto-trading's default exits (TP2, break-even at 1R, exit on an M15 change of character).
+
+| Data | Setting | Trades | Typical stop (H1 ATR) | Widest 10% of stops | Typical target (daily ranges) | Furthest 10% of targets | Win rate | Net per trade | Before costs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7 weeks | Off | 5,255 | 1.33 | 2.37+ | 0.72 | 1.49+ | 31% | -0.11R | +0.02R |
+| 7 weeks | On | 5,480 | 1.18 | 1.50 | 0.54 | 0.97+ | 31% | -0.10R | +0.04R |
+| Crypto and gold | Off | 4,553 | 1.12 | 2.37+ | 0.67 | 1.51+ | 25% | -0.10R | +0.02R |
+| Crypto and gold | On | 5,223 | 0.94 | 1.50 | 0.45 | 0.88+ | 25% | -0.14R | 0.00R |
+
+One standard error is about 0.02R. A "daily range" is one D1 ATR: a target further than that is rarely reached the same day.
+
+By strategy (7 weeks; crypto and gold in brackets):
+
+| Strategy | Typical stop, off | on | Typical target, off | on | Net per trade, off | on |
+|---|---:|---:|---:|---:|---:|---:|
+| Trend pullback | 1.38 (1.24) | 0.90 (0.73) | 0.70 (0.67) | 0.47 (0.37) | -0.07R (-0.06R) | -0.07R (-0.13R) |
+| Breakout and retest | 2.58 (2.27) | 1.50 (1.50) | 1.18 (1.30) | 0.69 (0.68) | -0.06R (+0.06R) | -0.10R (-0.08R) |
+| Trend momentum | 2.34 (2.51) | 1.50 (1.50) | 1.14 (1.06) | 0.78 (0.66) | -0.03R (0.00R) | -0.02R (-0.11R) |
+| MACD trend crossover | 2.25 (2.26) | 1.50 (1.50) | 1.21 (1.17) | 0.82 (0.79) | -0.06R (-0.25R) | -0.14R (-0.30R) |
+| Liquidity sweep + shift | 1.52 (1.40) | 1.44 (1.33) | 0.79 (0.69) | 0.67 (0.57) | -0.27R (-0.23R) | -0.22R (-0.20R) |
+| H4 trend + M15 CHOCH | 1.54 (1.32) | 1.50 (1.34) | 0.82 (0.72) | 0.69 (0.60) | -0.16R (-0.11R) | -0.14R (-0.13R) |
+| Timeframe alignment | 1.04 (0.80) | 1.03 (0.80) | 0.76 (0.65) | 0.51 (0.40) | -0.14R (-0.17R) | -0.13R (-0.14R) |
+| MTF pullback & breakdown | 0.99 (0.74) | 0.98 (0.74) | 0.71 (0.64) | 0.49 (0.42) | -0.10R (-0.09R) | -0.07R (-0.15R) |
+| A.P.A | 1.47 (1.38) | 1.45 (1.38) | 0.69 (0.55) | 0.62 (0.51) | +0.03R (-0.14R) | +0.02R (-0.17R) |
+
+- The two smaller A.P.A versions, quick TP, session sweep and MMXM already had small stops or too few trades to judge.
+- News Shock Retest with the setting on: -0.16R both ways, and -0.13R off, -0.15R on. It keeps it off by default. These runs had
+  no DXY / US10Y / VIX feed, so its reaction filter was idle.
+- Widest stops of 1x and 2x H1 ATR gave the same overall result within 0.02R. 1.5x was chosen for its size, not its profit.
+- **Data:** *7 weeks* is Yahoo, 6 November - 24 December 2026: 28 currency pairs, gold, silver, oil and three US indices, every
+  hour. *Crypto and gold* is Binance, every other month from December 2024 to October 2026, every third hour: BTC, ETH, SOL, XRP,
+  BNB, with PAXG and EURUSDT standing in for XAUUSD and EURUSD. Neither is Exness data.
+- **Verdict:** stops and targets now fit a day, but the setting does not make a strategy profitable: no clear change on forex,
+  slightly worse on crypto. Costs take a larger share of a smaller stop (about 0.01 to 0.02R more per trade).
+
 ## Does learning from results help? (December 2026)
 
 **Answer:** not shown. The Learning page's replay (`engine/adaptive.py`) went through one year of trades week by week, as if

@@ -80,7 +80,8 @@ def test_pullback_needs_a_closed_bullish_candle_at_the_zone():
     assert s.status == "pending_confirmation" and s.order_type == "limit" and s.entry == 1.1000
     s = pullback(1.1008, [HAMMER])
     assert (s.direction, s.setup_type, s.status, s.order_type) == ("BUY", "Trend pullback to demand", "actionable", "market")
-    assert "M15 bullish rejection candle" in s.technical[1] and s.stop < 1.0990
+    assert "M15 bullish rejection candle" in s.technical[1] and 1.0990 < s.stop < 1.0994      # just beyond the candle
+    assert pullback(1.1008, [HAMMER], params={"day_trading": False}).stop < 1.0990              # beyond the zone
     assert "engulfing" in pullback(1.1009, [RED, ENGULF]).technical[1]
     # The same shape away from the zone, or a candle that closes through it, confirms nothing.
     high = tuple(x + 0.0010 for x in HAMMER)
@@ -91,7 +92,7 @@ def test_pullback_needs_a_closed_bullish_candle_at_the_zone():
 def test_pullback_to_supply_is_the_mirror_image():
     s = pullback(1.0992, [HAMMER], sign=-1)
     assert (s.direction, s.setup_type, s.status) == ("SELL", "Trend pullback to supply", "actionable")
-    assert "M15 bearish rejection candle" in s.technical[1] and s.stop > 1.1010
+    assert "M15 bearish rejection candle" in s.technical[1] and 1.1006 < s.stop < 1.1010
     assert setups.candle_pattern(frame([HAMMER]), 39, -1, 0.0015) is None      # a bullish candle never confirms a sell
 
 

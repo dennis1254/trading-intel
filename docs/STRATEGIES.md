@@ -10,6 +10,24 @@ them on; new built-ins always start off). Their code is in `backend/app/engine/s
 `backend/app/engine/strategies.py` (`BUILTIN`); a test fails if a built-in has no description.
 Each can be switched off on the Strategies page.
 
+### Day-trading stop and take-profit
+Every strategy has a **Day-trading stop-loss and take-profit** switch in its Settings, for trades that open and close the
+same day. It is on by default, except on News Shock Retest (its exits are tuned per pair) and on strategies you build from
+conditions, where you turn it on yourself. It has two numbers:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Widest stop-loss (`day_stop_atr`) | 1.5x H1 ATR | A stop further from the entry is moved in to this distance. 0 = no limit |
+| Furthest take-profit (`day_target_r`) | 3R | The limit for TP2, or for a single take-profit. TP1 is at most 1R nearer (2R) and TP3 1R further (4R). 0 = no limit |
+
+- A nearer stop or target is left alone. A take-profit is never brought under the strategy's minimum R:R.
+- **Trend pullback:** the stop goes beyond the candle pattern that confirmed the trade, not beyond the whole zone.
+- **Breakout and retest:** the stop goes beyond the retest's low (high for sells), not beyond the swing before the breakout.
+- Swing presets that enter on H4 (Timeframe alignment, MMXM) use H4 ATR instead of H1 ATR.
+- A stop that was moved in can sit inside the price structure instead of beyond it, so it is hit more often.
+- On a copy with its own fixed target (your R:R, R multiples or pips) only the stop limit applies.
+- With the switch off, a strategy uses its original stop and targets.
+
 ### Editing a built-in's settings
 Click **Settings** on a built-in to change its numbers in place (no copy needed). Your edits are stored
 in the `builtin_settings` table, apply from the next hourly scan, and are used by new backtests of that
