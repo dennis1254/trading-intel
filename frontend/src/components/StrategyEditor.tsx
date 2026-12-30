@@ -142,12 +142,39 @@ const MMXM_LABEL: Record<string, string> = { preset: "Timeframes (setup → entr
   stop_at: "Stop beyond", stop_buffer_atr: "Stop buffer (× entry ATR)", targets: "Take-profits at", tp1_close: "Share closed at the first target",
   min_rr: "Minimum R:R", min_range_atr: "Range at least this tall (× setup ATR)" };
 
+const DAY_KEYS = ["day_trading", "day_stop_atr", "day_target_r"];
+
+/** Day-trading stop and take-profit limits: on every built-in, on copies, and on strategies built from conditions. */
+export function DayTrading({ v, set }: { v: Def; set: (v: Def) => void }) {
+  const main = Number(v.day_target_r);
+  return (
+    <div className="w-full space-y-2 rounded border border-zinc-800 p-2">
+      <label className="flex items-start gap-2">
+        <input type="checkbox" checked={!!v.day_trading} onChange={(e) => set({ ...v, day_trading: e.target.checked })} />
+        <span className="font-medium">Day-trading stop-loss and take-profit
+          <span className="block text-xs font-normal text-zinc-500">On: sized for trades that open and close the same day. Off: the strategy&apos;s own, often wider, stop and targets.</span></span>
+      </label>
+      {v.day_trading && (
+        <div className="flex flex-wrap gap-4">
+          <label className="flex flex-col gap-1">Widest stop-loss (× H1 ATR, 0 = no limit)
+            <Num v={v.day_stop_atr} step="0.1" on={(x) => set({ ...v, day_stop_atr: x })} />
+            <span className="text-xs text-zinc-500">A wider stop is moved in to this distance.</span></label>
+          <label className="flex flex-col gap-1">Furthest take-profit (R, 0 = no limit)
+            <Num v={v.day_target_r} step="0.5" on={(x) => set({ ...v, day_target_r: x })} />
+            <span className="text-xs text-zinc-500">{main > 0 ? `For TP2, or a single take-profit. TP3 can be 1R further (${main + 1}R). Your minimum R:R still applies.` : "Take-profits stay at the next real levels, however far."}</span></label>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The settings form of a built-in strategy (used for a built-in itself and for copies of it). */
 export function BaseParamsForm({ base, params, defaults, set, nsrTable, mmxmPeers }:
   { base: string; params: Def; defaults?: Def; set: (p: Def) => void; nsrTable?: Record<string, Def>; mmxmPeers?: Record<string, string> }) {
   return (
     <div className="flex flex-wrap gap-4">
-                  {Object.keys(params).filter((k) => !["pair_table", "peers", "entry_tf", "pattern_tfs"].includes(k)).map((k) => (
+      {"day_trading" in params && <DayTrading v={params} set={set} />}
+                  {Object.keys(params).filter((k) => ![...DAY_KEYS, "pair_table", "peers", "entry_tf", "pattern_tfs"].includes(k)).map((k) => (
                     <label key={k} className="flex flex-col gap-1">{(base === "mmxm_continuation" ? MMXM_LABEL[k] : PARAM_LABEL[base]?.[k]) ?? k}
                       {Array.isArray(params[k]) ? (
                         <span className="flex gap-2">{(k === "zone_tfs" ? ["H4", "H1", "M30", "M15"] : ["H4", "D1", "W1", "MN1"]).map((tf) => (
@@ -465,6 +492,7 @@ export function StrategyEditor({ initial, id, enabled = true, builtins = [], nsr
               {targets.type === "r_multiples" && <div className="text-zinc-400">TP1 (at least 1) is also the strategy&apos;s minimum R:R.</div>}
             </div>
           </div>
+          {!d.base && <DayTrading v={{ day_trading: false, day_stop_atr: 1.5, day_target_r: 3, ...(d.day_sizes ?? {}) }} set={u("day_sizes")} />}
           <Offsets o={d.offsets} set={u("offsets")} />
           <FollowExits on={!!d.follow_exits} set={u("follow_exits")} />
         </>

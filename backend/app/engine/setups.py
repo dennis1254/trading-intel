@@ -105,6 +105,7 @@ class Setup:
     follow_exits: bool = False      # auto-trading uses this setup's own TP, break-even and time stop
     rsi_h1: float | None = None     # H1 RSI(14) on the last closed candle
     rsi_state: str | None = None    # overbought | oversold | neutral; None = unknown (auto-trading can filter on it)
+    max_target_r: float = 0.0       # day trading: its strategy's furthest main take-profit (R); 0 = no limit
     strategy: str = ""              # which strategy made it: built-in key or "custom:<name>" (auto-trading filters on it)
 
     @property
@@ -328,7 +329,8 @@ def _zone_reaction(ctx: Context, z, ztf: str, sign: int, frames, within: int) ->
 def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Trend pullback: BUY at an H4/H1/M30/M15 demand zone after a closed bullish candle pattern there, SELL at supply
     after a bearish one. The highest-timeframe zone wins; a confirmed zone always beats an unconfirmed one."""
-    p = {"zone_tfs": list(ZONE_TFS), "max_atr_distance": 1.0, "confirm_within_bars": 4, "zone": "any", **(params or {})}
+    p = {"zone_tfs": list(ZONE_TFS), "max_atr_distance": 1.0, "confirm_within_bars": 4, "zone": "any", "day_trading": True,
+         **(params or {})}
     sign = 1 if direction == "BUY" else -1
     d = "bullish" if sign > 0 else "bearish"
     side = "demand" if sign > 0 else "supply"
@@ -351,9 +353,11 @@ def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = N
             if r is None:
                 waiting = waiting or (tf, near, far, z)
                 continue
-            # Beyond the zone and the pattern's own extreme, whichever is further.
-            edge = min(far, r["extreme"]) if sign > 0 else max(far, r["extreme"])
-            stop = edge - sign * _buffer(ctx, tf)
+            if not p["day_trading"]:         # beyond the zone and the pattern's own extreme, whichever is further
+                edge, buf_tf = (min(far, r["extreme"]) if sign > 0 else max(far, r["extreme"])), tf
+            else:                           # beyond the candle pattern that turned price: that low (high) must hold
+                edge, buf_tf = r["extreme"], r["tf"]
+            stop = edge - sign * _buffer(ctx, buf_tf)
             at_market = (ctx.price - r["close"]) * sign <= 0       # price at or better than the pattern's close
             return Setup(
                 ctx.inst.symbol, direction, f"Trend pullback to {side}", "market" if at_market else "limit",
@@ -363,7 +367,7 @@ def _zone_pullback(ctx: Context, direction: str, frames, params: dict | None = N
                            f"UTC) after reaching {r['extreme']:.5g} in the zone"],
                 confirmation=f"Confirmed: a {r['tf']} {r['name']} closed at the {tf} {side} zone. "
                              + ("Enter now." if at_market else "Enter on a return to its close; do not chase."),
-                invalidation=f"{tf} close {'below' if sign > 0 else 'above'} {edge:.5g}.",
+                invalidation=f"{buf_tf} close {'below' if sign > 0 else 'above'} {edge:.5g}.",
                 expiry=_expiry(ctx, "H1"), zone_tf=tf,
             )
     if waiting is None:
@@ -388,7 +392,7 @@ def _zone_line(z, tf: str, side: str) -> str:
 
 def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None = None) -> Setup | None:
     """Recent H1 break of structure, price retesting the broken level."""
-    p = {"bos_within_bars": 10, "retest_max_atr": 0.6, "confirm_within_bars": 8, **(params or {})}
+    p = {"bos_within_bars": 10, "retest_max_atr": 0.6, "confirm_within_bars": 8, "day_trading": True, **(params or {})}
     st = ctx.mtf.structures.get("H1")
     df = frames.get("H1")
     if st is None or df is None:
@@ -417,12 +421,21 @@ def _breakout_retest(ctx: Context, direction: str, frames, params: dict | None =
     tech = [f"H1 {d} BOS through {bos.level:.5g} ({bos.time[:16]} UTC); price now retesting it"]
     if choch is not None:
         tech.append(f"M15 {d} CHOCH through {choch.level:.5g} ({choch.time[:16]} UTC) at the retest")
+        inval_tf = "H1"
+        if p["day_trading"]:                # beyond the retest's own low (high), if nearer than the pre-breakout swing
+            seg = m15_df.loc[pd.Timestamp(bos.time) + timedelta(hours=1):]
+            sign = 1 if direction == "BUY" else -1
+            if len(seg):
+                turn = float(seg["low"].min() if sign > 0 else seg["high"].max())
+                near = turn - sign * _buffer(ctx, "M15")
+                if (near - stop) * sign > 0 and (ctx.price - near) * sign > 0:
+                    ref, stop, inval_tf = turn, near, "M15"
         return Setup(
             ctx.inst.symbol, direction, "Breakout and retest", "market", "actionable",
             ctx.price, (min(bos.level, ctx.price), max(bos.level, ctx.price)), stop, [], [], "H1", ctx.price,
             technical=tech,
             confirmation=f"Confirmed: M15 {d} CHOCH at the retest of {bos.level:.5g}. Enter at market.",
-            invalidation=f"H1 close back {'below' if direction == 'BUY' else 'above'} {ref:.5g}.",
+            invalidation=f"{inval_tf} close back {'below' if direction == 'BUY' else 'above'} {ref:.5g}.",
             expiry=_expiry(ctx, "H1"),
         )
     return Setup(
@@ -2052,6 +2065,8 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
             if s is not None:
                 s.strategy = key
                 s.follow_exits = key in active.follow_exits
+                widest, s.max_target_r = strat_mod.day_limits(key, active.builtin_params.get(key))
+                limit_stop(ctx, s, widest)
                 out.append(s)
     for cs in active.custom:
         for direction in strat_mod.directions(cs, ctx.mtf.bias):
@@ -2059,8 +2074,52 @@ def _candidates(ctx: Context, frames, strategies) -> list[Setup]:
             if s is not None:
                 s.strategy = strat_mod.CUSTOM_PREFIX + cs.name
                 s.follow_exits = cs.follow_exits
+                if cs.targets.type == "levels":         # a fixed target you chose yourself stays
+                    s.max_target_r = strat_mod.custom_day_limits(cs)[1]
                 out.append(s)
     return out
+
+
+def limit_stop(ctx: Context, s: Setup, max_atr: float) -> None:
+    """Day trading: bring a stop that is wider than its strategy's limit (max_atr, 0 = none) in to that limit."""
+    # Swing presets (H4 entries) are measured in their own timeframe's ATR, everything else in H1 ATR. A zone's
+    # timeframe is not the entry's: trend pullback enters on M15 or higher candles whatever the zone.
+    tf = s.entry_timeframe if s.zone_tf is None and TF_MINUTES.get(s.entry_timeframe, 0) > 60 else "H1"
+    atr = ctx.mtf.indicators.get(tf, {}).get("atr")
+    if not max_atr or not atr:
+        return
+    sign, widest = (1 if s.direction == "BUY" else -1), max_atr * atr
+    if (s.entry - s.stop) * sign <= widest * (1 + 1e-9):
+        return
+    if s.be_r:
+        s.be_r = round(s.be_r * abs(s.entry - s.stop) / widest, 4)      # break-even stays at the same price
+    old, s.stop = s.stop, round(s.entry - sign * widest, 10)
+    s.technical.append(f"Day-trading stop: moved in from {old:.5g} to {s.stop:.5g} ({max_atr:g}x {tf} ATR, this "
+                       f"strategy's widest stop).")
+    s.invalidation = f"Price beyond the stop at {s.stop:.5g}."
+
+
+def _limit_targets(ctx: Context, s: Setup) -> None:
+    """Day trading: bring take-profits further than the strategy's limit in to it, never under the minimum R:R."""
+    risk = abs(s.entry - s.stop)
+    if not s.max_target_r or not risk:
+        return
+    sign = 1 if s.direction == "BUY" else -1
+    floor = s.min_rr if s.min_rr is not None else ctx.cfg.min_rr
+    main = max(s.max_target_r, floor)
+    # One target: the limit itself. Three: the limit is TP2's, with TP1 at most 1R nearer and TP3 1R further.
+    caps = [main] * 3 if len(set(s.targets)) == 1 else [max(main - 1, floor), main, main + 1]
+    targets, sources = list(s.targets), list(s.target_sources)
+    for i, cap in enumerate(caps[:len(targets)]):
+        if (targets[i] - s.entry) * sign > cap * risk * (1 + 1e-9):
+            targets[i] = round(s.entry + sign * cap * risk, 10)
+            sources[i] = f"Day-trading limit, {cap:g}R (the next level is further away)"
+            if i == 0 and s.tp_offset and cap == floor:
+                # A take-profit pip offset deliberately trims the target; it must not then fail the minimum R:R.
+                s.min_rr = round(max(0.0, floor - s.tp_offset / risk), 2)
+    if s.be_r and targets[-1] != s.targets[-1]:                 # break-even keeps its share of the way to the last target
+        s.be_r = round(s.be_r * (targets[-1] - s.entry) / (s.targets[-1] - s.entry), 4)
+    s.targets, s.target_sources = targets, sources
 
 
 def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
@@ -2076,6 +2135,7 @@ def generate(ctx: Context, frames, strategies=None) -> list[Setup]:
         level_targets, level_sources, blocked = _targets(ctx, direction, s.entry, s.stop)
         if not s.targets:            # strategies with fixed R targets set their own
             s.targets, s.target_sources = level_targets, level_sources
+        _limit_targets(ctx, s)
         if s.tp_offset:
             s.targets = [round(t - sign * s.tp_offset, 10) for t in s.targets]
         rules = ctx.rules

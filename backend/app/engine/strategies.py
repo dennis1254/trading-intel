@@ -61,11 +61,12 @@ BUILTIN = {
         ],
         "entry": "Only after the pattern has closed: at market if price is at its close or better, otherwise a limit at "
                  "that close.",
-        "stop": "Beyond the far side of the zone or the pattern's own low/high, whichever is further, plus a buffer.",
+        "stop": "Beyond the candle pattern's own low (high for sells) plus a buffer (10% of that candle's ATR, at least 2x "
+                "spread). With day trading off: beyond the far side of the zone or the pattern, whichever is further.",
         "targets": "Same as all setups: next real opposing levels, projections only where none exist.",
         "confirmation": "The pattern must have closed within the last 4 M15 candles (the hour since the previous scan). "
                         "Without it the setup is 'pending confirmation': shown as an alert, never auto-traded.",
-        "invalidation": "H1 close beyond the far side of the zone.",
+        "invalidation": "Price beyond the stop.",
         "expiry": "12 hours.",
     },
     "breakout_retest": {
@@ -79,12 +80,13 @@ BUILTIN = {
         ],
         "entry": "Only after confirmation: at market, from wherever price is at the retest (the R:R gates "
                  "use that price).",
-        "stop": "Beyond the swing before the breakout plus a buffer.",
+        "stop": "Beyond the retest's own low (high for sells) plus a buffer. With day trading off: beyond the swing before "
+                "the breakout.",
         "targets": "Same as all setups.",
         "confirmation": "An M15 CHOCH in the breakout direction after the breakout, within the last 8 M15 "
                         "candles, while price is at the level. Until then it stays 'pending confirmation': "
                         "shown as an alert, never auto-traded.",
-        "invalidation": "H1 close back beyond the pre-breakout swing.",
+        "invalidation": "Price beyond the stop.",
         "expiry": "12 hours.",
     },
     "h4_trend_choch": {
@@ -502,6 +504,9 @@ ENGINE_RULES = {
         "Every setup has a stop-loss, and the stop must be on the correct side of the entry.",
         "TP1 must give at least the minimum R:R (default 1:2). A strategy with its own R:R (fixed R:R, fixed R "
         "multiples, or quick TP) uses that as its minimum instead.",
+        "Day trading (a setting on each strategy; on by default except News Shock Retest): a stop wider than 1.5x H1 ATR "
+        "is moved in to 1.5x, and take-profits are at most 2R, 3R and 4R away (3R for a single one). Both numbers can "
+        "be changed.",
         "Not published if price has already moved more than 0.5R beyond a limit entry (no chasing).",
         "Rejected if the spread is more than the allowed share of the stop distance, or above the "
         "instrument's spread limit.",
@@ -635,13 +640,20 @@ class Targets(BaseModel):
         return v
 
 
-class SweepParams(BaseModel):
+class DayTradeParams(BaseModel):
+    """Settings every built-in has. On by default, except on News Shock Retest, whose own exits are tuned per pair."""
+    day_trading: bool = Field(True, description="stops and take-profits sized for trades that finish within the day")
+    day_stop_atr: float = Field(1.5, ge=0, le=10, description="widest stop, in H1 ATRs from the entry (0 = no limit)")
+    day_target_r: float = Field(3.0, ge=0, le=20, description="furthest TP2 or single take-profit, in R (0 = no limit)")
+
+
+class SweepParams(DayTradeParams):
     choch_within_bars: int = Field(16, ge=2, le=100, description="M15 CHOCH within this many candles")
     sweep_window_bars: int = Field(24, ge=2, le=200, description="sweep within this many candles before the CHOCH")
     model_config = {"extra": "forbid"}
 
 
-class PullbackParams(BaseModel):
+class PullbackParams(DayTradeParams):
     zone_tfs: list[Literal["H4", "H1", "M30", "M15"]] = Field(
         default_factory=lambda: ["H4", "H1", "M30", "M15"], min_length=1,
         description="timeframes whose zones are used; the highest always ranks first")
@@ -651,14 +663,14 @@ class PullbackParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-class BreakoutParams(BaseModel):
+class BreakoutParams(DayTradeParams):
     bos_within_bars: int = Field(10, ge=1, le=100, description="H1 BOS within this many candles")
     retest_max_atr: float = Field(0.6, gt=0, le=5, description="price within this many H1 ATRs beyond the level")
     confirm_within_bars: int = Field(8, ge=1, le=100, description="M15 CHOCH within this many candles")
     model_config = {"extra": "forbid"}
 
 
-class H4ChochParams(BaseModel):
+class H4ChochParams(DayTradeParams):
     choch_within_bars: int = Field(4, ge=1, le=50, description="M15 CHOCH on one of the last N closed candles")
     clearance_atr: float = Field(1.0, ge=0, le=10, description="no tested level within this many H4 ATRs ahead")
     min_touches: int = Field(2, ge=1, le=10, description="touches for a level to count as tested")
@@ -671,7 +683,7 @@ class H4ChochQuickTPParams(H4ChochParams):
     min_rr: float = Field(1.5, ge=1.0, le=10, description="minimum R:R for this strategy; nearer levels are skipped")
 
 
-class TrendMomentumParams(BaseModel):
+class TrendMomentumParams(DayTradeParams):
     momentum_days: int = Field(63, ge=10, le=250, description="daily close vs this many days ago")
     trend_ema: int = Field(200, ge=20, le=250, description="daily EMA the close must be beyond")
     pullback_bars: int = Field(8, ge=2, le=48, description="H1 pullback within the last N candles")
@@ -680,7 +692,7 @@ class TrendMomentumParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-class SessionSweepWMParams(BaseModel):
+class SessionSweepWMParams(DayTradeParams):
     sweep_within_bars: int = Field(8, ge=1, le=48, description="sweep on one of the last N M15 candles")
     zone_atr: float = Field(0.3, ge=0, le=3, description="support/resistance range around the level (x M15 ATR)")
     pattern_tfs: list[Literal["M15"]] = Field(default_factory=lambda: ["M15"], min_length=1)
@@ -719,7 +731,9 @@ class NsrPairRow(BaseModel):
         return self
 
 
-class NewsShockParams(BaseModel):
+class NewsShockParams(DayTradeParams):
+    day_trading: bool = Field(False, description="stops and take-profits sized for trades that finish within the day "
+                                                 "(off = this strategy's own exits, as in the indicator)")
     settings_mode: Literal["per_pair", "manual", "asset_class"] = Field(
         "per_pair", description="per_pair: each pair's settings from the v5 table (pairs not in it use the manual "
                                 "numbers); manual: the numbers below; asset_class: the v4.1 preset per asset class")
@@ -806,7 +820,7 @@ class NewsShockParams(BaseModel):
         return self
 
 
-class ApaParams(BaseModel):
+class ApaParams(DayTradeParams):
     poi_tf: Literal["M15", "H1", "H4", "D1"] = Field("H4", description="timeframe of the point of interest")
     entry_tf: Literal["M15"] = Field("M15", description="timeframe of the change of character and entry")
     zone: Literal["any", "order_block", "fvg"] = "any"
@@ -845,7 +859,7 @@ class ApaMtfParams(ApaParams):
     choch_within_bars: int = Field(8, ge=1, le=100, description="CHOCH within the last N entry candles, after the tap")
 
 
-class MtfAlignmentParams(BaseModel):
+class MtfAlignmentParams(DayTradeParams):
     preset: Literal["intraday", "swing"] = Field(
         "intraday", description="timeframes: intraday H4/H1/M15, swing W1/D1/H4")
     htf_ema: int = Field(50, ge=10, le=250, description="higher-timeframe close must be beyond this EMA")
@@ -869,7 +883,7 @@ class MtfAlignmentParams(BaseModel):
         return "intraday" if v == "scalp" else v
 
 
-class PullbackBreakdownParams(BaseModel):
+class PullbackBreakdownParams(DayTradeParams):
     setups: Literal["both", "pullback", "breakdown"] = Field("both", description="which entry setups to take")
     require_d1: bool = Field(True, description="stand aside while D1 structure is ranging (off = H4 bias alone)")
     counter_trend: bool = Field(True, description="after an H4 flip against D1: trade it at half size (off = stand aside)")
@@ -899,7 +913,7 @@ class PullbackBreakdownParams(BaseModel):
         return self
 
 
-class MmxmParams(BaseModel):
+class MmxmParams(DayTradeParams):
     preset: Literal["swing", "intraday", "scalp"] = Field(
         "scalp", description="timeframes (setup/entry): scalp H1/M15, intraday H4/H1, swing D1/H4")
     reversal_within_bars: int = Field(20, ge=3, le=60, description="reversal within the last N setup candles")
@@ -942,7 +956,7 @@ class MmxmParams(BaseModel):
         return out
 
 
-class MacdTrendParams(BaseModel):
+class MacdTrendParams(DayTradeParams):
     fast: int = Field(12, ge=2, le=100, description="MACD fast EMA (H1 candles)")
     slow: int = Field(26, ge=3, le=200, description="MACD slow EMA (H1 candles)")
     signal: int = Field(9, ge=2, le=50, description="MACD signal line (H1 candles)")
@@ -976,6 +990,12 @@ BASE_EXPIRY = {"sweep_mss": 4, "zone_pullback": 12, "breakout_retest": 12, "h4_t
                "mtf_pullback_breakdown": 4, "mmxm_continuation": 2, "macd_trend": 2}
 
 
+def day_limits(key: str, params: dict | None) -> tuple[float, float]:
+    """(widest stop in H1 ATRs, furthest main take-profit in R) of a built-in with these settings; 0 = no limit."""
+    p = {**{k: BASE_PARAMS[key].model_fields[k].default for k in DayTradeParams.model_fields}, **(params or {})}
+    return (p["day_stop_atr"], p["day_target_r"]) if p["day_trading"] else (0.0, 0.0)
+
+
 class Offsets(BaseModel):
     """Pip adjustments, e.g. to allow for the spread. Positive values:
     entry: placed earlier (BUY higher / SELL lower), so a limit fills even with the spread;
@@ -1004,6 +1024,8 @@ class CustomStrategy(BaseModel):
     stop: Stop | None = None
     targets: Targets = Field(default_factory=Targets)
     offsets: Offsets = Field(default_factory=Offsets)
+    day_sizes: DayTradeParams | None = Field(None, description="Day-trading stop and target limits for a strategy built from "
+                                                               "conditions; a copy of a built-in has them in base_params.")
     expiry_hours: int = Field(12, ge=1, le=120)
     follow_exits: bool = Field(False, description="Auto-trading uses this strategy's own take-profit, break-even "
                                                   "and time stop instead of the auto-trading settings.")
@@ -1023,6 +1045,7 @@ class CustomStrategy(BaseModel):
     def _consistent(self):
         if self.base:
             self.base_params = BASE_PARAMS[self.base].model_validate(self.base_params).model_dump()
+            self.day_sizes = None
             self.entry = self.stop = None        # the built-in places entry and stop itself
             return self
         if self.base_params:
@@ -1276,7 +1299,9 @@ def _from_base(strat: CustomStrategy, ctx, direction: str, frames, lines: list[s
 
 
 def _finish(strat: CustomStrategy, ctx, s):
-    """Apply pip offsets, then fixed-R targets (from the adjusted entry and stop)."""
+    """Apply the day-trading stop, then pip offsets, then fixed-R targets (from the adjusted entry and stop)."""
+    from .setups import limit_stop
+    limit_stop(ctx, s, custom_day_limits(strat)[0])
     sign = 1 if s.direction == "BUY" else -1
     pip = ctx.inst.pip_size
     o = strat.offsets
@@ -1312,6 +1337,14 @@ def _finish(strat: CustomStrategy, ctx, s):
         # A take-profit pip offset deliberately trims the target; it must not then fail the strategy's own R:R.
         s.min_rr = round(max(0.0, s.min_rr - s.tp_offset / risk), 2)
     return s
+
+
+def custom_day_limits(strat: CustomStrategy) -> tuple[float, float]:
+    """day_limits() of one of your own strategies: a copy has them in base_params, the others in day_sizes."""
+    if strat.base:
+        return day_limits(strat.base, strat.base_params)
+    d = strat.day_sizes
+    return (d.day_stop_atr, d.day_target_r) if d is not None and d.day_trading else (0.0, 0.0)
 
 
 def duplicate_builtin(key: str, name: str, settings: dict | None = None) -> dict:
