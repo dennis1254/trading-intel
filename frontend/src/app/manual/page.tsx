@@ -244,7 +244,7 @@ export default function Manual() {
                 <Fragment key={t.id}>
                   <tr>
                     <td>{wat(t.opened)}</td><td>{t.symbol}</td><td className={dirClass(t.direction)}>{t.direction}</td>
-                    <td><R x={t.r} />{t.stop_source === "assumed" && <span className="text-xs text-zinc-500"> estimated</span>}</td><td><R x={t.auto_r} /></td>                    <td><button className="link" aria-expanded={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}>{t.headline}</button></td>
+                    <td><R x={t.r} />{t.stop_source === "assumed" && <span className="text-xs text-zinc-500"> estimated</span>}</td><td><R x={t.auto_r} /></td><td><button className="link" aria-expanded={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}>{t.headline}</button></td>
                   </tr>
                   {open === t.id && <tr><td colSpan={6}><TradeWhy why={t} /></td></tr>}
                 </Fragment>
